@@ -1,0 +1,68 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：画布协议常量与错误。与 docs/PROTOCOL.md 保持一致。
+ *
+ * English: Canvas protocol constants and errors, kept in sync with docs/PROTOCOL.md.
+ *
+ * 冻结：尺寸与上限只在这里定义；其它文件引用而不是复制。
+ * Frozen: Sizes and limits live here only; other files reference them.
+ */
+
+import Foundation
+
+public enum CanvasProtocol {
+    /// 协议版本，与响应的 X-Canvas-Protocol 对应。/ Protocol version, matching X-Canvas-Protocol.
+    public static let version = 1
+    /// 逻辑画布宽度（竖版）。/ Logical canvas width (portrait).
+    public static let width = 684
+    /// 逻辑画布高度（竖版）。/ Logical canvas height (portrait).
+    public static let height = 1216
+    /// 单次上传上限。/ Per-upload limit.
+    public static let maxBytes = 2 * 1024 * 1024
+    /// 上传路径。/ Upload path.
+    public static let path = "/image"
+
+    /// 把 `192.168.1.5`、`host:8080`、`http://host` 统一成上传地址。
+    /// Normalizes `192.168.1.5`, `host:8080` and `http://host` into the upload URL.
+    public static func endpoint(for host: String) throws -> URL {
+        var raw = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { throw CanvasError.invalidHost(host) }
+        if !raw.contains("://") { raw = "http://" + raw }
+        guard var components = URLComponents(string: raw),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              components.host?.isEmpty == false else {
+            throw CanvasError.invalidHost(host)
+        }
+        components.path = path
+        components.query = nil
+        components.fragment = nil
+        guard let url = components.url else { throw CanvasError.invalidHost(host) }
+        return url
+    }
+}
+
+public enum CanvasError: Error, Equatable, CustomStringConvertible {
+    case invalidHost(String)
+    case imageTooLarge(Int)
+    case imagePreparation(String)
+    case badStatus(Int, String)
+    case transport(String)
+
+    public var description: String {
+        switch self {
+        case .invalidHost(let host):
+            return "无法解析设备地址 / invalid device address: \(host)"
+        case .imageTooLarge(let bytes):
+            return "编码后 \(bytes) 字节，超过 \(CanvasProtocol.maxBytes) 字节上限 / encoded image too large: \(bytes) bytes"
+        case .imagePreparation(let reason):
+            return "图片转换失败 / image preparation failed: \(reason)"
+        case .badStatus(let status, let body):
+            return "设备返回 \(status) / device returned \(status): \(body)"
+        case .transport(let reason):
+            return "网络错误 / transport error: \(reason)"
+        }
+    }
+}

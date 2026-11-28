@@ -1,0 +1,349 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0055A929C3910033AFA3C371 /* CanvasUploadModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96972C45EA510B700A301BC5 /* CanvasUploadModel.swift */; };
+		27CE85217C3F862776D18F4B /* ClipboardImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9053E0E3B6A6D2964DB2D95 /* ClipboardImage.swift */; };
+		90F7B635CD7D0BC61EAE8EDC /* ReadPicoKit in Frameworks */ = {isa = PBXBuildFile; productRef = C14D1E9F1B0EF422194A064C /* ReadPicoKit */; };
+		BF12BD64982DE196AF0CCD7B /* CanvasPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73FD5BCC80F9F10A7FCE8518 /* CanvasPanelView.swift */; };
+		FB72EC242E6CEC83B9871927 /* ReadPicoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4861B1C4214CFECCC4DBE385 /* ReadPicoApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		4861B1C4214CFECCC4DBE385 /* ReadPicoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadPicoApp.swift; sourceTree = "<group>"; };
+		73FD5BCC80F9F10A7FCE8518 /* CanvasPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasPanelView.swift; sourceTree = "<group>"; };
+		8F5543F27C81A9C8BDA79F3B /* ReadPico.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ReadPico.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		96972C45EA510B700A301BC5 /* CanvasUploadModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasUploadModel.swift; sourceTree = "<group>"; };
+		B61F39C694C3C685BDBFCFBB /* ReadPicoKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ReadPicoKit; path = ../ReadPicoKit; sourceTree = SOURCE_ROOT; };
+		F9053E0E3B6A6D2964DB2D95 /* ClipboardImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardImage.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C3ADAE617C83A6C2B853C236 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				90F7B635CD7D0BC61EAE8EDC /* ReadPicoKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0881812100EA9D5D0086DD96 = {
+			isa = PBXGroup;
+			children = (
+				5FE5D3FA6AA8101393A44304 /* Packages */,
+				68483865CC8FBE7936E8CDE4 /* Sources */,
+				E7AAFB9DFEBFF4C1DF4AFA24 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5FE5D3FA6AA8101393A44304 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				B61F39C694C3C685BDBFCFBB /* ReadPicoKit */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		68483865CC8FBE7936E8CDE4 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				73FD5BCC80F9F10A7FCE8518 /* CanvasPanelView.swift */,
+				96972C45EA510B700A301BC5 /* CanvasUploadModel.swift */,
+				F9053E0E3B6A6D2964DB2D95 /* ClipboardImage.swift */,
+				4861B1C4214CFECCC4DBE385 /* ReadPicoApp.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		E7AAFB9DFEBFF4C1DF4AFA24 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				8F5543F27C81A9C8BDA79F3B /* ReadPico.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		52AC2958B0070C90C1EE66A2 /* ReadPico */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 93D5CB53DE370012D58436BE /* Build configuration list for PBXNativeTarget "ReadPico" */;
+			buildPhases = (
+				CEC67A62D9520DBFFAD4F836 /* Sources */,
+				C3ADAE617C83A6C2B853C236 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ReadPico;
+			packageProductDependencies = (
+				C14D1E9F1B0EF422194A064C /* ReadPicoKit */,
+			);
+			productName = ReadPico;
+			productReference = 8F5543F27C81A9C8BDA79F3B /* ReadPico.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		9F2F394A3B7E0B094E7CC552 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					52AC2958B0070C90C1EE66A2 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = C1ECA7C76A200A918D653230 /* Build configuration list for PBXProject "ReadPicoApp" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 0881812100EA9D5D0086DD96;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				D2A6B819D18FD4961EA80A5A /* XCLocalSwiftPackageReference "../ReadPicoKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = E7AAFB9DFEBFF4C1DF4AFA24 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				52AC2958B0070C90C1EE66A2 /* ReadPico */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		CEC67A62D9520DBFFAD4F836 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BF12BD64982DE196AF0CCD7B /* CanvasPanelView.swift in Sources */,
+				0055A929C3910033AFA3C371 /* CanvasUploadModel.swift in Sources */,
+				27CE85217C3F862776D18F4B /* ClipboardImage.swift in Sources */,
+				FB72EC242E6CEC83B9871927 /* ReadPicoApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0DC605FE8038136E3DEFDADB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		2CEE588107765828F2B4DEE8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		6E6C0982C540E719762C57C4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Support/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.mayunfei.ReadPicoCanvas;
+				PRODUCT_NAME = ReadPico;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		C4CAF6DD2C69463D455968E8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Support/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.mayunfei.ReadPicoCanvas;
+				PRODUCT_NAME = ReadPico;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		93D5CB53DE370012D58436BE /* Build configuration list for PBXNativeTarget "ReadPico" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6E6C0982C540E719762C57C4 /* Debug */,
+				C4CAF6DD2C69463D455968E8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C1ECA7C76A200A918D653230 /* Build configuration list for PBXProject "ReadPicoApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0DC605FE8038136E3DEFDADB /* Debug */,
+				2CEE588107765828F2B4DEE8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		D2A6B819D18FD4961EA80A5A /* XCLocalSwiftPackageReference "../ReadPicoKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../ReadPicoKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		C14D1E9F1B0EF422194A064C /* ReadPicoKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ReadPicoKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 9F2F394A3B7E0B094E7CC552 /* Project object */;
+}

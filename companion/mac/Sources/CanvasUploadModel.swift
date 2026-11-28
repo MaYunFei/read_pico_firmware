@@ -1,0 +1,182 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：画布上传状态机。把图片准备、发送和错误整理成面板可直接展示的状态，
+ * 并记住设备地址。网络与图像处理都走 ReadPicoKit。
+ *
+ * English: Canvas upload state machine. It turns image preparation, sending and
+ * errors into states the panel can show directly, and remembers the device
+ * address. Networking and image work go through ReadPicoKit.
+ *
+ * 冻结：不自己拼请求；协议细节只在 ReadPicoKit。不在代码里写死地址或凭据。
+ * Frozen: It never builds requests itself; protocol details stay in ReadPicoKit.
+ * No hardcoded addresses or credentials.
+ */
+
+import Foundation
+import ReadPicoKit
+
+@MainActor
+final class CanvasUploadModel: ObservableObject {
+    /// 面板状态 / panel state.
+    enum Phase: Equatable {
+        case idle
+        case busy(String)
+        case sent(Summary)
+        case failed(String)
+    }
+
+    /// 一次成功发送的结果 / result of one successful send.
+    struct Summary: Equatable {
+        /// 设备响应正文，例如 `ok 684x1216 628ms`。/ Device body, e.g. `ok 684x1216 628ms`.
+        let body: String
+        /// 实际发出的 PNG 字节数 / uploaded PNG size.
+        let bytes: Int
+        /// 请求往返毫秒数 / request round trip in milliseconds.
+        let milliseconds: Int
+        /// 图片来源，文件名或“剪贴板” / image source: file name or “剪贴板”.
+        let source: String
+    }
+
+    /// 菜单栏图标的四种状态 / the four menu bar symbol states.
+    enum IconState {
+        case idle
+        case busy
+        case success
+        case failure
+
+        var symbolName: String {
+            switch self {
+            case .idle: return "photo.on.rectangle.angled"
+            case .busy: return "arrow.up.circle"
+            case .success: return "checkmark.circle"
+            case .failure: return "exclamationmark.triangle"
+            }
+        }
+    }
+
+    private static let hostKey = "canvas.deviceHost"
+    /// 成功或失败后图标停留多久再复原 / how long a result symbol stays before reverting.
+    private static let iconHoldSeconds: Double = 6
+
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var iconState: IconState = .idle
+    @Published var host: String {
+        didSet { UserDefaults.standard.set(host, forKey: Self.hostKey) }
+    }
+
+    private let client: CanvasClient
+    private var sendTask: Task<Void, Never>?
+    private var iconResetTask: Task<Void, Never>?
+
+    init(client: CanvasClient = CanvasClient()) {
+        self.client = client
+        host = UserDefaults.standard.string(forKey: Self.hostKey) ?? ""
+    }
+
+    var isBusy: Bool {
+        if case .busy = phase { return true }
+        return false
+    }
+
+    /// 发送本地图片文件。/ Send a local image file.
+    func sendFile(at url: URL) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            fail("读不到这个文件：\(error.localizedDescription)")
+            return
+        }
+        send(data: data, source: url.lastPathComponent)
+    }
+
+    /// 发送剪贴板里的图片，或 Finder 里复制的图片文件。
+    /// Send the clipboard image, or an image file copied in Finder.
+    func sendClipboard() {
+        guard !isBusy else { return }
+        if let data = ClipboardImage.pngData() {
+            send(data: data, source: "剪贴板")
+        } else if let url = ClipboardImage.fileURL() {
+            sendFile(at: url)
+        } else {
+            fail("剪贴板里没有图片")
+        }
+    }
+
+    /// 发送内存里的图片数据，拖拽入口用。/ Send in-memory image data; used by drag and drop.
+    func send(data: Data, source: String) {
+        guard !isBusy else { return }
+        let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            fail("先填写设备 IP，在设备「画布」页可以看到")
+            return
+        }
+
+        phase = .busy("正在准备 \(source)…")
+        setIcon(.busy)
+        let client = self.client
+        sendTask = Task { [weak self] in
+            do {
+                // 解码与缩放放后台，不卡面板。/ Decode and scale off the main actor.
+                let png = try await Task.detached(priority: .userInitiated) {
+                    try ImagePreparer().prepare(data: data)
+                }.value
+                guard !Task.isCancelled else { return }
+                self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: png.count))…")
+
+                let started = Date()
+                let response = try await client.send(image: png, to: target)
+                let milliseconds = Int(Date().timeIntervalSince(started) * 1000)
+                guard !Task.isCancelled else { return }
+                self?.phase = .sent(Summary(
+                    body: response.body.trimmingCharacters(in: .whitespacesAndNewlines),
+                    bytes: png.count,
+                    milliseconds: milliseconds,
+                    source: source
+                ))
+                self?.setIcon(.success, revertAfter: Self.iconHoldSeconds)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.fail(Self.describe(error))
+            }
+        }
+    }
+
+    /// 取消正在进行的发送。/ Cancel the send in flight.
+    func cancel() {
+        sendTask?.cancel()
+        sendTask = nil
+        phase = .idle
+        setIcon(.idle)
+    }
+
+    /// 把 123456 写成可读体积 / render a byte count for the panel.
+    static func sizeText(byteCount: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file)
+    }
+
+    private func fail(_ message: String) {
+        phase = .failed(message)
+        setIcon(.failure, revertAfter: Self.iconHoldSeconds)
+    }
+
+    private func setIcon(_ state: IconState, revertAfter seconds: Double? = nil) {
+        iconResetTask?.cancel()
+        iconState = state
+        guard let seconds else { return }
+        iconResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.iconState = .idle
+        }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if let canvas = error as? CanvasError {
+            return canvas.description
+        }
+        return error.localizedDescription
+    }
+}

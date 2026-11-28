@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: 2026 mindreset
+# SPDX-License-Identifier: Apache-2.0
+#
+# 中文：xcodegen 描述文件。改完这里运行 `xcodegen generate` 重新生成
+# ReadPicoApp.xcodeproj；生成的工程一并入库，用户不需要装 xcodegen。
+#
+# English: xcodegen spec. After editing, run `xcodegen generate` to rebuild
+# ReadPicoApp.xcodeproj; the generated project is committed so users never need
+# xcodegen.
+#
+# 冻结：工程只引用 ../ReadPicoKit，不复制 Kit 源码。
+# Frozen: The project references ../ReadPicoKit; it never copies Kit sources.
+
+name: ReadPicoApp
+
+options:
+  bundleIdPrefix: com.mayunfei
+  createIntermediateGroups: true
+  deploymentTarget:
+    macOS: "13.0"
+  xcodeVersion: "27.0"
+  minimumXcodeGenVersion: "2.38"
+
+packages:
+  ReadPicoKit:
+    path: ../ReadPicoKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    # 本地开发用临时签名，免去开发者账号；需要分发时再改成自己的 Team。
+    # Ad-hoc signing for local use; switch to a team only when distributing.
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+
+targets:
+  ReadPico:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: ReadPicoKit
+        product: ReadPicoKit
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleName: ReadPico
+        CFBundleDisplayName: Read Pico
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        # 只驻留菜单栏，不显示 Dock 图标。/ Menu bar only, no Dock icon.
+        LSUIElement: true
+        LSMinimumSystemVersion: "13.0"
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: "SPDX-FileCopyrightText: 2026 mindreset · SPDX-License-Identifier: Apache-2.0"
+        # 设备在局域网内用明文 HTTP；这两项让 macOS 放行并解释用途。
+        # The device speaks plain HTTP on the LAN; these let macOS allow it and explain why.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: 用于把图片发送到同一 Wi-Fi 下的墨水屏设备。
+    settings:
+      base:
+        PRODUCT_NAME: ReadPico
+        PRODUCT_BUNDLE_IDENTIFIER: com.mayunfei.ReadPicoCanvas
+        GENERATE_INFOPLIST_FILE: NO
+
+schemes:
+  ReadPico:
+    build:
+      targets:
+        ReadPico: all
+    run:
+      config: Debug
+    archive:
+      config: Release
