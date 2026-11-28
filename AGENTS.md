@@ -80,6 +80,7 @@ One file, one `app_desc_t`. Order matches `app_registry.c`.
 | `app_selftest.c` | 设备功能自检入口。/ Device self-test UI. | `pmu_selftest` |
 | `app_book.c` | TXT / EPUB 书架、目录、字号与逐书进度；晃动翻页实验默认关。/ TXT / EPUB shelf, TOC, size and per-book progress; experimental shake defaults off. | `book_*`, `ttf_font` |
 | `app_transfer.c` | 设备热点/已有 WiFi 传 TXT/EPUB 与 TF 卡 TTF 字体，触屏/网页配网与热点二维码，离页停止；停留期间不计空闲自动休眠；停止按钮返回进入前的位置。/ AP/STA book and TF font upload with touchscreen/web provisioning and hotspot QR; stops on exit; idle auto-sleep does not run while the page is current; the stop button returns to the entry origin. | `read_pico_transfer`, `book_store` |
+| `app_canvas.c` | 局域网传图：用已保存的 WiFi 接入，Mac 端 `POST /image` 推 684×1216 PNG 上屏，屏上显示网络与 IP；进页连网、离页断开。/ LAN image push: joins the saved WiFi, presents a 684×1216 PNG from `POST /image` and shows the network and IP; stops on exit. | `read_pico_canvas` |
 
 加页：在 `main/apps/` 新建文件，实现需要的回调，把它加入 `app_registry.c` 的 `s_apps[]`。不要改 `app_loop.c`。
 

@@ -3,6 +3,15 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-11-28
+
+- 新增「画布」页：用已保存的 WiFi 接入局域网，配套端命令行 `readpico-canvas send` 把 684×1216 PNG 推到 `POST /image` 上屏；状态页显示网络与 IP，未配网时提示先到传书页配置；离页停服断网。
+  Add the Canvas page: joins the saved WiFi, accepts a 684x1216 PNG from the `readpico-canvas send` CLI at `POST /image` and presents it; the status view shows the network and IP, unprovisioned devices point to the Transfer page, and leaving the page stops the service and the network.
+- 新增协议契约 `docs/PROTOCOL.md` 与配套端 `companion/`（本地 Swift Package：ReadPicoKit、readpico-cli、测试）。
+  Add the protocol contract `docs/PROTOCOL.md` and the `companion/` side (local Swift package: ReadPicoKit, readpico-cli, tests).
+- 新增 Mac 菜单栏 App（`companion/mac/ReadPicoApp.xcodeproj`）：填一次设备 IP，选图、拖图或发剪贴板即可上屏；菜单栏图标反馈结果，地址会记住。
+  Add the Mac menu bar app (`companion/mac/ReadPicoApp.xcodeproj`): enter the device IP once, then pick, drop or paste an image; the menu bar symbol reports the result and the address is remembered.
+
 ## 2026-10-09
 
 - 锁屏：未单独选择时默认关机（EN=0，长按约 1 秒开机）。已保存的浅睡或深睡不变。

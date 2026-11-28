@@ -16,9 +16,16 @@
 # Log files
 *.log
 
+# Xcode per-user state; the .xcodeproj itself is committed.
+xcuserdata/
+*.xcuserstate
+DerivedData/
+
 # Build artifacts and directories
 **/build/
 build/
+.build/
+**/.build/
 *.o
 *.a
 *.out

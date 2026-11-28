@@ -1,6 +1,7 @@
 set(main_requires
     read_pico
     read_pico_transfer
+    read_pico_canvas
     read_pico_search
     espressif__qrcode
     continuous_du
@@ -36,6 +37,9 @@ idf_component_register(
         "apps/app_reading.c"
         "apps/app_book.c"
         "apps/app_transfer.c"
+        "apps/app_canvas.c"
+        "canvas/canvas_convert.c"
+        "canvas/canvas_decode.c"
         "book/book_store.c"
         "book/book_progress.c"
         "book/book_source.c"
@@ -61,7 +65,7 @@ idf_component_register(
         "factory/pmu_selftest.c"
         "factory/vcom_setup.c"
     REQUIRES ${main_requires}
-    INCLUDE_DIRS "." "app" "apps" "font" "ui" "factory" "book"
+    INCLUDE_DIRS "." "app" "apps" "font" "ui" "factory" "book" "canvas"
     EMBED_FILES
         "assets/lock_4bpp.bin"
         "assets/loading_4bpp.bin"

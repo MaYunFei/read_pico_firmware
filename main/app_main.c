@@ -103,8 +103,8 @@ void app_main(void) {
         .acc = hw.sensor,
         .tp = hw.touch,
         .sensor_ready = hw.sensor_ready,
-        // 自检跑到一半断电的话，重新上电直接回自检页接着跑。
-        // Resume the self-test page if a power-cut interrupted it.
-        .first_app = st_resume ? app_selftest_page() : app_home_page(),
+        // 默认直接进入画布页，方便直接收图与调试。
+        // Boot straight into the canvas page for immediate image reception and debugging.
+        .first_app = st_resume ? app_selftest_page() : app_canvas_page(),
     });
 }
