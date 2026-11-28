@@ -7,8 +7,8 @@
  * English: Menu bar app entry. It only wires the menu bar symbol and the panel;
  * all upload logic lives in ReadPicoKit.
  *
- * 冻结：不做设备发现、不内置凭据、不发 JPEG。
- * Frozen: No discovery, no embedded credentials, no JPEG.
+ * 冻结：不内置凭据、不发 JPEG；发现与状态都走 ReadPicoKit。
+ * Frozen: No embedded credentials and no JPEG; discovery and status go through ReadPicoKit.
  */
 
 import SwiftUI

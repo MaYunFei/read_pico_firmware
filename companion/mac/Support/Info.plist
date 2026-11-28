@@ -31,6 +31,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_readpico._tcp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>SPDX-FileCopyrightText: 2026 mindreset · SPDX-License-Identifier: Apache-2.0</string>
 	<key>NSLocalNetworkUsageDescription</key>

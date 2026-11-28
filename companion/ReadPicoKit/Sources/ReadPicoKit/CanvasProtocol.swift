@@ -23,10 +23,18 @@ public enum CanvasProtocol {
     public static let maxBytes = 2 * 1024 * 1024
     /// 上传路径。/ Upload path.
     public static let path = "/image"
+    /// 状态路径。/ Status path.
+    public static let statePath = "/state"
+    /// mDNS 主机名；完整名为 readpico.local。/ mDNS host label; the full name is readpico.local.
+    public static let mdnsHost = "readpico.local"
+    /// 服务发现类型。/ Service discovery type.
+    public static let serviceType = "_readpico._tcp"
+    /// HTTP 端口。/ HTTP port.
+    public static let port = 80
 
-    /// 把 `192.168.1.5`、`host:8080`、`http://host` 统一成上传地址。
-    /// Normalizes `192.168.1.5`, `host:8080` and `http://host` into the upload URL.
-    public static func endpoint(for host: String) throws -> URL {
+    /// 把 `192.168.1.5`、`host:8080`、`http://host` 统一成指定路径的地址。
+    /// Normalizes `192.168.1.5`, `host:8080` and `http://host` into a URL for the given path.
+    public static func url(for host: String, path: String) throws -> URL {
         var raw = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw CanvasError.invalidHost(host) }
         if !raw.contains("://") { raw = "http://" + raw }
@@ -42,6 +50,11 @@ public enum CanvasProtocol {
         guard let url = components.url else { throw CanvasError.invalidHost(host) }
         return url
     }
+
+    /// 把主机地址统一成上传地址。/ Normalizes a host into the upload URL.
+    public static func endpoint(for host: String) throws -> URL {
+        try url(for: host, path: path)
+    }
 }
 
 public enum CanvasError: Error, Equatable, CustomStringConvertible {
@@ -50,6 +63,7 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
     case imagePreparation(String)
     case badStatus(Int, String)
     case transport(String)
+    case stateDecoding(String)
 
     public var description: String {
         switch self {
@@ -63,6 +77,8 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
             return "设备返回 \(status) / device returned \(status): \(body)"
         case .transport(let reason):
             return "网络错误 / transport error: \(reason)"
+        case .stateDecoding(let reason):
+            return "设备状态无法解析 / invalid device state: \(reason)"
         }
     }
 }

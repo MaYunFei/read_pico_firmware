@@ -61,6 +61,8 @@ targets:
         # The device speaks plain HTTP on the LAN; these let macOS allow it and explain why.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        NSBonjourServices:
+          - _readpico._tcp
         NSLocalNetworkUsageDescription: 用于把图片发送到同一 Wi-Fi 下的墨水屏设备。
     settings:
       base:

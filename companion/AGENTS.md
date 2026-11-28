@@ -16,8 +16,8 @@ The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md).
 
 ## 分层 / Layers
 
-- `ReadPicoKit` 只做协议、上传、图像预处理；**不 import AppKit、不写界面、不读设备路径**。
-  `ReadPicoKit` owns protocol, upload and image preparation only; **no AppKit, no UI, no device paths**.
+- `ReadPicoKit` 只做协议、上传、状态、发现与图像预处理；**不 import AppKit、不写界面、不读设备路径**。
+  `ReadPicoKit` owns protocol, upload, status, discovery and image preparation only; **no AppKit, no UI, no device paths**.
 - 界面代码只放在 `mac/`（以及未来的 `ios/`）。
   UI code stays in `mac/` (and a future `ios/`).
 - 命令行不是一次性代码：它复用 `ReadPicoKit`，也是看板定时任务的入口。
@@ -30,6 +30,8 @@ cd companion/ReadPicoKit
 swift build
 swift test
 swift run readpico-canvas send <设备IP> <图片>
+swift run readpico-canvas state <设备IP>
+swift run readpico-canvas discover 5
 ```
 
 Mac 菜单栏 App / the Mac menu bar app:
@@ -60,7 +62,9 @@ xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -config
 
 - 不在代码里硬编码 Wi-Fi 密码或设备凭据。
   Never hardcode Wi-Fi passwords or device credentials.
-- M1 不做设备发现（mDNS）、不做 AP 模式、不发 JPEG。
-  M1 has no discovery (mDNS), no AP mode and no JPEG.
+- 只接受 PNG；JPEG 留到后续里程碑。
+  PNG only; JPEG is a later milestone.
+- 设备发现走 mDNS（`_readpico._tcp`），状态走 `GET /state`；不在代码里写死设备地址。
+  Discovery uses mDNS (`_readpico._tcp`) and status uses `GET /state`; never hardcode a device address.
 - 不把 UI 依赖带进 `ReadPicoKit`，否则 iOS 无法复用。
   Keep UI dependencies out of `ReadPicoKit` so iOS can reuse it.

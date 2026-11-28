@@ -62,17 +62,94 @@ final class CanvasUploadModel: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var iconState: IconState = .idle
+    /// mDNS 发现到的设备 / devices found over mDNS.
+    @Published private(set) var devices: [DiscoveredDevice] = []
+    /// 最近一次 GET /state 结果 / latest GET /state result.
+    @Published private(set) var deviceState: CanvasState?
+    /// 状态请求失败的原因 / why the status request failed.
+    @Published private(set) var stateError: String?
+    /// 是否正在请求状态 / whether a status request is in flight.
+    @Published private(set) var isProbing = false
     @Published var host: String {
-        didSet { UserDefaults.standard.set(host, forKey: Self.hostKey) }
+        didSet {
+            UserDefaults.standard.set(host, forKey: Self.hostKey)
+            deviceState = nil
+            stateError = nil
+            refreshState()
+        }
     }
 
     private let client: CanvasClient
+    private let stateClient: StateClient
     private var sendTask: Task<Void, Never>?
     private var iconResetTask: Task<Void, Never>?
+    private var pollTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
+    private var discovery: DeviceDiscovery?
 
-    init(client: CanvasClient = CanvasClient()) {
+    init(client: CanvasClient = CanvasClient(), stateClient: StateClient = StateClient()) {
         self.client = client
+        self.stateClient = stateClient
         host = UserDefaults.standard.string(forKey: Self.hostKey) ?? ""
+        startDiscovery()
+        startPolling()
+    }
+
+    deinit {
+        pollTask?.cancel()
+        probeTask?.cancel()
+        discovery?.stop()
+    }
+
+    /// 选一个发现到的设备，填进地址栏。/ Pick a discovered device into the address field.
+    func selectDevice(_ device: DiscoveredDevice) {
+        host = device.port == CanvasProtocol.port ? device.host : "\(device.host):\(device.port)"
+    }
+
+    /// 立刻刷新一次设备状态，发送成功后也调用。/ Refresh device status now; also runs after a send.
+    func refreshState() {
+        probeTask?.cancel()
+        probeTask = Task { await probe() }
+    }
+
+    private func startDiscovery() {
+        let discovery = DeviceDiscovery { [weak self] devices in
+            Task { @MainActor in self?.devices = devices }
+        }
+        discovery.start()
+        self.discovery = discovery
+    }
+
+    /// 每两秒轮询，设备离线时也能尽早恢复。/ Poll every two seconds so recovery shows up quickly.
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.probe()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private func probe() async {
+        let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            deviceState = nil
+            stateError = nil
+            return
+        }
+        isProbing = true
+        defer { isProbing = false }
+        do {
+            let next = try await stateClient.fetch(from: target)
+            guard target == host.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            deviceState = next
+            stateError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            deviceState = nil
+            stateError = Self.describe(error)
+        }
     }
 
     var isBusy: Bool {
@@ -137,6 +214,7 @@ final class CanvasUploadModel: ObservableObject {
                     source: source
                 ))
                 self?.setIcon(.success, revertAfter: Self.iconHoldSeconds)
+                self?.refreshState()
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.fail(Self.describe(error))

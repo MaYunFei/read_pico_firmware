@@ -39,6 +39,7 @@ struct CanvasPanelView: View {
                 }
             }
             hostField
+            linkStatus
             actions
             if isFloatingWindow {
                 dropZone
@@ -58,10 +59,59 @@ struct CanvasPanelView: View {
             Text("设备地址")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextField("192.168.1.50", text: $model.host)
+            TextField("readpico.local 或 192.168.1.50", text: $model.host)
                 .textFieldStyle(.roundedBorder)
                 .disabled(model.isBusy)
+            if model.devices.isEmpty {
+                Text("同一局域网内会自动发现设备，也可以手填屏幕上的 IP。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.devices) { device in
+                            Button(device.name) { model.selectDevice(device) }
+                                .font(.caption)
+                                .buttonStyle(.bordered)
+                                .help(device.host)
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    /* ---- 连接状态 / Link status ---- */
+
+    private var linkStatus: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(linkColor)
+                .frame(width: 8, height: 8)
+            Text(linkText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var linkColor: Color {
+        if model.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .gray }
+        if let state = model.deviceState { return state.ready ? .green : .orange }
+        if model.stateError != nil { return .orange }
+        return model.isProbing ? .orange : .gray
+    }
+
+    private var linkText: String {
+        if model.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "未选择设备" }
+        if let state = model.deviceState {
+            let mode = state.isHotspot ? "热点" : "局域网"
+            let address = state.ip.isEmpty ? state.url : state.ip
+            return state.ready ? "已连接 · \(mode) · \(state.ssid) · \(address)" : "设备在线但画布未就绪"
+        }
+        if let error = model.stateError { return "未连接：\(error)" }
+        return model.isProbing ? "正在连接…" : "等待设备响应"
     }
 
     /* ---- 操作 / Actions ---- */
@@ -108,8 +158,13 @@ struct CanvasPanelView: View {
         Group {
             switch model.phase {
             case .idle:
-                Text("先在设备菜单打开「画布」，把屏幕上的 IP 填到上面。")
-                    .foregroundStyle(.secondary)
+                if let state = model.deviceState, state.isHotspot {
+                    Text("设备在热点模式。让这台 Mac 连接「\(state.ssid)」，再发送即可。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("先在设备菜单打开「画布」，选择发现的设备或填入屏幕上的 IP。")
+                        .foregroundStyle(.secondary)
+                }
             case .busy(let text):
                 HStack(spacing: 6) {
                     ProgressView()
