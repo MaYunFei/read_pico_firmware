@@ -2,16 +2,18 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：图片预处理的宿主测试。验证尺寸、留白和灰度输出。
+ * 中文：图片预处理的宿主测试。验证尺寸、留白、灰度输出与 1bpp 打包。
  *
- * English: Host tests for image preparation: size, letterboxing and grayscale output.
+ * English: Host tests for image preparation: size, letterboxing, grayscale output and 1bpp packing.
  *
  * 冻结：只用于测试，不联网。
  * Frozen: Tests only; never touches the network.
  */
 
 import CoreGraphics
+import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import ReadPicoKit
@@ -78,5 +80,71 @@ final class ImagePreparerTests: XCTestCase {
 
     func testPrepareRejectsGarbage() {
         XCTAssertThrowsError(try ImagePreparer().prepare(data: Data([0x00, 0x01, 0x02])))
+    }
+
+    /// 读取 1bpp 帧的一位；越界坐标不应调用。
+    /// Read one bit from a 1bpp frame; callers stay inside the canvas.
+    private func bit(_ data: Data, x: Int, y: Int) -> Bool {
+        let byte = data[y * CanvasProtocol.bitmapStride + (x >> 3)]
+        return (byte & (UInt8(0x80) >> UInt8(x & 7))) != 0
+    }
+
+    func testBitmapHasCanvasSizeAndPacking() throws {
+        let source = try solidImage(width: 40, height: 20, gray: 0)
+        let bitmap = try ImagePreparer().prepareBitmap(data: encodePNG(source))
+        XCTAssertEqual(bitmap.count, CanvasProtocol.bitmapBytes)
+
+        // 与 PNG 相同的留白：上下白边，中间内容为黑。
+        // Same letterbox as PNG: white bands and a dark center.
+        for y in 0..<100 {
+            for x in stride(from: 0, to: CanvasProtocol.width, by: 97) {
+                XCTAssertTrue(bit(bitmap, x: x, y: y), "top band must be white")
+            }
+        }
+        let centerY = CanvasProtocol.height / 2
+        for x in stride(from: 0, to: CanvasProtocol.width, by: 97) {
+            XCTAssertFalse(bit(bitmap, x: x, y: centerY), "center must stay dark")
+        }
+        for y in (CanvasProtocol.height - 100)..<CanvasProtocol.height {
+            for x in stride(from: 0, to: CanvasProtocol.width, by: 97) {
+                XCTAssertTrue(bit(bitmap, x: x, y: y), "bottom band must be white")
+            }
+        }
+    }
+
+    func testBitmapIsDeterministic() throws {
+        let source = try solidImage(width: 120, height: 90, gray: 0.5)
+        let data = encodePNG(source)
+        let first = try ImagePreparer().prepareBitmap(data: data)
+        let second = try ImagePreparer().prepareBitmap(data: data)
+        XCTAssertEqual(first, second)
+    }
+
+    func testDitherUsesBothLevels() {
+        let count = CanvasProtocol.width * CanvasProtocol.height
+        let gray = (0..<count).map { UInt8($0 % 256) }
+        let bitmap = OneBitDither.pack(gray: gray, width: CanvasProtocol.width, height: CanvasProtocol.height)
+        XCTAssertEqual(bitmap.count, CanvasProtocol.bitmapBytes)
+
+        var black = 0
+        var white = 0
+        for y in stride(from: 0, to: CanvasProtocol.height, by: 7) {
+            for x in stride(from: 0, to: CanvasProtocol.width, by: 7) {
+                if bit(bitmap, x: x, y: y) { white += 1 } else { black += 1 }
+            }
+        }
+        XCTAssertGreaterThan(black, 0)
+        XCTAssertGreaterThan(white, 0)
+    }
+
+    /// 重编码为 PNG，走和 `prepare` 相同的输入路径。/ Re-encode as PNG to use the same input path as `prepare`.
+    private func encodePNG(_ image: CGImage) -> Data {
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(
+            data, UTType.png.identifier as CFString, 1, nil
+        )!
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 }

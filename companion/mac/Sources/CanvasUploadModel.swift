@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布上传状态机。把图片准备、发送和错误整理成面板可直接展示的状态，
- * 并记住设备地址。网络与图像处理都走 ReadPicoKit。
+ * 并记住设备地址与“重启后保留”开关。网络与图像处理都走 ReadPicoKit。
  *
  * English: Canvas upload state machine. It turns image preparation, sending and
  * errors into states the panel can show directly, and remembers the device
- * address. Networking and image work go through ReadPicoKit.
+ * address and the keep-across-reboots switch. Networking and image work go
+ * through ReadPicoKit.
  *
  * 冻结：不自己拼请求；协议细节只在 ReadPicoKit。不在代码里写死地址或凭据。
  * Frozen: It never builds requests itself; protocol details stay in ReadPicoKit.
@@ -57,6 +58,7 @@ final class CanvasUploadModel: ObservableObject {
     }
 
     private static let hostKey = "canvas.deviceHost"
+    private static let persistKey = "canvas.persist"
     /// 成功或失败后图标停留多久再复原 / how long a result symbol stays before reverting.
     private static let iconHoldSeconds: Double = 6
 
@@ -70,6 +72,10 @@ final class CanvasUploadModel: ObservableObject {
     @Published private(set) var stateError: String?
     /// 是否正在请求状态 / whether a status request is in flight.
     @Published private(set) var isProbing = false
+    /// 发送时请求设备重启后保留这一帧 / ask the device to keep sent frames across reboots.
+    @Published var persist: Bool {
+        didSet { UserDefaults.standard.set(persist, forKey: Self.persistKey) }
+    }
     @Published var host: String {
         didSet {
             UserDefaults.standard.set(host, forKey: Self.hostKey)
@@ -90,6 +96,7 @@ final class CanvasUploadModel: ObservableObject {
     init(client: CanvasClient = CanvasClient(), stateClient: StateClient = StateClient()) {
         self.client = client
         self.stateClient = stateClient
+        persist = UserDefaults.standard.bool(forKey: Self.persistKey)
         host = UserDefaults.standard.string(forKey: Self.hostKey) ?? ""
         startDiscovery()
         startPolling()
@@ -194,22 +201,36 @@ final class CanvasUploadModel: ObservableObject {
         phase = .busy("正在准备 \(source)…")
         setIcon(.busy)
         let client = self.client
+        let persist = self.persist
         sendTask = Task { [weak self] in
             do {
-                // 解码与缩放放后台，不卡面板。/ Decode and scale off the main actor.
-                let png = try await Task.detached(priority: .userInitiated) {
-                    try ImagePreparer().prepare(data: data)
+                // 解码、缩放与预抖动放后台，不卡面板。/ Decode, scale and dither off the main actor.
+                let bitmap = try await Task.detached(priority: .userInitiated) {
+                    try ImagePreparer().prepareBitmap(data: data)
                 }.value
                 guard !Task.isCancelled else { return }
-                self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: png.count))…")
+                self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: bitmap.count))…")
 
                 let started = Date()
-                let response = try await client.send(image: png, to: target)
+                var bytes = bitmap.count
+                let response: CanvasResponse
+                do {
+                    response = try await client.send(bitmap: bitmap, to: target, persist: persist)
+                } catch CanvasError.badStatus(415, _) {
+                    // 旧固件只认 PNG；回退一次，保证升级前后的 App 都能用。
+                    // Old firmware only accepts PNG; retry once so pre-upgrade devices keep working.
+                    self?.phase = .busy("设备只接受 PNG，正在改用 PNG…")
+                    let png = try await Task.detached(priority: .userInitiated) {
+                        try ImagePreparer().prepare(data: data)
+                    }.value
+                    bytes = png.count
+                    response = try await client.send(image: png, to: target, persist: persist)
+                }
                 let milliseconds = Int(Date().timeIntervalSince(started) * 1000)
                 guard !Task.isCancelled else { return }
                 self?.phase = .sent(Summary(
                     body: response.body.trimmingCharacters(in: .whitespacesAndNewlines),
-                    bytes: png.count,
+                    bytes: bytes,
                     milliseconds: milliseconds,
                     source: source
                 ))

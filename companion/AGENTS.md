@@ -29,7 +29,9 @@ The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md).
 cd companion/ReadPicoKit
 swift build
 swift test
-swift run readpico-canvas send <设备IP> <图片>
+swift run readpico-canvas send <设备IP> <图片>            # 默认 1bpp 直传 / 1bpp direct by default
+swift run readpico-canvas send <设备IP> <图片> --persist # 重启后保留 / keep across reboots
+swift run readpico-canvas send <设备IP> <图片> --png     # 兼容 PNG / compatible PNG
 swift run readpico-canvas state <设备IP>
 swift run readpico-canvas discover 5
 ```
@@ -62,8 +64,8 @@ xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -config
 
 - 不在代码里硬编码 Wi-Fi 密码或设备凭据。
   Never hardcode Wi-Fi passwords or device credentials.
-- 只接受 PNG；JPEG 留到后续里程碑。
-  PNG only; JPEG is a later milestone.
+- 只接受 PNG 与 1bpp 直传；JPEG 留到后续里程碑。
+  PNG and 1bpp direct frames only; JPEG is a later milestone.
 - 设备发现走 mDNS（`_readpico._tcp`），状态走 `GET /state`；不在代码里写死设备地址。
   Discovery uses mDNS (`_readpico._tcp`) and status uses `GET /state`; never hardcode a device address.
 - 不把 UI 依赖带进 `ReadPicoKit`，否则 iOS 无法复用。

@@ -113,4 +113,39 @@ final class CanvasClientTests: XCTestCase {
         }
         XCTAssertNil(StubURLProtocol.lastRequest)
     }
+
+    func testBitmapRequestUsesDirectContentTypeAndPersistHeader() async throws {
+        StubURLProtocol.handler = { _ in
+            (200, ["X-Canvas-Protocol": "1", "Content-Type": "text/plain"], Data("ok 684x1216 24ms\n".utf8))
+        }
+        let bitmap = Data(count: CanvasProtocol.bitmapBytes)
+        let response = try await CanvasClient(session: session)
+            .send(bitmap: bitmap, to: "192.168.1.50", persist: true)
+        XCTAssertEqual(response.status, 200)
+
+        let request = try XCTUnwrap(StubURLProtocol.lastRequest)
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), CanvasProtocol.bitmapContentType)
+        XCTAssertEqual(request.value(forHTTPHeaderField: CanvasProtocol.persistHeader), "1")
+    }
+
+    func testPersistHeaderIsOmittedByDefault() async throws {
+        StubURLProtocol.handler = { _ in (200, [:], Data("ok\n".utf8)) }
+        _ = try await CanvasClient(session: session).send(image: Data(count: 16), to: "host")
+        let request = try XCTUnwrap(StubURLProtocol.lastRequest)
+        XCTAssertNil(request.value(forHTTPHeaderField: CanvasProtocol.persistHeader))
+    }
+
+    func testBitmapLengthIsValidatedBeforeTransfer() async {
+        do {
+            _ = try await CanvasClient(session: session)
+                .send(bitmap: Data(count: CanvasProtocol.bitmapBytes - 1), to: "host")
+            XCTFail("expected bitmapSize")
+        } catch let error as CanvasError {
+            XCTAssertEqual(error, .bitmapSize(CanvasProtocol.bitmapBytes - 1))
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        XCTAssertNil(StubURLProtocol.lastRequest)
+    }
 }

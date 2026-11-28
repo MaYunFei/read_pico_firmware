@@ -2,12 +2,13 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：画布上传客户端。只负责把 PNG 送到 POST /image 并解释响应。
+ * 中文：画布上传客户端。把 PNG 或 1bpp 直传帧送到 POST /image 并解释响应。
  *
- * English: Canvas upload client. It only posts the PNG to POST /image and interprets the response.
+ * English: Canvas upload client. Posts a PNG or a 1bpp direct frame to POST /image
+ * and interprets the response.
  *
- * 冻结：不在请求里塞额外字段；状态码语义以 docs/PROTOCOL.md 为准。
- * Frozen: No extra request fields; status semantics come from docs/PROTOCOL.md.
+ * 冻结：请求头只使用 docs/PROTOCOL.md 定义的字段；状态码语义以 docs/PROTOCOL.md 为准。
+ * Frozen: Request headers use only fields defined in docs/PROTOCOL.md; status semantics come from docs/PROTOCOL.md.
  */
 
 import Foundation
@@ -28,21 +29,63 @@ public struct CanvasClient {
         self.timeout = timeout
     }
 
+    /// 发送 PNG；`persist` 为真时请求设备重启后保留这一帧。
+    /// Send a PNG; `persist` asks the device to keep the frame across reboots.
     public func send(
         image: Data,
         to host: String,
+        persist: Bool = false,
         clientID: String = "readpico-canvas/1"
     ) async throws -> CanvasResponse {
-        guard image.count <= CanvasProtocol.maxBytes else {
-            throw CanvasError.imageTooLarge(image.count)
+        try await post(
+            body: image,
+            contentType: "image/png",
+            to: host,
+            persist: persist,
+            clientID: clientID
+        )
+    }
+
+    /// 发送预抖动 1bpp 直传帧；长度必须正好是画布 1bpp 字节数。
+    /// Send a pre-dithered 1bpp direct frame; its length must equal the canvas 1bpp size.
+    public func send(
+        bitmap: Data,
+        to host: String,
+        persist: Bool = false,
+        clientID: String = "readpico-canvas/1"
+    ) async throws -> CanvasResponse {
+        guard bitmap.count == CanvasProtocol.bitmapBytes else {
+            throw CanvasError.bitmapSize(bitmap.count)
+        }
+        return try await post(
+            body: bitmap,
+            contentType: CanvasProtocol.bitmapContentType,
+            to: host,
+            persist: persist,
+            clientID: clientID
+        )
+    }
+
+    private func post(
+        body: Data,
+        contentType: String,
+        to host: String,
+        persist: Bool,
+        clientID: String
+    ) async throws -> CanvasResponse {
+        guard body.count <= CanvasProtocol.maxBytes else {
+            throw CanvasError.imageTooLarge(body.count)
         }
         let url = try CanvasProtocol.endpoint(for: host)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
-        request.setValue("image/png", forHTTPHeaderField: "Content-Type")
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue(clientID, forHTTPHeaderField: "X-Canvas-Client")
-        request.httpBody = image
+        if persist {
+            request.setValue("1", forHTTPHeaderField: CanvasProtocol.persistHeader)
+        }
+        request.httpBody = body
 
         let data: Data
         let response: URLResponse
@@ -54,11 +97,11 @@ public struct CanvasClient {
         guard let http = response as? HTTPURLResponse else {
             throw CanvasError.transport("响应不是 HTTP / response is not HTTP")
         }
-        let body = String(data: data, encoding: .utf8) ?? ""
+        let text = String(data: data, encoding: .utf8) ?? ""
         guard (200..<300).contains(http.statusCode) else {
-            throw CanvasError.badStatus(http.statusCode, body)
+            throw CanvasError.badStatus(http.statusCode, text)
         }
         let version = http.value(forHTTPHeaderField: "X-Canvas-Protocol").flatMap(Int.init)
-        return CanvasResponse(status: http.statusCode, body: body, protocolVersion: version)
+        return CanvasResponse(status: http.statusCode, body: text, protocolVersion: version)
     }
 }

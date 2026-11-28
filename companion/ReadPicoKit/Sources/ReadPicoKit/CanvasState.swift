@@ -37,7 +37,7 @@ public struct CanvasState: Codable, Equatable, Sendable {
     /// 成功与失败的帧数 / accepted and rejected frame counts.
     public let frames: Int
     public let failures: Int
-    /// 最近一次解码毫秒数 / last decode duration in ms.
+    /// 最近一次处理毫秒数，含请求的持久化写入 / last processing duration in ms, including a requested persist.
     public let lastMs: Int64
     /// 最近成功帧的开机毫秒数 / boot-relative ms of the last accepted frame.
     public let lastUploadMs: Int64

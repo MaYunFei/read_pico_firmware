@@ -41,6 +41,7 @@ struct CanvasPanelView: View {
             hostField
             linkStatus
             actions
+            persistToggle
             if isFloatingWindow {
                 dropZone
             }
@@ -126,6 +127,16 @@ struct CanvasPanelView: View {
                 Button("取消") { model.cancel() }
             }
         }
+    }
+
+    /* ---- 持久化 / Persistence ---- */
+
+    private var persistToggle: some View {
+        Toggle("重启后仍显示", isOn: $model.persist)
+            .toggleStyle(.checkbox)
+            .font(.caption)
+            .disabled(model.isBusy)
+            .help("每次发送都会写入设备闪存；只在你希望重启后保留画面时打开。")
     }
 
     /* ---- 拖拽区 / Drop area ---- */
