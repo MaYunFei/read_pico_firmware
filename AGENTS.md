@@ -38,6 +38,7 @@ idf.py build
 | `main/factory/` | 设备功能自检与出厂 VCOM 标定。/ Device self-test and factory VCOM. |
 | `main/display.*` `sleep.*` `settings.*` | 刷屏封装、睡眠/锁屏、NVS 设置。/ Present helpers, sleep/lock, NVS. |
 | `components/read_pico/` | 板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡、蜂鸣器、flash HPM。/ Board BSP. |
+| `components/read_pico_net/` | 公共网络：`rp_wifi` 凭据、AP/STA、扫描/配网、有界重连、mDNS；传书页与画布页共用。/ Shared networking: credentials, AP/STA, scan/provision, bounded retries, mDNS. |
 | `components/read_pico_search/` | 离线拼音/首字母/英文书名匹配，设备和网页共用；字表由工具生成。/ Shared offline pinyin, initials and English matching with a generated table. |
 | `components/read_pico_pmu/` | CW32L010 协议主机端。线格式在 `read_pico_pmu_protocol.h`。/ PMU host. |
 | `components/epdiy/` | 上游裁剪 fork（LCD 路径）。改动清单在其 LICENSE。不要为注释去改它。/ Trimmed upstream fork. Leave it alone for comment work. |
@@ -80,7 +81,7 @@ One file, one `app_desc_t`. Order matches `app_registry.c`.
 | `app_selftest.c` | 设备功能自检入口。/ Device self-test UI. | `pmu_selftest` |
 | `app_book.c` | TXT / EPUB 书架、目录、字号与逐书进度；晃动翻页实验默认关。/ TXT / EPUB shelf, TOC, size and per-book progress; experimental shake defaults off. | `book_*`, `ttf_font` |
 | `app_transfer.c` | 设备热点/已有 WiFi 传 TXT/EPUB 与 TF 卡 TTF 字体，触屏/网页配网与热点二维码，离页停止；停留期间不计空闲自动休眠；停止按钮返回进入前的位置。/ AP/STA book and TF font upload with touchscreen/web provisioning and hotspot QR; stops on exit; idle auto-sleep does not run while the page is current; the stop button returns to the entry origin. | `read_pico_transfer`, `book_store` |
-| `app_canvas.c` | 局域网传图：用已保存的 WiFi 接入，Mac 端 `POST /image` 推 684×1216 PNG 上屏，屏上显示网络与 IP；进页连网、离页断开。/ LAN image push: joins the saved WiFi, presents a 684×1216 PNG from `POST /image` and shows the network and IP; stops on exit. | `read_pico_canvas` |
+| `app_canvas.c` | 局域网传图：用已保存的 WiFi 接入，Mac 端 `POST /image` 推 684×1216 PNG 上屏；页内可扫描配网，未配网时回退设备热点；`GET /state` 与 mDNS 供配套端发现和显示状态；进页连网、离页断开。/ LAN image push: joins the saved WiFi, presents a 684×1216 PNG from `POST /image`, provisions in place and falls back to the hotspot; `GET /state` and mDNS give the companion discovery and live status; stops on exit. | `read_pico_canvas`, `read_pico_net` |
 
 加页：在 `main/apps/` 新建文件，实现需要的回调，把它加入 `app_registry.c` 的 `s_apps[]`。不要改 `app_loop.c`。
 

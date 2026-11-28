@@ -47,3 +47,6 @@ CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=1024
+# mDNS 不需要串口命令行；关掉后不依赖 console 组件，省 flash。
+# No mDNS console CLI is needed; disabling it drops the console dependency and saves flash.
+# CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set

@@ -2,12 +2,12 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：画布传输组件。用已保存的 WiFi 以 STA 接入局域网，提供 POST /image，
- * 把通过校验的图片字节交给调用方注入的 sink。传输与渲染解耦：组件不碰显示。
+ * 中文：画布传输组件。经 read_pico_net 以 AP 或 STA 接入，提供 POST /image 与
+ * GET /state，把通过校验的图片字节交给调用方注入的 sink。传输与渲染解耦。
  *
- * English: Canvas transport. Joins the saved WiFi in STA mode, serves POST /image
- * and hands validated image bytes to a caller-supplied sink. Transport is decoupled
- * from rendering: this component never touches the display.
+ * English: Canvas transport. Joins AP or STA through read_pico_net, serves
+ * POST /image and GET /state, and hands validated image bytes to a caller-supplied
+ * sink. Transport is decoupled from rendering.
  *
  * 冻结：不访问文件系统或显示；不含图像解码；不修改已保存的 WiFi 凭据。
  * Frozen: No file system or display access; no image decoding; never writes saved credentials.
@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "read_pico_net.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +30,8 @@ extern "C" {
 /// 逻辑画布尺寸（竖版）/ Logical canvas size (portrait).
 #define READ_PICO_CANVAS_WIDTH 684
 #define READ_PICO_CANVAS_HEIGHT 1216
+/// HTTP 端口 / HTTP port.
+#define READ_PICO_CANVAS_PORT 80
 
 /// sink 返回值 / Sink results.
 typedef enum {
@@ -46,22 +49,28 @@ typedef read_pico_canvas_sink_result_t (*read_pico_canvas_sink_t)(
 typedef struct {
     read_pico_canvas_sink_t sink; ///< 必需 / Required
     void* sink_ctx;               ///< 原样回传 / Passed through
+    read_pico_net_mode_t mode;    ///< AP 或 STA / AP or STA
 } read_pico_canvas_cfg_t;
 
 typedef struct {
-    bool started;          ///< 服务已启动 / Service started
-    bool wifi_configured;  ///< 存在已保存凭据 / Saved credentials exist
-    bool network_ready;    ///< 已取得 IP / IP acquired
-    char ssid[33];         ///< 已保存网络名 / Saved network name
-    char ip[16];           ///< 点分地址，未联网为空 / Dotted address, empty when offline
-    unsigned frames;       ///< 成功接收的帧数 / Frames accepted
-    unsigned failures;     ///< 被拒绝的帧数 / Frames rejected
-    int64_t last_ms;       ///< 最近一次 sink 耗时 / Last sink duration
-    esp_err_t last_error;  ///< 最近错误 / Last error
+    bool started;                ///< 服务已启动 / Service started
+    read_pico_net_mode_t mode;   ///< 当前接入模式 / Current mode
+    bool wifi_configured;        ///< 存在已保存凭据 / Saved credentials exist
+    bool network_ready;          ///< 已取得地址 / Address acquired
+    bool mdns_started;           ///< mDNS 已注册 / mDNS registered
+    char ssid[33];               ///< 热点名 / Hotspot name
+    char wifi_ssid[33];          ///< 已保存网络名 / Saved network name
+    char ip[16];                 ///< 点分地址，未联网为空 / Dotted address, empty when offline
+    char url[64];                ///< 可访问地址 / Reachable base URL
+    unsigned frames;             ///< 成功接收的帧数 / Frames accepted
+    unsigned failures;           ///< 被拒绝的帧数 / Frames rejected
+    int64_t last_ms;             ///< 最近一次 sink 耗时 / Last sink duration
+    int64_t last_upload_ms;      ///< 最近成功帧的开机毫秒数，0 表示没有 / Boot-relative ms of the last frame, 0 if none
+    esp_err_t last_error;        ///< 最近错误 / Last error
 } read_pico_canvas_status_t;
 
-/// 加载已保存凭据、接入 WiFi 并启动 HTTP。未配网返回 ESP_ERR_NOT_FOUND。
-/// Load saved credentials, join WiFi and start HTTP. Returns ESP_ERR_NOT_FOUND when unprovisioned.
+/// 按 cfg.mode 启动网络与 HTTP。STA 未配置返回 ESP_ERR_NOT_FOUND。
+/// Start networking and HTTP in cfg.mode. STA returns ESP_ERR_NOT_FOUND when unprovisioned.
 esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg);
 /// 先停 HTTP 再断网；可重复调用。/ Stop HTTP then the network; repeatable.
 void read_pico_canvas_stop(void);

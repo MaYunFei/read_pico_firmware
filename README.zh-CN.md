@@ -84,7 +84,7 @@ CI 使用 `sdkconfig.ci` 换回默认时序，仅验证能否编译通过，见
 | 设备功能自检 | 探活与命令 ACK；需要断电的项目只在后台记录结果 |
 | 图书 | TF 卡或内置存储的 UTF-8 / GBK TXT 与 EPUB，目录、字号与逐书进度；滑动翻页、长按正文进目录、长按书架条目查看详情、清进度或确认删除；书架支持来源筛选、名称/最近阅读排序及拼音/首字母/英文搜索；单本用弹窗管理，管理页支持批量选择、清进度/删除与重扫；实验晃动翻页默认关。EPUB 支持 NCX 与 nav 目录。 |
 | 传书 | 设备热点或已有 WiFi，浏览器上传 TXT/EPUB，TF 卡支持上传完整 TTF 字体；热点可扫码连接；已有 WiFi 可在触屏扫描选网并输入密码，也保留网页配网。优先 TF 卡，内置存储单文件 ≤ 1 MB；网页可列出和搜索当前上传目标中的图书，确认替换/删除，取消上传和重试；设备可确认遗忘已保存网络。离页断网。 |
-| 画布 | 用已保存的 WiFi 接入局域网，配套端命令行或 Mac 菜单栏 App（`companion/mac`，支持选图、拖图与剪贴板）把 684 × 1216 的 PNG 推到 `POST /image` 上屏；状态页显示网络与 IP，未配网时提示先到传书页配置。离页停服断网。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。 |
+| 画布 | 用已保存的 WiFi 接入局域网，配套端命令行或 Mac 菜单栏 App（`companion/mac`，支持选图、拖图与剪贴板）把 684 × 1216 的 PNG 推到 `POST /image` 上屏；页内可扫描选网并输入密码，未配网时回退设备热点。`GET /state` 与 mDNS（`readpico.local`、`_readpico._tcp`）让配套端自动发现设备并显示实时状态。离页停服断网。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。 |
 
 图书阅读三键 KEY1 / KEY2 / KEY3 对应上一页 / 工具条 / 下一页；工具条提供强刷。长按中键约500 ms可打开演示菜单。其他页面仍为 KEY2 整屏 GC16、KEY3 菜单。菜单项抬起提交，滑出可取消。
 
@@ -100,6 +100,7 @@ main/
   factory/          设备功能自检与出厂 VCOM 标定
 components/
   read_pico/        板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡、蜂鸣器、flash HPM
+  read_pico_net/    公共网络：凭据、AP/STA、扫描配网与 mDNS
   read_pico_pmu/    CW32L010 协议主机端
   epdiy/            墨水屏渲染，裁剪至 LCD 外设路径
   continuous_du/    连续 DU：跨多轮累积相位，用于跟手

@@ -2,12 +2,14 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：画布页。进页用已保存的 WiFi 接入局域网并开 HTTP，接收 PNG 后解码、
- * 抖动、写入 framebuffer 并整屏 GC16；离页停服断网。状态页显示网络与 IP。
+ * 中文：画布页。进页按已保存凭据接入 WiFi；没有凭据时回退设备热点。HTTP 接收
+ * PNG 后解码、抖动、写入 framebuffer 并整屏 GC16；离页停服断网。页内可扫描选网、
+ * 输入密码并保存，不依赖传书页。
  *
- * English: Canvas page. On enter it joins the saved WiFi, serves HTTP, decodes a
- * PNG, dithers it into the framebuffer and presents with a full GC16; on exit it
- * stops the service and the network. The status view shows the network and IP.
+ * English: Canvas page. On enter it joins the saved WiFi, or falls back to the device
+ * hotspot when unprovisioned. HTTP decodes a PNG, dithers it into the framebuffer and
+ * presents with a full GC16; on exit it stops the service and the network. The page
+ * scans, enters a password and saves it in place, without depending on the transfer page.
  *
  * 冻结：解码只发生在 HTTP 任务；render 只搬运已完成的帧，不再解码。
  * Frozen: Decoding happens only in the HTTP task; render only copies a finished frame.
@@ -28,15 +30,23 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "read_pico_canvas.h"
+#include "read_pico_net.h"
+#include "ttf_font.h"
+#include "ui_gesture.h"
 #include "ui_kit.h"
 #include "ui_menu.h"
 
 static const char* TAG = "canvas_page";
 
 #define CANVAS_POLL_MS 1000
+#define NETWORK_ROWS 6
+#define PASSWORD_MAX 64
+#define KEY_COUNT 40
 
-static uint8_t* s_frame;      // 物理 4bpp 帧 / Physical 4bpp frame
-static uint8_t* s_scratch;    // 竖版 4bpp 量化结果 / Portrait 4bpp quantized output
+typedef enum { CANVAS_STATUS, CANVAS_NETWORKS, CANVAS_PASSWORD } canvas_view_t;
+
+static uint8_t* s_frame;   // 物理 4bpp 帧 / Physical 4bpp frame
+static uint8_t* s_scratch; // 竖版 4bpp 量化结果 / Portrait 4bpp quantized output
 static size_t s_frame_bytes;
 static SemaphoreHandle_t s_frame_lock;
 static volatile unsigned s_frame_seq;
@@ -44,9 +54,19 @@ static unsigned s_seen_seq;
 static volatile int64_t s_last_ms;
 static bool s_show_status = true;
 static bool s_configured;
+static bool s_service_started;
+static read_pico_net_mode_t s_mode = READ_PICO_NET_MODE_STA;
 static esp_err_t s_start_error;
 static read_pico_canvas_status_t s_status;
 static int64_t s_poll_ms;
+
+/* ---- 配网状态 / Provisioning state ---- */
+static canvas_view_t s_view = CANVAS_STATUS;
+static read_pico_net_network_t s_networks[READ_PICO_NET_SCAN_MAX], s_selected;
+static size_t s_network_count, s_network_page;
+static bool s_scan_pending, s_password_visible;
+static char s_saved_ssid[33], s_password[PASSWORD_MAX + 1], s_message[96];
+static int s_keyboard_mode;
 
 /* ---- 帧接收 / Frame sink ---- */
 
@@ -72,59 +92,280 @@ static read_pico_canvas_sink_result_t canvas_sink(const uint8_t* data, size_t le
     return READ_PICO_CANVAS_SINK_OK;
 }
 
+/* ---- 服务生命周期 / Service lifecycle ---- */
+
+static esp_err_t start_service(read_pico_net_mode_t mode) {
+    read_pico_canvas_stop();
+    read_pico_canvas_cfg_t cfg = {.sink = canvas_sink, .sink_ctx = NULL, .mode = mode};
+    esp_err_t err = read_pico_canvas_start(&cfg);
+    s_mode = mode;
+    s_start_error = err;
+    s_service_started = err == ESP_OK;
+    read_pico_canvas_get_status(&s_status);
+    s_configured = s_status.wifi_configured;
+    ESP_LOGI(TAG, "service mode=%s result=%s", mode == READ_PICO_NET_MODE_AP ? "ap" : "sta",
+             esp_err_to_name(err));
+    return err;
+}
+
+// 未配置时自动落到热点，保证画布页始终有入口。
+// Fall back to the hotspot when unprovisioned so the page always has an entry point.
+static void start_preferred_service(void) {
+    read_pico_net_get_saved_wifi(s_saved_ssid, &s_configured);
+    s_mode = s_configured ? READ_PICO_NET_MODE_STA : READ_PICO_NET_MODE_AP;
+    esp_err_t err = start_service(s_mode);
+    if (err == ESP_ERR_NOT_FOUND && s_mode == READ_PICO_NET_MODE_STA) {
+        s_mode = READ_PICO_NET_MODE_AP;
+        start_service(s_mode);
+    }
+}
+
+/* ---- 配网 / Provisioning ---- */
+
+static void clear_password(void) {
+    volatile char* p = s_password;
+    for (size_t i = 0; i < sizeof(s_password); ++i) p[i] = 0;
+    s_password_visible = false;
+}
+
+static void fit_label(char* text, int px, int width) {
+    while (*text && ttf_text_width_px(px, text) > width) {
+        size_t n = strlen(text) - 1;
+        while (n && ((unsigned char)text[n] & 0xc0) == 0x80) --n;
+        text[n] = 0;
+    }
+}
+
+static char keyboard_char(int id) {
+    static const char* const keys[] = {
+        "1234567890", "qwertyuiop", "asdfghjkl;", "zxcvbnm,./",
+        "1234567890", "QWERTYUIOP", "ASDFGHJKL:", "ZXCVBNM<>?",
+        "!@#$%^&*()", "-_=+[]{};:", "\"'\\|<>/?~`", "~`^&*()_+=",
+    };
+    return keys[s_keyboard_mode * 4 + id / 10][id % 10];
+}
+
+static EpdRect network_row_rect(int row) {
+    return (EpdRect){UI_MARGIN, 330 + row * 100, ui_content_width(), 88};
+}
+
+static EpdRect keyboard_rect(int id) {
+    return ui_grid_rect(id % 10, 10, id / 10, 430, 88);
+}
+
+static EpdRect password_action_rect(int col) {
+    return ui_row_rect(col, 3, 930, 84);
+}
+
+static void open_networks(void) {
+    read_pico_canvas_stop();
+    s_service_started = false;
+    s_show_status = true;
+    s_view = CANVAS_NETWORKS;
+    s_network_count = s_network_page = 0;
+    s_scan_pending = true;
+    s_message[0] = 0;
+    s_saved_ssid[0] = 0;
+    s_configured = false;
+    read_pico_net_get_saved_wifi(s_saved_ssid, &s_configured);
+    clear_password();
+}
+
+static void return_to_status(void) {
+    s_view = CANVAS_STATUS;
+    s_scan_pending = false;
+    s_show_status = true;
+    clear_password();
+    esp_err_t err = start_service(s_mode);
+    if (err == ESP_ERR_NOT_FOUND) start_service(READ_PICO_NET_MODE_AP);
+}
+
+static void save_and_connect(void) {
+    if (s_selected.requires_password && strlen(s_password) < 8) {
+        snprintf(s_message, sizeof(s_message), "加密网络密码至少 8 个字符");
+        return;
+    }
+    esp_err_t err = read_pico_net_save_wifi(s_selected.ssid, s_selected.requires_password ? s_password : "");
+    if (err != ESP_OK) {
+        snprintf(s_message, sizeof(s_message), "%s", err == ESP_ERR_INVALID_ARG
+                     ? "密码须 8–63 字符或 64 位十六进制"
+                     : "保存失败，输入已保留，请重试");
+        return;
+    }
+    clear_password();
+    s_view = CANVAS_STATUS;
+    start_preferred_service();
+}
+
 /* ---- 绘制 / Painting ---- */
 
 static void draw_row(uint8_t* fb, int y, const char* label, const char* value) {
     ui_text(fb, UI_MARGIN, y, UI_PX_LABEL_SM, label, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text(fb, UI_MARGIN + 150, y, UI_PX_VALUE_SM, value, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text(fb, UI_MARGIN + 140, y, UI_PX_VALUE_SM, value, EPD_DRAW_ALIGN_LEFT, false);
 }
 
-static void draw_status(uint8_t* fb) {
+static void age_text(char* out, size_t cap, int64_t last_ms, int64_t now_ms) {
+    if (last_ms <= 0) {
+        snprintf(out, cap, "尚未接收");
+        return;
+    }
+    long long age_s = (long long)((now_ms - last_ms) / 1000);
+    if (age_s < 60) snprintf(out, cap, "%lld 秒前", age_s);
+    else snprintf(out, cap, "%lld 分钟前", age_s / 60);
+}
+
+static void draw_status_view(uint8_t* fb) {
     ui_clear_page(fb);
     ui_text(fb, UI_MARGIN, UI_HEADER_TITLE_Y, UI_PX_TITLE, "画布", EPD_DRAW_ALIGN_LEFT, false);
     ui_text(fb, UI_MARGIN, UI_HEADER_SUB_Y, UI_PX_SUB, "局域网传图", EPD_DRAW_ALIGN_LEFT, false);
     ui_hairline(fb, UI_HEADER_RULE_Y, UI_MARGIN, ui_content_width(), UI_GRAY_BLACK);
 
-    int y = UI_CONTENT_TOP + 12;
-    const int step = 64;
+    int y = UI_CONTENT_TOP + 8;
     char line[160];
 
-    if (!s_configured) {
-        ui_text(fb, UI_MARGIN, y, UI_PX_LABEL, "尚未配置 WiFi", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, UI_MARGIN, y + 80, UI_PX_VALUE_SM, "请先到「传书」页选择网络并输入密码。",
-                EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, UI_MARGIN, y + 130, UI_PX_VALUE_SM, "配置好后回到本页即可自动连接。",
-                EPD_DRAW_ALIGN_LEFT, false);
-    } else if (s_start_error != ESP_OK) {
-        ui_text(fb, UI_MARGIN, y, UI_PX_LABEL, "启动失败", EPD_DRAW_ALIGN_LEFT, false);
+    if (s_start_error != ESP_OK) {
+        ui_text(fb, UI_MARGIN, y, UI_PX_LABEL, "画布服务未启动", EPD_DRAW_ALIGN_LEFT, false);
         snprintf(line, sizeof(line), "%s", esp_err_to_name(s_start_error));
-        ui_text(fb, UI_MARGIN, y + 80, UI_PX_VALUE_SM, line, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, UI_MARGIN, y + 70, UI_PX_VALUE_SM, line, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, UI_MARGIN, y + 130, UI_PX_CAPTION, "轻点「配网」选择 WiFi，或切到设备热点。",
+                EPD_DRAW_ALIGN_LEFT, false);
     } else {
-        snprintf(line, sizeof(line), "%s", s_status.ssid[0] ? s_status.ssid : "—");
+        ui_text(fb, UI_MARGIN, y, UI_PX_LABEL,
+                s_mode == READ_PICO_NET_MODE_AP ? "设备热点" : "已保存的 WiFi", EPD_DRAW_ALIGN_LEFT, false);
+        y += 64;
+        snprintf(line, sizeof(line), "%s", s_mode == READ_PICO_NET_MODE_AP
+                     ? (s_status.ssid[0] ? s_status.ssid : "ReadPico")
+                     : (s_status.wifi_ssid[0] ? s_status.wifi_ssid : "—"));
         draw_row(fb, y, "网络", line);
         snprintf(line, sizeof(line), "%s", s_status.network_ready
                      ? (s_status.ip[0] ? s_status.ip : "已连接")
                      : (s_status.last_error == ESP_ERR_TIMEOUT ? "连接超时" : "连接中…"));
-        draw_row(fb, y + step, "地址", line);
-        if (s_status.network_ready) {
-            snprintf(line, sizeof(line), "http://%s/image", s_status.ip);
-            ui_text(fb, UI_MARGIN, y + step * 2, UI_PX_VALUE_SM, line, EPD_DRAW_ALIGN_LEFT, false);
+        draw_row(fb, y + 56, "地址", line);
+        snprintf(line, sizeof(line), "%u 帧 · 失败 %u", s_status.frames, s_status.failures);
+        draw_row(fb, y + 112, "接收", line);
+        age_text(line, sizeof(line), s_status.last_upload_ms, esp_timer_get_time() / 1000);
+        draw_row(fb, y + 168, "上次画面", line);
+        if (s_mode == READ_PICO_NET_MODE_STA) {
+            draw_row(fb, y + 224, "设备名", s_status.mdns_started ? "readpico.local" : "—");
         }
-        snprintf(line, sizeof(line), "%u 帧", s_status.frames);
-        draw_row(fb, y + step * 3, "接收", line);
+
+        if (s_status.network_ready && s_status.url[0]) {
+            ui_text(fb, UI_MARGIN, y + 310, UI_PX_BODY, s_status.url, EPD_DRAW_ALIGN_LEFT, false);
+            snprintf(line, sizeof(line), "%s/image", s_status.url);
+            ui_text(fb, UI_MARGIN, y + 356, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+        }
+
+        if (s_mode == READ_PICO_NET_MODE_AP) {
+            ui_text(fb, UI_MARGIN, y + 430, UI_PX_CAPTION,
+                    "连接此热点后打开上面的地址；口令 " READ_PICO_NET_AP_PASSWORD, EPD_DRAW_ALIGN_LEFT, false);
+            ui_text(fb, UI_MARGIN, y + 470, UI_PX_CAPTION,
+                    "在设备上配网可切回家里的 WiFi。", EPD_DRAW_ALIGN_LEFT, false);
+        } else {
+            ui_text(fb, UI_MARGIN, y + 430, UI_PX_CAPTION,
+                    "在电脑上运行 readpico-canvas send <地址> 图片。", EPD_DRAW_ALIGN_LEFT, false);
+        }
     }
 
-    const int hint_y = UI_LOCK_HEIGHT - UI_MARGIN - UI_PX_LABEL_SM;
+    const int button_y = 900;
+    const char* labels[3] = {
+        "配网",
+        s_mode == READ_PICO_NET_MODE_AP
+            ? (s_configured ? "用已有 WiFi" : "无已保存网络")
+            : "切换热点",
+        s_mode == READ_PICO_NET_MODE_STA ? "重试连接" : "刷新状态",
+    };
+    for (int i = 0; i < 3; ++i) ui_draw_button(fb, ui_row_rect(i, 3, button_y, 84), labels[i], false);
     if (s_frame_seq)
-        ui_text(fb, UI_MARGIN, hint_y, UI_PX_CAPTION, "轻点屏幕或按 KEY1 在画面与状态间切换。",
-                EPD_DRAW_ALIGN_LEFT, false);
-    else
-        ui_text(fb, UI_MARGIN, hint_y, UI_PX_CAPTION, "在电脑上运行 readpico-canvas send <地址> 图片。",
+        ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, "轻点空白处或按 KEY1 在画面与状态间切换。",
                 EPD_DRAW_ALIGN_LEFT, false);
     ui_draw_menu_handle(fb, false);
 }
 
+static void draw_networks(uint8_t* fb) {
+    ui_clear_page(fb);
+    ui_draw_header(fb, "选择 WiFi", "选择 2.4 GHz 网络，保存后回到画布");
+    if (s_configured) {
+        char saved[64];
+        snprintf(saved, sizeof(saved), "已保存网络：%s", s_saved_ssid);
+        fit_label(saved, UI_PX_CAPTION, ui_content_width());
+        ui_text(fb, UI_MARGIN, 196, UI_PX_CAPTION, saved, EPD_DRAW_ALIGN_LEFT, false);
+    } else {
+        ui_text(fb, UI_MARGIN, 196, UI_PX_CAPTION, "尚未保存 WiFi，点下方网络配网", EPD_DRAW_ALIGN_LEFT, false);
+    }
+    char count[64];
+    snprintf(count, sizeof(count), "%u 个网络 · 第 %u/%u 页", (unsigned)s_network_count,
+             (unsigned)s_network_page + 1, (unsigned)(s_network_count ? (s_network_count + NETWORK_ROWS - 1) / NETWORK_ROWS : 1));
+    ui_text(fb, UI_MARGIN, 250, UI_PX_CAPTION,
+            s_scan_pending ? "正在扫描，请稍候…" : s_message[0] ? s_message : count,
+            EPD_DRAW_ALIGN_LEFT, false);
+    for (int row = 0; row < NETWORK_ROWS; ++row) {
+        size_t index = s_network_page * NETWORK_ROWS + row;
+        if (index >= s_network_count) break;
+        const read_pico_net_network_t* network = &s_networks[index];
+        EpdRect rect = network_row_rect(row);
+        ui_draw_round_rect(fb, rect, UI_BTN_RADIUS, UI_GRAY_BLACK);
+        char name[33], detail[64];
+        snprintf(name, sizeof(name), "%s", network->ssid);
+        fit_label(name, UI_PX_BTN, rect.width - 2 * UI_PAD);
+        ui_text(fb, rect.x + UI_PAD, rect.y + 8, UI_PX_BTN, name, EPD_DRAW_ALIGN_LEFT, false);
+        snprintf(detail, sizeof(detail), "%d dBm · %s", network->rssi,
+                 !network->supported ? "暂不支持" : network->requires_password ? "需要密码" : "开放网络");
+        ui_text(fb, rect.x + UI_PAD, rect.y + 50, UI_PX_CAPTION, detail, EPD_DRAW_ALIGN_LEFT, false);
+    }
+    const char* bar[4] = {"上一页", "重新扫描", "下一页", "返回画布"};
+    for (int i = 0; i < 4; ++i) ui_draw_button(fb, ui_bar_rect(i, 4), bar[i], false);
+    ui_draw_menu_handle(fb, false);
+}
+
+static void draw_password(uint8_t* fb) {
+    ui_clear_page(fb);
+    ui_draw_header(fb, "WiFi 密码", "输入完成后点连接，密码将保存在设备");
+    char name[33];
+    snprintf(name, sizeof(name), "%s", s_selected.ssid);
+    fit_label(name, UI_PX_BODY, ui_content_width());
+    ui_text(fb, UI_MARGIN, 176, UI_PX_BODY, name, EPD_DRAW_ALIGN_LEFT, false);
+    char caption[80];
+    size_t len = strlen(s_password);
+    snprintf(caption, sizeof(caption), "%s · %u/%u", s_selected.requires_password ? "密码" : "开放网络，无需密码",
+             (unsigned)len, PASSWORD_MAX);
+    ui_text(fb, UI_MARGIN, 240, UI_PX_CAPTION, caption, EPD_DRAW_ALIGN_LEFT, false);
+    EpdRect field = {UI_MARGIN, 288, ui_content_width(), 86};
+    ui_draw_round_rect(fb, field, UI_BTN_RADIUS, UI_GRAY_BLACK);
+    char shown[PASSWORD_MAX + 1];
+    if (s_password_visible) memcpy(shown, s_password, len + 1);
+    else {
+        memset(shown, '*', len);
+        shown[len] = 0;
+    }
+    const char* tail = shown;
+    while (*tail && ttf_text_width_px(UI_PX_BODY, tail) > field.width - 2 * UI_PAD) ++tail;
+    ui_text_vc(fb, field.x + UI_PAD, field.y + field.height / 2, UI_PX_BODY, tail, EPD_DRAW_ALIGN_LEFT, false);
+    for (int i = 0; i < KEY_COUNT; ++i) {
+        char label[2] = {keyboard_char(i), 0};
+        ui_draw_button(fb, keyboard_rect(i), label, false);
+    }
+    const char* special[4] = {
+        s_keyboard_mode == 0 ? "ABC" : s_keyboard_mode == 1 ? "#+=" : "abc",
+        "空格", "退格", "取消",
+    };
+    for (int i = 0; i < 4; ++i) ui_draw_button(fb, ui_row_rect(i, 4, 830, 84), special[i], false);
+    const char* actions[3] = {s_password_visible ? "隐藏" : "显示", "连接", "返回"};
+    for (int i = 0; i < 3; ++i) ui_draw_button(fb, password_action_rect(i), actions[i], false);
+    ui_text(fb, UI_MARGIN, 1030, UI_PX_CAPTION,
+            s_message[0] ? s_message : "支持字母、数字、符号和空格", EPD_DRAW_ALIGN_LEFT, false);
+    ui_draw_menu_handle(fb, false);
+}
+
 static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
+    (void)ctx;
+    if (s_view == CANVAS_NETWORKS) {
+        draw_networks(fb);
+        return;
+    }
+    if (s_view == CANVAS_PASSWORD) {
+        draw_password(fb);
+        return;
+    }
     if (!s_show_status && s_frame && s_frame_seq && s_frame_lock) {
         if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) == pdTRUE) {
             memcpy(fb, s_frame, s_frame_bytes);
@@ -132,7 +373,115 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
             return;
         }
     }
-    draw_status(fb);
+    draw_status_view(fb);
+}
+
+/* ---- 命中与动作 / Hit testing and actions ---- */
+
+static int status_hit(uint16_t x, uint16_t y) {
+    for (int i = 0; i < 3; ++i) if (ui_rect_hit(ui_row_rect(i, 3, 900, 84), x, y)) return i;
+    return -1;
+}
+
+static int network_hit(uint16_t x, uint16_t y) {
+    for (int row = 0; row < NETWORK_ROWS; ++row) {
+        if (s_network_page * NETWORK_ROWS + (size_t)row >= s_network_count) break;
+        if (ui_rect_hit(network_row_rect(row), x, y)) return row;
+    }
+    int bar = ui_bar_hit(x, y, 4);
+    return bar >= 0 ? 10 + bar : -1;
+}
+
+static int password_hit(uint16_t x, uint16_t y) {
+    for (int i = 0; i < KEY_COUNT; ++i) if (ui_rect_hit(keyboard_rect(i), x, y)) return i;
+    for (int i = 0; i < 4; ++i) if (ui_rect_hit(ui_row_rect(i, 4, 830, 84), x, y)) return 40 + i;
+    for (int i = 0; i < 3; ++i) if (ui_rect_hit(password_action_rect(i), x, y)) return 50 + i;
+    return -1;
+}
+
+static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y) {
+    (void)ctx;
+    (void)x;
+    (void)y;
+    if (id == 0) { open_networks(); return APP_REDRAW_PAGE; }
+    if (id == 1) {
+        if (s_mode == READ_PICO_NET_MODE_STA) {
+            start_service(READ_PICO_NET_MODE_AP);
+        } else if (s_configured) {
+            start_service(READ_PICO_NET_MODE_STA);
+        } else {
+            open_networks();
+        }
+        return APP_REDRAW_PAGE;
+    }
+    if (id == 2) {
+        if (s_mode == READ_PICO_NET_MODE_STA) start_service(READ_PICO_NET_MODE_STA);
+        read_pico_canvas_get_status(&s_status);
+        return APP_REDRAW_PAGE;
+    }
+    // 空白处轻点切换画面与状态；按钮与菜单把手已经排除。
+    // A tap on blank space toggles image and status; buttons and the menu handle are excluded.
+    if (id < 0 && s_frame_seq) {
+        s_show_status = !s_show_status;
+        return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
+    }
+    return APP_REDRAW_NONE;
+}
+
+static app_redraw_t network_action(int id) {
+    if (id >= 0 && id < NETWORK_ROWS) {
+        size_t index = s_network_page * NETWORK_ROWS + (size_t)id;
+        if (index >= s_network_count) return APP_REDRAW_NONE;
+        s_selected = s_networks[index];
+        if (!s_selected.supported) {
+            snprintf(s_message, sizeof(s_message), "此网络认证暂不支持，请选择其他网络");
+            return APP_REDRAW_PAGE;
+        }
+        clear_password();
+        s_message[0] = 0;
+        s_keyboard_mode = 0;
+        s_view = CANVAS_PASSWORD;
+        return APP_REDRAW_PAGE;
+    }
+    if (id == 10 && s_network_page) --s_network_page;
+    else if (id == 11) { s_scan_pending = true; s_message[0] = 0; }
+    else if (id == 12 && (s_network_page + 1) * NETWORK_ROWS < s_network_count) ++s_network_page;
+    else if (id == 13) { return_to_status(); }
+    return (s_view == CANVAS_NETWORKS) ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
+}
+
+static app_redraw_t password_action(app_ctx_t* ctx, int id) {
+    (void)ctx;
+    size_t len = strlen(s_password);
+    if (id >= 0 && id < KEY_COUNT) {
+        if (len < PASSWORD_MAX) {
+            s_password[len] = keyboard_char(id);
+            s_password[len + 1] = 0;
+            s_message[0] = 0;
+        } else {
+            snprintf(s_message, sizeof(s_message), "密码最多 64 个字符");
+        }
+    } else if (id == 40) {
+        s_keyboard_mode = (s_keyboard_mode + 1) % 3;
+    } else if (id == 41) {
+        if (len < PASSWORD_MAX) { s_password[len] = ' '; s_password[len + 1] = 0; s_message[0] = 0; }
+    } else if (id == 42) {
+        if (len) s_password[len - 1] = 0;
+        s_message[0] = 0;
+    } else if (id == 43) {
+        clear_password();
+        s_view = CANVAS_NETWORKS;
+        s_message[0] = 0;
+    } else if (id == 50) {
+        s_password_visible = !s_password_visible;
+    } else if (id == 51) {
+        save_and_connect();
+    } else if (id == 52) {
+        s_view = CANVAS_NETWORKS;
+        clear_password();
+        s_message[0] = 0;
+    }
+    return APP_REDRAW_PAGE;
 }
 
 /* ---- 生命周期 / Lifecycle ---- */
@@ -149,12 +498,10 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_show_status = true;
     s_poll_ms = 0;
     memset(&s_status, 0, sizeof(s_status));
-
-    read_pico_canvas_cfg_t cfg = {.sink = canvas_sink, .sink_ctx = NULL};
-    s_start_error = read_pico_canvas_start(&cfg);
-    s_configured = s_start_error != ESP_ERR_NOT_FOUND;
-    read_pico_canvas_get_status(&s_status);
-    ESP_LOGI(TAG, "enter configured=%d result=%s", s_configured, esp_err_to_name(s_start_error));
+    s_view = CANVAS_STATUS;
+    s_scan_pending = false;
+    clear_password();
+    start_preferred_service();
 }
 
 static void canvas_exit(app_ctx_t* ctx) {
@@ -175,25 +522,48 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_frame_seq = s_seen_seq = 0;
     s_show_status = true;
     s_configured = false;
+    s_service_started = false;
     s_start_error = ESP_OK;
+    s_view = CANVAS_STATUS;
+    clear_password();
     guard_draw_result(ctx->hl, update_display_white(ctx->hl));
 }
 
 /* ---- 轮询与输入 / Polling and input ---- */
 
 static bool status_changed(const read_pico_canvas_status_t* a, const read_pico_canvas_status_t* b) {
-    return a->wifi_configured != b->wifi_configured || a->network_ready != b->network_ready ||
+    return a->mode != b->mode || a->wifi_configured != b->wifi_configured ||
+           a->network_ready != b->network_ready || a->mdns_started != b->mdns_started ||
            a->frames != b->frames || a->failures != b->failures ||
-           a->last_error != b->last_error || strcmp(a->ssid, b->ssid) || strcmp(a->ip, b->ip);
+           a->last_upload_ms != b->last_upload_ms || a->last_error != b->last_error ||
+           strcmp(a->ssid, b->ssid) || strcmp(a->wifi_ssid, b->wifi_ssid) ||
+           strcmp(a->ip, b->ip) || strcmp(a->url, b->url);
 }
 
-static void toggle_view(void) {
-    if (!s_frame_seq) return;
-    s_show_status = !s_show_status;
+// 扫描放在独立一轮，先让“正在扫描”的提示上屏。
+// Scan in a separate tick so the scanning notice is presented first.
+static app_redraw_t provisioning_tick(app_ctx_t* ctx) {
+    if (s_view != CANVAS_NETWORKS || !s_scan_pending || ctx->consumed) {
+        return APP_REDRAW_NONE;
+    }
+    s_scan_pending = false;
+    s_network_count = s_network_page = 0;
+    esp_err_t err = read_pico_net_scan_wifi(s_networks, &s_network_count);
+    if (err != ESP_OK) {
+        s_network_count = 0;
+        snprintf(s_message, sizeof(s_message), "扫描失败，请点重新扫描");
+    } else if (!s_network_count) {
+        snprintf(s_message, sizeof(s_message), "未发现网络，请靠近路由器后重扫");
+    } else {
+        s_message[0] = 0;
+    }
+    return APP_REDRAW_PAGE;
 }
 
 static app_redraw_t canvas_tick(app_ctx_t* ctx) {
-    read_pico_canvas_service_poll();
+    if (s_view != CANVAS_STATUS) return provisioning_tick(ctx);
+
+    if (s_service_started) read_pico_canvas_service_poll();
 
     unsigned seq = s_frame_seq;
     if (seq != s_seen_seq) {
@@ -203,28 +573,32 @@ static app_redraw_t canvas_tick(app_ctx_t* ctx) {
         return APP_REDRAW_FULL;
     }
 
-    if (ctx->now_ms - s_poll_ms < CANVAS_POLL_MS) return APP_REDRAW_NONE;
+    if (ctx->consumed || ctx->now_ms - s_poll_ms < CANVAS_POLL_MS) return APP_REDRAW_NONE;
     s_poll_ms = ctx->now_ms;
     read_pico_canvas_status_t next;
     read_pico_canvas_get_status(&next);
-    if (status_changed(&s_status, &next)) {
-        s_status = next;
-        if (s_show_status) return APP_REDRAW_PAGE;
-    }
+    bool changed = status_changed(&s_status, &next);
+    s_status = next;
+    if (changed && s_show_status) return APP_REDRAW_PAGE;
     return APP_REDRAW_NONE;
+}
+
+static app_redraw_t canvas_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    if (s_view == CANVAS_STATUS) return status_action(ctx, status_hit(ev->x0, ev->y0), ev->x0, ev->y0);
+    if (s_view == CANVAS_NETWORKS) return network_action(network_hit(ev->x0, ev->y0));
+    return password_action(ctx, password_hit(ev->x0, ev->y0));
 }
 
 static app_redraw_t canvas_key(app_ctx_t* ctx, int key) {
     (void)ctx;
-    if (key != UI_KEY_1 || !s_frame_seq) return APP_REDRAW_NONE;
-    toggle_view();
-    return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
-}
-
-static app_redraw_t canvas_touch(app_ctx_t* ctx, const cst836u_touch_t* touch) {
-    (void)touch;
-    if (!ctx->released || !s_frame_seq) return APP_REDRAW_NONE;
-    toggle_view();
+    if (key != UI_KEY_1) return APP_REDRAW_NONE;
+    if (s_view != CANVAS_STATUS) {
+        return_to_status();
+        return APP_REDRAW_FULL;
+    }
+    if (!s_frame_seq) return APP_REDRAW_NONE;
+    s_show_status = !s_show_status;
     return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
 }
 
@@ -238,5 +612,5 @@ const app_desc_t app_canvas = {
     .render = canvas_render,
     .on_tick = canvas_tick,
     .on_key = canvas_key,
-    .on_touch = canvas_touch,
+    .on_gesture = canvas_gesture,
 };

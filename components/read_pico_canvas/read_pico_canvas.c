@@ -2,12 +2,12 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：画布传输实现。复用 read_pico_transfer 的单 blob 凭据读写（私有包含，
- * 不改动该组件），以 STA 接入已保存网络，提供 POST /image 并把正文交给 sink。
+ * 中文：画布传输实现。经 read_pico_net 建立 AP 或 STA，开 HTTP 提供 POST /image
+ * 与 GET /state，把正文交给 sink。mDNS 由网络组件注册。
  *
- * English: Canvas transport implementation. Reuses read_pico_transfer's single-blob
- * credential I/O through a private include (that component is untouched), joins the
- * saved network in STA mode and serves POST /image into the caller's sink.
+ * English: Canvas transport implementation. Uses read_pico_net for AP or STA, serves
+ * POST /image and GET /state over HTTP and hands bodies to the sink. mDNS is
+ * registered by the networking component.
  *
  * 冻结：不写 NVS 凭据；不访问文件系统或显示；单次正文不超过 2 MiB。
  * Frozen: Never writes credentials; no file system or display access; bodies stay <= 2 MiB.
@@ -19,51 +19,31 @@
 #include <string.h>
 #include <strings.h>
 
-#include "esp_event.h"
+#include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
-#include "esp_netif.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
-// 凭据结构与读写函数来自传书组件；只读复用，M2 抽公共网络组件后替换。
-// Credential struct and I/O come from the transfer component; read-only reuse until M2 extracts shared networking.
-#include "transfer_credentials_store.h"
 
 static const char* TAG = "canvas";
 
-#define CANVAS_RETRY_MS 3000
-#define CANVAS_MAX_ATTEMPTS 10
 #define CANVAS_HTTP_STACK 16384
 
 typedef struct {
     bool started;
-    bool configured;
-    bool ready;
-    char ssid[33];
-    char ip[16];
     unsigned frames;
     unsigned failures;
     int64_t last_ms;
+    int64_t last_upload_ms;
     esp_err_t last_error;
-    int64_t retry_at_ms;
-    unsigned attempts;
 } canvas_state_t;
 
 static canvas_state_t s_state;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static read_pico_canvas_cfg_t s_cfg;
-static esp_netif_t* s_netif;
 static httpd_handle_t s_http;
-static bool s_wifi;
-static bool s_loop_owned;
-static esp_event_handler_instance_t s_wifi_events;
-static esp_event_handler_instance_t s_ip_events;
-static bool s_wifi_events_registered;
-static bool s_ip_events_registered;
+static bool s_net_started;
 
 /* ---- 状态 / State ---- */
 
@@ -73,54 +53,27 @@ static void set_error(esp_err_t err) {
     portEXIT_CRITICAL(&s_lock);
 }
 
-static void set_ready(const char* ip) {
-    portENTER_CRITICAL(&s_lock);
-    s_state.ready = ip != NULL;
-    if (ip) strlcpy(s_state.ip, ip, sizeof(s_state.ip));
-    else s_state.ip[0] = 0;
-    portEXIT_CRITICAL(&s_lock);
-}
-
 void read_pico_canvas_get_status(read_pico_canvas_status_t* out) {
     if (!out) return;
+    read_pico_net_status_t net;
+    read_pico_net_get_status(&net);
     portENTER_CRITICAL(&s_lock);
     memset(out, 0, sizeof(*out));
     out->started = s_state.started;
-    out->wifi_configured = s_state.configured;
-    out->network_ready = s_state.ready;
-    memcpy(out->ssid, s_state.ssid, sizeof(out->ssid));
-    memcpy(out->ip, s_state.ip, sizeof(out->ip));
     out->frames = s_state.frames;
     out->failures = s_state.failures;
     out->last_ms = s_state.last_ms;
+    out->last_upload_ms = s_state.last_upload_ms;
     out->last_error = s_state.last_error;
     portEXIT_CRITICAL(&s_lock);
-}
-
-/* ---- 网络事件 / Network events ---- */
-
-static void on_wifi_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
-    (void)arg; (void)base; (void)data;
-    if (id == WIFI_EVENT_STA_DISCONNECTED) {
-        set_ready(NULL);
-        portENTER_CRITICAL(&s_lock);
-        s_state.retry_at_ms = esp_timer_get_time() / 1000 + CANVAS_RETRY_MS;
-        portEXIT_CRITICAL(&s_lock);
-    }
-}
-
-static void on_ip_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
-    (void)arg; (void)base;
-    if (id != IP_EVENT_STA_GOT_IP) return;
-    const ip_event_got_ip_t* ev = data;
-    char ip[16];
-    esp_ip4addr_ntoa(&ev->ip_info.ip, ip, sizeof(ip));
-    set_ready(ip);
-    portENTER_CRITICAL(&s_lock);
-    s_state.attempts = 0;
-    s_state.last_error = ESP_OK;
-    portEXIT_CRITICAL(&s_lock);
-    ESP_LOGI(TAG, "got ip %s", ip);
+    out->mode = net.mode;
+    out->wifi_configured = net.wifi_configured;
+    out->network_ready = net.network_ready;
+    out->mdns_started = net.mdns_started;
+    memcpy(out->ssid, net.ssid, sizeof(out->ssid));
+    memcpy(out->wifi_ssid, net.wifi_ssid, sizeof(out->wifi_ssid));
+    memcpy(out->ip, net.ip, sizeof(out->ip));
+    memcpy(out->url, net.url, sizeof(out->url));
 }
 
 /* ---- HTTP ---- */
@@ -135,6 +88,37 @@ static const char* reason_text(httpd_req_t* req, const char* status) {
 static esp_err_t send_error(httpd_req_t* req, const char* status) {
     reason_text(req, status);
     return httpd_resp_sendstr(req, status);
+}
+
+static esp_err_t state_handler(httpd_req_t* req) {
+    read_pico_canvas_status_t status;
+    read_pico_canvas_get_status(&status);
+    cJSON* json = cJSON_CreateObject();
+    if (!json) return ESP_ERR_NO_MEM;
+    cJSON_AddNumberToObject(json, "protocol", 1);
+    cJSON_AddStringToObject(json, "page", "canvas");
+    cJSON_AddStringToObject(json, "mode", status.mode == READ_PICO_NET_MODE_AP ? "ap" : "sta");
+    cJSON_AddBoolToObject(json, "ready", status.network_ready);
+    cJSON_AddBoolToObject(json, "mdns", status.mdns_started);
+    cJSON_AddStringToObject(json, "ssid", status.mode == READ_PICO_NET_MODE_AP ? status.ssid : status.wifi_ssid);
+    cJSON_AddStringToObject(json, "ip", status.ip);
+    cJSON_AddStringToObject(json, "url", status.url);
+    cJSON_AddNumberToObject(json, "width", READ_PICO_CANVAS_WIDTH);
+    cJSON_AddNumberToObject(json, "height", READ_PICO_CANVAS_HEIGHT);
+    cJSON_AddNumberToObject(json, "frames", status.frames);
+    cJSON_AddNumberToObject(json, "failures", status.failures);
+    cJSON_AddNumberToObject(json, "last_ms", (double)status.last_ms);
+    cJSON_AddNumberToObject(json, "last_upload_ms", (double)status.last_upload_ms);
+    cJSON_AddNumberToObject(json, "uptime_ms", (double)(esp_timer_get_time() / 1000));
+    char* body = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    if (!body) return ESP_ERR_NO_MEM;
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "X-Canvas-Protocol", "1");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, body);
+    cJSON_free(body);
+    return err;
 }
 
 static esp_err_t image_handler(httpd_req_t* req) {
@@ -187,6 +171,7 @@ static esp_err_t image_handler(httpd_req_t* req) {
     if (result == READ_PICO_CANVAS_SINK_OK) {
         ++s_state.frames;
         s_state.last_ms = elapsed;
+        s_state.last_upload_ms = esp_timer_get_time() / 1000;
         s_state.last_error = ESP_OK;
     } else {
         ++s_state.failures;
@@ -211,26 +196,9 @@ void read_pico_canvas_stop(void) {
         httpd_stop(s_http);
         s_http = NULL;
     }
-    if (s_wifi_events_registered) {
-        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, s_wifi_events);
-        s_wifi_events_registered = false;
-    }
-    if (s_ip_events_registered) {
-        esp_event_handler_instance_unregister(IP_EVENT, ESP_EVENT_ANY_ID, s_ip_events);
-        s_ip_events_registered = false;
-    }
-    if (s_wifi) {
-        esp_wifi_stop();
-        esp_wifi_deinit();
-        s_wifi = false;
-    }
-    if (s_netif) {
-        esp_netif_destroy_default_wifi(s_netif);
-        s_netif = NULL;
-    }
-    if (s_loop_owned) {
-        esp_event_loop_delete_default();
-        s_loop_owned = false;
+    if (s_net_started) {
+        read_pico_net_stop();
+        s_net_started = false;
     }
     portENTER_CRITICAL(&s_lock);
     memset(&s_state, 0, sizeof(s_state));
@@ -240,121 +208,51 @@ void read_pico_canvas_stop(void) {
 
 esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
     if (!cfg || !cfg->sink) return ESP_ERR_INVALID_ARG;
-    if (s_http || s_wifi) return ESP_ERR_INVALID_STATE;
-
-    transfer_credentials_t saved = {0};
-    esp_err_t err = load_credentials(&saved);
-    if (err != ESP_OK) return err;
-    bool configured = saved.version == 1 && credentials_valid(&saved);
-
-    portENTER_CRITICAL(&s_lock);
-    memset(&s_state, 0, sizeof(s_state));
-    s_state.started = true;
-    s_state.configured = configured;
-    if (configured) {
-        memcpy(s_state.ssid, saved.ssid, sizeof(s_state.ssid));
-        s_state.ssid[sizeof(s_state.ssid) - 1] = 0;
-    }
-    portEXIT_CRITICAL(&s_lock);
-    if (!configured) {
-        clear_secret(&saved, sizeof(saved));
-        portENTER_CRITICAL(&s_lock);
-        s_state.started = false;
-        portEXIT_CRITICAL(&s_lock);
-        ESP_LOGW(TAG, "no saved wifi credentials");
-        return ESP_ERR_NOT_FOUND;
-    }
+    if (s_http || s_net_started) return ESP_ERR_INVALID_STATE;
 
     s_cfg = *cfg;
+    portENTER_CRITICAL(&s_lock);
+    memset(&s_state, 0, sizeof(s_state));
+    portEXIT_CRITICAL(&s_lock);
 
-    err = esp_netif_init();
-    if (err != ESP_OK) goto fail;
-    err = esp_event_loop_create_default();
-    if (err == ESP_OK) s_loop_owned = true;
-    else if (err != ESP_ERR_INVALID_STATE) goto fail;
-    s_netif = esp_netif_create_default_wifi_sta();
-    if (!s_netif) { err = ESP_ERR_NO_MEM; goto fail; }
-
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    err = esp_wifi_init(&init);
-    if (err != ESP_OK) goto fail;
-    s_wifi = true;
-    err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL, &s_wifi_events);
-    if (err != ESP_OK) goto fail;
-    s_wifi_events_registered = true;
-    err = esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, on_ip_event, NULL, &s_ip_events);
-    if (err != ESP_OK) goto fail;
-    s_ip_events_registered = true;
-
-    wifi_config_t wifi = {0};
-    memcpy(wifi.sta.ssid, saved.ssid, strlen(saved.ssid));
-    memcpy(wifi.sta.password, saved.password, strlen(saved.password));
-    wifi.sta.threshold.authmode = saved.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    wifi.sta.pmf_cfg.capable = true;
-    wifi.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    clear_secret(&saved, sizeof(saved));
-
-    err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-    if (err != ESP_OK) goto fail;
-    err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) goto fail;
-    err = esp_wifi_set_config(WIFI_IF_STA, &wifi);
-    clear_secret(&wifi, sizeof(wifi));
-    if (err != ESP_OK) goto fail;
-    err = esp_wifi_start();
-    if (err != ESP_OK) goto fail;
+    read_pico_net_cfg_t net = {.mode = cfg->mode};
+    esp_err_t err = read_pico_net_start(&net);
+    if (err != ESP_OK) {
+        set_error(err);
+        ESP_LOGW(TAG, "network start failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_net_started = true;
 
     httpd_config_t http = HTTPD_DEFAULT_CONFIG();
     http.stack_size = CANVAS_HTTP_STACK;
+    http.server_port = READ_PICO_CANVAS_PORT;
     http.max_uri_handlers = 4;
     http.recv_wait_timeout = 5;
     http.lru_purge_enable = true;
     err = httpd_start(&s_http, &http);
     if (err != ESP_OK) goto fail;
-    const httpd_uri_t route = { .uri = "/image", .method = HTTP_POST, .handler = image_handler, .user_ctx = NULL };
-    err = httpd_register_uri_handler(s_http, &route);
-    if (err != ESP_OK) goto fail;
+    const httpd_uri_t routes[] = {
+        { .uri = "/image", .method = HTTP_POST, .handler = image_handler },
+        { .uri = "/state", .method = HTTP_GET, .handler = state_handler },
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
+        err = httpd_register_uri_handler(s_http, &routes[i]);
+        if (err != ESP_OK) goto fail;
+    }
 
     portENTER_CRITICAL(&s_lock);
-    s_state.retry_at_ms = 0;
+    s_state.started = true;
     portEXIT_CRITICAL(&s_lock);
-    err = esp_wifi_connect();
-    if (err != ESP_OK) goto fail;
-    ESP_LOGI(TAG, "started ssid=%s", s_state.ssid);
+    ESP_LOGI(TAG, "started mode=%s", cfg->mode == READ_PICO_NET_MODE_AP ? "ap" : "sta");
     return ESP_OK;
 
 fail:
-    clear_secret(&saved, sizeof(saved));
     read_pico_canvas_stop();
     set_error(err);
     return err;
 }
 
 void read_pico_canvas_service_poll(void) {
-    if (!s_wifi) return;
-    read_pico_canvas_status_t now;
-    read_pico_canvas_get_status(&now);
-    if (now.network_ready) return;
-
-    int64_t t = esp_timer_get_time() / 1000;
-    bool retry = false;
-    unsigned attempts = 0;
-    portENTER_CRITICAL(&s_lock);
-    if (!s_state.ready && t >= s_state.retry_at_ms) {
-        if (s_state.attempts < CANVAS_MAX_ATTEMPTS) {
-            ++s_state.attempts;
-            attempts = s_state.attempts;
-            s_state.retry_at_ms = t + CANVAS_RETRY_MS;
-            retry = true;
-        } else if (s_state.last_error == ESP_OK) {
-            s_state.last_error = ESP_ERR_TIMEOUT;
-        }
-    }
-    portEXIT_CRITICAL(&s_lock);
-
-    if (retry) {
-        esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK) set_error(err);
-        ESP_LOGI(TAG, "connect attempt %u", attempts);
-    }
+    read_pico_net_service_poll();
 }

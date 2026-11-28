@@ -4,6 +4,8 @@
  *
  * 双模式传书生命周期和跨任务状态；存储策略由调用方注入。
  * AP/STA transfer lifecycle and cross-task status; caller supplies storage policy.
+ * 网络、凭据与 mDNS 由 `read_pico_net` 提供，本组件只负责网页与上传。
+ * Networking, credentials and mDNS come from `read_pico_net`; this component owns the web page and uploads.
  * 冻结：图书 TXT/EPUB；完整字体部署使用独立 TF 目录的 TTF；不依赖页面或图书实现。
  * Frozen: TXT/EPUB books and complete TTF fonts in a separate TF directory; no page or book implementation dependency.
  * 冻结：热点网页或停服后的设备触屏可配网；已有WiFi模式不接受远程修改凭据。
@@ -14,10 +16,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "read_pico_net.h"
 #include "read_pico_transfer_network.h"
 
-#define READ_PICO_TRANSFER_PASSWORD "readpico"
-#define READ_PICO_TRANSFER_URL "http://192.168.4.1"
+#define READ_PICO_TRANSFER_PASSWORD READ_PICO_NET_AP_PASSWORD
+#define READ_PICO_TRANSFER_URL READ_PICO_NET_AP_URL
 
 typedef enum {
     READ_PICO_TRANSFER_MODE_AP = 0, ///< 设备热点 / Device hotspot

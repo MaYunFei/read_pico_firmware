@@ -336,17 +336,12 @@ static int list_books(const char *root, const char *query, size_t page, transfer
 
 #ifndef READ_PICO_TRANSFER_HOST_TEST
 #include "read_pico_transfer.h"
+#include "read_pico_net.h"
 #include "transfer_policy.h"
-#include "transfer_credentials_store.h"
-#include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "esp_mac.h"
-#include "esp_netif.h"
-#include "esp_wifi.h"
-#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -356,13 +351,10 @@ static read_pico_transfer_cfg_t s_cfg;
 static char s_root[160];
 static char s_font_root[160];
 static httpd_handle_t s_http;
-static esp_netif_t *s_netif;
-static esp_event_handler_instance_t s_events, s_ip_events;
-static bool s_wifi, s_started, s_loop_owned;
+static bool s_started;
 static char *s_buffer;
 static bool s_stopping, s_upload_active;
 static bool s_config_busy;
-static transfer_connection_t s_connection;
 extern const char upload_start[] asm("_binary_upload_html_start");
 extern const char upload_end[] asm("_binary_upload_html_end");
 
@@ -383,93 +375,72 @@ static void release_config(void) {
     portENTER_CRITICAL(&s_lock); s_config_busy = false; portEXIT_CRITICAL(&s_lock);
 }
 
-static void publish_credentials(const transfer_credentials_t *c) {
+// 从公共网络层读回已保存网络，再公布到传书状态。
+// Read the saved network back from the shared layer and publish it into transfer status.
+static void publish_saved_wifi(void) {
+    char ssid[33];
+    bool configured = false;
+    read_pico_net_get_saved_wifi(ssid, &configured);
     portENTER_CRITICAL(&s_lock);
-    s_status.wifi_configured = c && c->version == 1;
+    s_status.wifi_configured = configured;
     memset(s_status.wifi_ssid, 0, sizeof(s_status.wifi_ssid));
-    if (s_status.wifi_configured) memcpy(s_status.wifi_ssid, c->ssid, sizeof(s_status.wifi_ssid));
+    if (configured) {
+        memcpy(s_status.wifi_ssid, ssid, sizeof(s_status.wifi_ssid));
+        s_status.wifi_ssid[sizeof(s_status.wifi_ssid) - 1] = 0;
+    }
+    portEXIT_CRITICAL(&s_lock);
+}
+
+// 把公共网络快照映射到传书状态；上传中的状态不被网络事件覆盖。
+// Map the shared network snapshot into transfer status; an upload state is never overwritten.
+static void sync_net_status(void) {
+    read_pico_net_status_t net;
+    read_pico_net_get_status(&net);
+    portENTER_CRITICAL(&s_lock);
+    s_status.network_ready = net.network_ready;
+    s_status.sta_count = net.sta_count;
+    s_status.wifi_configured = net.wifi_configured;
+    memcpy(s_status.wifi_ssid, net.wifi_ssid, sizeof(s_status.wifi_ssid));
+    if (s_cfg.mode == READ_PICO_TRANSFER_MODE_AP) memcpy(s_status.ssid, net.ssid, sizeof(s_status.ssid));
+    if (net.url[0]) snprintf(s_status.url, sizeof(s_status.url), "%s", net.url);
+    else s_status.url[0] = 0;
+    if (s_status.state != READ_PICO_TRANSFER_UPLOADING) {
+        if (net.sta_failed) {
+            s_status.state = READ_PICO_TRANSFER_ERROR;
+            s_status.last_error = ESP_ERR_TIMEOUT;
+        } else if (net.network_ready) {
+            s_status.state = READ_PICO_TRANSFER_READY;
+            s_status.last_error = net.last_error;
+        } else {
+            s_status.state = READ_PICO_TRANSFER_STARTING;
+        }
+    }
     portEXIT_CRITICAL(&s_lock);
 }
 
 esp_err_t read_pico_transfer_get_saved_wifi(char ssid[33], bool *configured) {
-    if (!ssid || !configured) return ESP_ERR_INVALID_ARG;
-    ssid[0] = 0; *configured = false;
-    if (!claim_config()) return ESP_ERR_INVALID_STATE;
-    transfer_credentials_t saved;
-    esp_err_t err = load_credentials(&saved);
-    if (err == ESP_OK && saved.version == 1) { memcpy(ssid, saved.ssid, 33); *configured = true; }
-    clear_secret(&saved, sizeof(saved)); release_config();
-    return err;
+    return read_pico_net_get_saved_wifi(ssid, configured);
 }
 
 esp_err_t read_pico_transfer_save_wifi(const char *ssid, const char *password) {
     read_pico_transfer_status_t status;
     read_pico_transfer_get_status(&status);
-    if (s_wifi || s_http || s_netif || status.state != READ_PICO_TRANSFER_STOPPED) return ESP_ERR_INVALID_STATE;
-    transfer_credentials_t next;
-    if (!credentials_from_text(ssid, password, &next)) return ESP_ERR_INVALID_ARG;
-    if (!claim_config()) { clear_secret(&next, sizeof(next)); return ESP_ERR_INVALID_STATE; }
-    esp_err_t err = store_credentials(&next);
+    if (read_pico_net_running() || s_http || status.state != READ_PICO_TRANSFER_STOPPED) return ESP_ERR_INVALID_STATE;
+    if (!claim_config()) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = read_pico_net_save_wifi(ssid, password);
     if (err == ESP_OK) {
-        publish_credentials(&next);
+        publish_saved_wifi();
         ESP_LOGI("transfer", "wifi saved configured=1");
     }
-    clear_secret(&next, sizeof(next)); release_config(); return err;
+    release_config();
+    return err;
 }
 
 esp_err_t read_pico_transfer_scan_wifi(read_pico_transfer_network_t out[READ_PICO_TRANSFER_SCAN_MAX], size_t *count) {
-    if (!out || !count) return ESP_ERR_INVALID_ARG;
-    memset(out, 0, sizeof(*out) * READ_PICO_TRANSFER_SCAN_MAX); *count = 0;
     read_pico_transfer_status_t status;
     read_pico_transfer_get_status(&status);
-    if (s_wifi || s_http || s_netif || status.state != READ_PICO_TRANSFER_STOPPED) return ESP_ERR_INVALID_STATE;
-    bool loop_owned = false, initialized = false, started = false;
-    esp_err_t err = esp_netif_init();
-    if (err != ESP_OK) return err;
-    err = esp_event_loop_create_default();
-    if (err == ESP_OK) loop_owned = true;
-    else if (err != ESP_ERR_INVALID_STATE) return err;
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    err = esp_wifi_init(&init); if (err != ESP_OK) goto cleanup;
-    initialized = true;
-    err = esp_wifi_set_storage(WIFI_STORAGE_RAM); if (err != ESP_OK) goto cleanup;
-    err = esp_wifi_set_mode(WIFI_MODE_STA); if (err != ESP_OK) goto cleanup;
-    // 仅驱动扫描，不创建STA网络接口或注册自动连接回调。/ Driver-only scan: no STA netif or automatic-connect callback.
-    err = esp_wifi_start(); if (err != ESP_OK) goto cleanup;
-    started = true;
-    wifi_scan_config_t scan = {.show_hidden = false, .scan_type = WIFI_SCAN_TYPE_ACTIVE,
-        .scan_time.active = {.min = 100, .max = 200}};
-    err = esp_wifi_scan_start(&scan, true); if (err != ESP_OK) goto cleanup;
-    uint16_t found = 0;
-    err = esp_wifi_scan_get_ap_num(&found); if (err != ESP_OK) goto cleanup;
-    for (uint16_t i = 0; i < found; ++i) {
-        wifi_ap_record_t ap;
-        err = esp_wifi_scan_get_ap_record(&ap); if (err != ESP_OK) goto cleanup;
-        read_pico_transfer_network_t item = {.rssi = ap.rssi, .authmode = (uint8_t)ap.authmode,
-            .requires_password = ap.authmode != WIFI_AUTH_OPEN && ap.authmode != WIFI_AUTH_OWE};
-        memcpy(item.ssid, ap.ssid, sizeof(item.ssid) - 1);
-        item.supported = ap.authmode == WIFI_AUTH_OPEN || ap.authmode == WIFI_AUTH_WPA2_PSK ||
-            ap.authmode == WIFI_AUTH_WPA_WPA2_PSK || ap.authmode == WIFI_AUTH_WPA3_PSK ||
-            ap.authmode == WIFI_AUTH_WPA2_WPA3_PSK;
-        scan_offer(out, count, &item);
-    }
-cleanup:
-    if (started) { esp_wifi_scan_stop(); esp_wifi_clear_ap_list(); }
-    if (started) {
-        esp_err_t stop_err = esp_wifi_stop();
-        if (err == ESP_OK && stop_err != ESP_OK) err = stop_err;
-    }
-    if (initialized) {
-        esp_err_t deinit_err = esp_wifi_deinit();
-        if (err == ESP_OK && deinit_err != ESP_OK) err = deinit_err;
-    }
-    if (loop_owned) {
-        esp_err_t loop_err = esp_event_loop_delete_default();
-        if (err == ESP_OK && loop_err != ESP_OK) err = loop_err;
-    }
-    if (err != ESP_OK) { memset(out, 0, sizeof(*out) * READ_PICO_TRANSFER_SCAN_MAX); *count = 0; }
-    ESP_LOGI("transfer", "wifi scan result=%s count=%u", esp_err_to_name(err), (unsigned)*count);
-    return err;
+    if (read_pico_net_running() || s_http || status.state != READ_PICO_TRANSFER_STOPPED) return ESP_ERR_INVALID_STATE;
+    return read_pico_net_scan_wifi(out, count);
 }
 
 esp_err_t read_pico_transfer_forget_wifi(void) {
@@ -478,103 +449,27 @@ esp_err_t read_pico_transfer_forget_wifi(void) {
     if (status.state == READ_PICO_TRANSFER_UPLOADING ||
         (status.state != READ_PICO_TRANSFER_STOPPED && status.mode == READ_PICO_TRANSFER_MODE_STA)) return ESP_ERR_INVALID_STATE;
     if (!claim_config()) return ESP_ERR_INVALID_STATE;
-    esp_err_t err = store_credentials(NULL);
+    esp_err_t err = read_pico_net_forget_wifi();
     if (err == ESP_OK) {
-        publish_credentials(NULL);
+        publish_saved_wifi();
         ESP_LOGI("transfer", "wifi saved configured=0");
     }
-    release_config(); return err;
+    release_config();
+    return err;
 }
 
 static void set_error(esp_err_t err) {
     portENTER_CRITICAL(&s_lock);
-    if (s_status.mode == READ_PICO_TRANSFER_MODE_STA && s_connection.failed) err = ESP_ERR_TIMEOUT;
     s_status.last_error = err;
     s_status.state = err == ESP_OK ? (s_status.network_ready ? READ_PICO_TRANSFER_READY : READ_PICO_TRANSFER_STARTING) : READ_PICO_TRANSFER_ERROR;
     portEXIT_CRITICAL(&s_lock);
 }
 
-static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
-    (void)arg;
-    int64_t now = esp_timer_get_time() / 1000;
-    bool disconnected = false;
-    portENTER_CRITICAL(&s_lock);
-    if (!s_stopping && base == WIFI_EVENT) {
-        if (id == WIFI_EVENT_AP_STACONNECTED) s_status.sta_count++;
-        if (id == WIFI_EVENT_AP_STADISCONNECTED && s_status.sta_count) s_status.sta_count--;
-        if (s_status.mode == READ_PICO_TRANSFER_MODE_STA && id == WIFI_EVENT_STA_DISCONNECTED) {
-            disconnected = true;
-            connection_lost(&s_connection, now);
-            s_status.network_ready = false; s_status.url[0] = 0;
-            if (s_status.state != READ_PICO_TRANSFER_UPLOADING && !s_connection.failed)
-                s_status.state = READ_PICO_TRANSFER_STARTING;
-        }
-    }
-    portEXIT_CRITICAL(&s_lock);
-    if (disconnected) {
-        const wifi_event_sta_disconnected_t *event = data;
-        ESP_LOGW("transfer", "sta disconnected reason=%u", event ? (unsigned)event->reason : 0);
-    }
-}
-
-static void ip_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
-    (void)arg; (void)base;
-    if (id == IP_EVENT_STA_LOST_IP) {
-        int64_t now = esp_timer_get_time() / 1000;
-        portENTER_CRITICAL(&s_lock);
-        bool reconnect = !s_stopping && !s_connection.failed;
-        if (reconnect) {
-            connection_lost(&s_connection, now);
-            s_status.network_ready = false; s_status.url[0] = 0;
-            if (s_status.state != READ_PICO_TRANSFER_UPLOADING) s_status.state = READ_PICO_TRANSFER_STARTING;
-        }
-        portEXIT_CRITICAL(&s_lock);
-        if (reconnect) {
-            ESP_LOGW("transfer", "sta lost IP");
-            esp_wifi_disconnect();
-        }
-        return;
-    }
-    if (id != IP_EVENT_STA_GOT_IP) return;
-    ip_event_got_ip_t *event = data;
-    if (event->esp_netif != s_netif) return;
-    char url[64]; snprintf(url, sizeof(url), "http://" IPSTR, IP2STR(&event->ip_info.ip));
-    portENTER_CRITICAL(&s_lock);
-    bool accepted = !s_stopping && !s_connection.failed;
-    if (accepted) {
-        s_connection.online = true; s_connection.pending = false;
-        s_status.network_ready = true; strcpy(s_status.url, url);
-        s_status.last_error = ESP_OK;
-        if (s_status.state != READ_PICO_TRANSFER_UPLOADING) s_status.state = READ_PICO_TRANSFER_READY;
-    }
-    portEXIT_CRITICAL(&s_lock);
-    if (accepted) ESP_LOGI("transfer", "sta ready url=%s", url);
-}
 
 void read_pico_transfer_service_poll(void) {
     if (!s_started || s_cfg.mode != READ_PICO_TRANSFER_MODE_STA) return;
-    int64_t now = esp_timer_get_time() / 1000;
-    portENTER_CRITICAL(&s_lock);
-    int action = s_stopping ? 0 : connection_poll(&s_connection, now);
-    unsigned attempts = s_connection.attempts;
-    if (action < 0) {
-        s_status.network_ready = false; s_status.url[0] = 0;
-        if (s_status.state != READ_PICO_TRANSFER_UPLOADING) s_status.state = READ_PICO_TRANSFER_ERROR;
-        s_status.last_error = ESP_ERR_TIMEOUT;
-    }
-    portEXIT_CRITICAL(&s_lock);
-    if (action < 0) {
-        ESP_LOGW("transfer", "sta connection timeout attempts=%u", attempts);
-        esp_wifi_disconnect();
-    }
-    if (action == 1) {
-        esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK) {
-            portENTER_CRITICAL(&s_lock);
-            connection_lost(&s_connection, now); s_status.last_error = err;
-            portEXIT_CRITICAL(&s_lock);
-        }
-    }
+    read_pico_net_service_poll();
+    sync_net_status();
 }
 
 static esp_err_t respond_error(httpd_req_t *req, int code) {
@@ -691,9 +586,9 @@ static esp_err_t wifi_handler(httpd_req_t *req) {
     if (!valid) return wifi_response(req, "400 Bad Request", "{\"error\":\"SSID须为1至32字节；密码留空，或8至63个ASCII字符、64位十六进制密钥\"}");
     esp_err_t err = ESP_ERR_INVALID_STATE;
     if (claim_config()) {
-        err = store_credentials(&next);
+        err = read_pico_net_save_wifi(next.ssid, next.password);
         if (err == ESP_OK) {
-            publish_credentials(&next);
+            publish_saved_wifi();
             ESP_LOGI("transfer", "wifi saved configured=1");
         }
         release_config();
@@ -901,18 +796,12 @@ bool read_pico_transfer_try_stop_if_idle(void) {
 void read_pico_transfer_stop(void) {
     portENTER_CRITICAL(&s_lock); s_stopping = true; portEXIT_CRITICAL(&s_lock);
     if (s_http) { httpd_stop(s_http); s_http = NULL; }
-    if (s_started) { esp_wifi_stop(); s_started = false; }
-    if (s_events) { esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, s_events); s_events = NULL; }
-    if (s_ip_events) { esp_event_handler_instance_unregister(IP_EVENT, ESP_EVENT_ANY_ID, s_ip_events); s_ip_events = NULL; }
-    if (s_wifi) { esp_wifi_deinit(); s_wifi = false; }
-    if (s_netif) { esp_netif_destroy_default_wifi(s_netif); s_netif = NULL; }
-    if (s_loop_owned) { esp_event_loop_delete_default(); s_loop_owned = false; }
+    if (s_started) { read_pico_net_stop(); s_started = false; }
     free(s_buffer); s_buffer = NULL;
     portENTER_CRITICAL(&s_lock);
     s_status.state = READ_PICO_TRANSFER_STOPPED; s_status.sta_count = 0;
     s_status.network_ready = false; s_status.url[0] = 0;
     s_upload_active = false;
-    memset(&s_connection, 0, sizeof(s_connection));
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -920,7 +809,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
     if (!cfg || !cfg->root_dir || !cfg->free_bytes_cb || strlen(cfg->root_dir) >= sizeof(s_root) ||
         (cfg->font_dir && (cfg->is_flash || !cfg->font_dir[0] || strlen(cfg->font_dir) >= sizeof(s_font_root))) ||
         (cfg->mode != READ_PICO_TRANSFER_MODE_AP && cfg->mode != READ_PICO_TRANSFER_MODE_STA)) return ESP_ERR_INVALID_ARG;
-    if (s_wifi || s_netif || s_http) return ESP_ERR_INVALID_STATE;
+    if (s_started || s_http || read_pico_net_running()) return ESP_ERR_INVALID_STATE;
     s_cfg = *cfg; strcpy(s_root, cfg->root_dir); s_cfg.root_dir = s_root;
     snprintf(s_font_root, sizeof(s_font_root), "%s", cfg->font_dir ? cfg->font_dir : "");
     s_cfg.font_dir = s_font_root[0] ? s_font_root : NULL;
@@ -929,63 +818,28 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
     s_stopping = s_upload_active = false;
     s_status.mode = cfg->mode;
     portEXIT_CRITICAL(&s_lock);
-    transfer_credentials_t saved = {0};
-    wifi_config_t wifi = {0};
-    esp_err_t err = load_credentials(&saved);
-    if (err != ESP_OK && cfg->mode == READ_PICO_TRANSFER_MODE_STA) goto fail;
-    publish_credentials(&saved);
-    if (cfg->mode == READ_PICO_TRANSFER_MODE_STA && saved.version != 1) { err = ESP_ERR_NOT_FOUND; goto fail; }
+    publish_saved_wifi();
+    esp_err_t err = ESP_OK;
     struct stat st;
-    if (stat(cfg->root_dir, &st) || !S_ISDIR(st.st_mode)) { err = ESP_ERR_NOT_FOUND; goto fail; }
+    if (stat(cfg->root_dir, &st) || !S_ISDIR(st.st_mode)) { err = ESP_ERR_NOT_FOUND; goto fail_no_net; }
     unsigned removed = 0, restored = 0;
     if (cleanup_interrupted(cfg->root_dir, &removed, &restored)) {
         ESP_LOGW("transfer", "cleanup failed removed=%u restored=%u", removed, restored);
-        err = ESP_FAIL; goto fail;
+        err = ESP_FAIL; goto fail_no_net;
     }
     if (s_font_root[0]) {
         if ((mkdir(s_font_root, 0755) && errno != EEXIST) || stat(s_font_root, &st) || !S_ISDIR(st.st_mode) ||
-            cleanup_interrupted(s_font_root, &removed, &restored)) { err = ESP_FAIL; goto fail; }
+            cleanup_interrupted(s_font_root, &removed, &restored)) { err = ESP_FAIL; goto fail_no_net; }
     }
     if (removed || restored) ESP_LOGI("transfer", "cleanup removed=%u restored=%u", removed, restored);
-    err = esp_netif_init();
-    if (err != ESP_OK) goto fail;
-    err = esp_event_loop_create_default();
-    if (err == ESP_OK) s_loop_owned = true;
-    else if (err != ESP_ERR_INVALID_STATE) goto fail;
-    s_netif = cfg->mode == READ_PICO_TRANSFER_MODE_AP ? esp_netif_create_default_wifi_ap() : esp_netif_create_default_wifi_sta();
-    if (!s_netif) { err = ESP_ERR_NO_MEM; goto fail; }
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    err = esp_wifi_init(&init); if (err != ESP_OK) goto fail;
-    s_wifi = true;
-    if (cfg->mode == READ_PICO_TRANSFER_MODE_AP) {
-        uint8_t mac[6];
-        err = esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP); if (err != ESP_OK) goto fail;
-        snprintf((char *)wifi.ap.ssid, sizeof(wifi.ap.ssid), "ReadPico-%02X%02X", mac[4], mac[5]);
-        strcpy((char *)wifi.ap.password, READ_PICO_TRANSFER_PASSWORD);
-        wifi.ap.ssid_len = strlen((char *)wifi.ap.ssid); wifi.ap.channel = 1;
-        wifi.ap.max_connection = 2; wifi.ap.authmode = WIFI_AUTH_WPA2_PSK;
-        portENTER_CRITICAL(&s_lock); strcpy(s_status.ssid, (char *)wifi.ap.ssid); portEXIT_CRITICAL(&s_lock);
-    } else {
-        memcpy(wifi.sta.ssid, saved.ssid, strlen(saved.ssid));
-        memcpy(wifi.sta.password, saved.password, strlen(saved.password));
-        wifi.sta.threshold.authmode = saved.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-        wifi.sta.pmf_cfg.capable = true;
-        wifi.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    }
-    err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL, &s_events);
-    if (err != ESP_OK) goto fail;
-    if (cfg->mode == READ_PICO_TRANSFER_MODE_STA) {
-        err = esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, ip_event, NULL, &s_ip_events);
-        if (err != ESP_OK) goto fail;
-    }
-    err = esp_wifi_set_storage(WIFI_STORAGE_RAM); if (err != ESP_OK) goto fail;
-    err = esp_wifi_set_mode(cfg->mode == READ_PICO_TRANSFER_MODE_AP ? WIFI_MODE_AP : WIFI_MODE_STA); if (err != ESP_OK) goto fail;
-    err = esp_wifi_set_config(cfg->mode == READ_PICO_TRANSFER_MODE_AP ? WIFI_IF_AP : WIFI_IF_STA, &wifi); if (err != ESP_OK) goto fail;
-    clear_secret(&wifi, sizeof(wifi)); clear_secret(&saved, sizeof(saved));
+    read_pico_net_cfg_t net = {
+        .mode = cfg->mode == READ_PICO_TRANSFER_MODE_AP ? READ_PICO_NET_MODE_AP : READ_PICO_NET_MODE_STA,
+    };
+    err = read_pico_net_start(&net);
+    if (err != ESP_OK) goto fail_no_net;
+    s_started = true;
     s_buffer = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_buffer) { err = ESP_ERR_NO_MEM; goto fail; }
-    err = esp_wifi_start(); if (err != ESP_OK) goto fail;
-    s_started = true;
     httpd_config_t http = HTTPD_DEFAULT_CONFIG();
     http.stack_size = 12288; http.max_uri_handlers = 10; http.recv_wait_timeout = 5;
     http.lru_purge_enable = true;
@@ -1005,20 +859,20 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
     for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]); if (err != ESP_OK) goto fail;
     }
+    sync_net_status();
     if (cfg->mode == READ_PICO_TRANSFER_MODE_AP) {
-        portENTER_CRITICAL(&s_lock);
-        s_status.network_ready = true; strcpy(s_status.url, READ_PICO_TRANSFER_URL);
-        portEXIT_CRITICAL(&s_lock);
         set_error(ESP_OK);
         ESP_LOGI("transfer", "ap ready url=%s", READ_PICO_TRANSFER_URL);
     } else {
-        int64_t now = esp_timer_get_time() / 1000;
-        portENTER_CRITICAL(&s_lock); connection_begin(&s_connection, now); portEXIT_CRITICAL(&s_lock);
         read_pico_transfer_service_poll();
     }
     return ESP_OK;
 fail:
-    clear_secret(&wifi, sizeof(wifi)); clear_secret(&saved, sizeof(saved));
     read_pico_transfer_stop(); set_error(err); return err;
+fail_no_net:
+    portENTER_CRITICAL(&s_lock);
+    s_status.last_error = err; s_status.state = READ_PICO_TRANSFER_ERROR;
+    portEXIT_CRITICAL(&s_lock);
+    return err;
 }
 #endif

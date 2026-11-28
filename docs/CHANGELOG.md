@@ -5,8 +5,10 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-28
 
-- 新增「画布」页：用已保存的 WiFi 接入局域网，配套端命令行 `readpico-canvas send` 把 684×1216 PNG 推到 `POST /image` 上屏；状态页显示网络与 IP，未配网时提示先到传书页配置；离页停服断网。
-  Add the Canvas page: joins the saved WiFi, accepts a 684x1216 PNG from the `readpico-canvas send` CLI at `POST /image` and presents it; the status view shows the network and IP, unprovisioned devices point to the Transfer page, and leaving the page stops the service and the network.
+- 画布页支持设备端配网与热点回退：用已保存 WiFi 时保持原行为；未配网或首次进入自动使用设备热点，页内可扫描 2.4 GHz 网络、输入密码并保存，不再依赖传书页。新增 `GET /state` 实时状态与 mDNS 发现（`readpico.local`、`_readpico._tcp`），Mac App 自动列出设备并显示绿灯/未就绪，命令行增加 `state` 与 `discover`。
+  The Canvas page provisions WiFi on-device and falls back to its hotspot: with saved WiFi it behaves as before, unprovisioned devices use the hotspot, and the page scans, enters and saves a password without the Transfer page. Add `GET /state` live status and mDNS discovery (`readpico.local`, `_readpico._tcp`); the Mac app lists devices and shows a green or not-ready indicator, and the CLI gains `state` and `discover`.
+- 网络与凭据抽成公共组件 `read_pico_net`，传书页与画布页共用同一份 AP/STA、扫描、配网与有界重连实现；已保存的 WiFi 凭据保持兼容。
+  Extract networking and credentials into `read_pico_net`, shared by the Transfer and Canvas pages for AP/STA, scanning, provisioning and bounded retries; saved WiFi credentials stay compatible.
 - 新增协议契约 `docs/PROTOCOL.md` 与配套端 `companion/`（本地 Swift Package：ReadPicoKit、readpico-cli、测试）。
   Add the protocol contract `docs/PROTOCOL.md` and the `companion/` side (local Swift package: ReadPicoKit, readpico-cli, tests).
 - 新增 Mac 菜单栏 App（`companion/mac/ReadPicoApp.xcodeproj`）：填一次设备 IP，选图、拖图或发剪贴板即可上屏；菜单栏图标反馈结果，地址会记住。

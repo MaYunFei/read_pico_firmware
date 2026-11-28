@@ -1,5 +1,6 @@
 set(main_requires
     read_pico
+    read_pico_net
     read_pico_transfer
     read_pico_canvas
     read_pico_search
