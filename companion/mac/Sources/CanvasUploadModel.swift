@@ -59,6 +59,7 @@ final class CanvasUploadModel: ObservableObject {
 
     private static let hostKey = "canvas.deviceHost"
     private static let persistKey = "canvas.persist"
+    private static let fastMonoKey = "canvas.fastMono1bpp"
     /// 成功或失败后图标停留多久再复原 / how long a result symbol stays before reverting.
     private static let iconHoldSeconds: Double = 6
 
@@ -75,6 +76,11 @@ final class CanvasUploadModel: ObservableObject {
     /// 发送时请求设备重启后保留这一帧 / ask the device to keep sent frames across reboots.
     @Published var persist: Bool {
         didSet { UserDefaults.standard.set(persist, forKey: Self.persistKey) }
+    }
+    /// 使用极速纯黑白 1bpp 直传（默认关闭，使用 16 级灰阶 PNG 保证清晰度）。
+    /// Use fast 1bpp monochrome direct upload (off by default; 16-level grayscale PNG gives better photo quality).
+    @Published var fastMono: Bool {
+        didSet { UserDefaults.standard.set(fastMono, forKey: Self.fastMonoKey) }
     }
     @Published var host: String {
         didSet {
@@ -97,6 +103,7 @@ final class CanvasUploadModel: ObservableObject {
         self.client = client
         self.stateClient = stateClient
         persist = UserDefaults.standard.bool(forKey: Self.persistKey)
+        fastMono = UserDefaults.standard.bool(forKey: Self.fastMonoKey)
         host = UserDefaults.standard.string(forKey: Self.hostKey) ?? ""
         startDiscovery()
         startPolling()
@@ -202,27 +209,39 @@ final class CanvasUploadModel: ObservableObject {
         setIcon(.busy)
         let client = self.client
         let persist = self.persist
+        let fastMono = self.fastMono
         sendTask = Task { [weak self] in
             do {
-                // 解码、缩放与预抖动放后台，不卡面板。/ Decode, scale and dither off the main actor.
-                let bitmap = try await Task.detached(priority: .userInitiated) {
-                    try ImagePreparer().prepareBitmap(data: data)
-                }.value
-                guard !Task.isCancelled else { return }
-                self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: bitmap.count))…")
-
                 let started = Date()
-                var bytes = bitmap.count
+                var bytes = 0
                 let response: CanvasResponse
-                do {
-                    response = try await client.send(bitmap: bitmap, to: target, persist: persist)
-                } catch CanvasError.badStatus(415, _) {
-                    // 旧固件只认 PNG；回退一次，保证升级前后的 App 都能用。
-                    // Old firmware only accepts PNG; retry once so pre-upgrade devices keep working.
-                    self?.phase = .busy("设备只接受 PNG，正在改用 PNG…")
+                if fastMono {
+                    // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
+                    // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
+                    let bitmap = try await Task.detached(priority: .userInitiated) {
+                        try ImagePreparer().prepareBitmap(data: data)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: bitmap.count))…")
+                    bytes = bitmap.count
+                    do {
+                        response = try await client.send(bitmap: bitmap, to: target, persist: persist)
+                    } catch CanvasError.badStatus(415, _) {
+                        self?.phase = .busy("设备只接受 PNG，正在改用 PNG…")
+                        let png = try await Task.detached(priority: .userInitiated) {
+                            try ImagePreparer().prepare(data: data)
+                        }.value
+                        bytes = png.count
+                        response = try await client.send(image: png, to: target, persist: persist)
+                    }
+                } else {
+                    // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
+                    // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
                     let png = try await Task.detached(priority: .userInitiated) {
                         try ImagePreparer().prepare(data: data)
                     }.value
+                    guard !Task.isCancelled else { return }
+                    self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: png.count))…")
                     bytes = png.count
                     response = try await client.send(image: png, to: target, persist: persist)
                 }

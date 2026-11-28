@@ -132,11 +132,18 @@ struct CanvasPanelView: View {
     /* ---- 持久化 / Persistence ---- */
 
     private var persistToggle: some View {
-        Toggle("重启后仍显示", isOn: $model.persist)
-            .toggleStyle(.checkbox)
-            .font(.caption)
-            .disabled(model.isBusy)
-            .help("每次发送都会写入设备闪存；只在你希望重启后保留画面时打开。")
+        HStack(spacing: 12) {
+            Toggle("重启后仍显示", isOn: $model.persist)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .disabled(model.isBusy)
+                .help("每次发送都会写入设备闪存；只在你希望重启后保留画面时打开。")
+            Toggle("极速黑白 (1bpp)", isOn: $model.fastMono)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .disabled(model.isBusy)
+                .help("纯黑白点阵传输更快；照片和灰阶图建议关闭以保留 16 级灰阶清晰度。")
+        }
     }
 
     /* ---- 拖拽区 / Drop area ---- */
