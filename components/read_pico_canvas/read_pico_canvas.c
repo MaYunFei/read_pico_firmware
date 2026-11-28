@@ -124,13 +124,18 @@ static esp_err_t state_handler(httpd_req_t* req) {
 static esp_err_t image_handler(httpd_req_t* req) {
     if (!s_cfg.sink) return send_error(req, "503 Service Unavailable");
 
-    char type[32] = {0};
+    char type[48] = {0};
     size_t tlen = httpd_req_get_hdr_value_len(req, "Content-Type");
     if (tlen == 0 || tlen >= sizeof(type) ||
         httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK) {
         return send_error(req, "415 Unsupported Media Type");
     }
-    if (strncasecmp(type, "image/png", 9) != 0) {
+    read_pico_canvas_format_t format;
+    if (strncasecmp(type, "image/png", 9) == 0) {
+        format = READ_PICO_CANVAS_FORMAT_PNG;
+    } else if (strncasecmp(type, "image/x-readpico-1bpp", 21) == 0) {
+        format = READ_PICO_CANVAS_FORMAT_1BPP;
+    } else {
         // JPEG 留到后续里程碑；这里明确拒绝而不是猜格式。
         // JPEG is a later milestone; refuse explicitly instead of guessing.
         return send_error(req, "415 Unsupported Media Type");
@@ -147,6 +152,15 @@ static esp_err_t image_handler(httpd_req_t* req) {
     if (!end || *end || declared == 0) return send_error(req, "400 Bad Request");
     if (declared > READ_PICO_CANVAS_MAX_BYTES) return send_error(req, "413 Content Too Large");
     if (req->content_len != (size_t)declared) return send_error(req, "400 Bad Request");
+    if (format == READ_PICO_CANVAS_FORMAT_1BPP && declared != READ_PICO_CANVAS_BITMAP_BYTES) {
+        return send_error(req, "422 Unprocessable Content");
+    }
+
+    bool persist = false;
+    char persist_buf[4] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Canvas-Persist", persist_buf, sizeof(persist_buf)) == ESP_OK) {
+        persist = strcmp(persist_buf, "1") == 0;
+    }
 
     uint8_t* req_body = heap_caps_malloc((size_t)declared, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!req_body) return send_error(req, "503 Service Unavailable");
@@ -163,7 +177,13 @@ static esp_err_t image_handler(httpd_req_t* req) {
     }
 
     int64_t started = esp_timer_get_time();
-    read_pico_canvas_sink_result_t result = s_cfg.sink(req_body, got, s_cfg.sink_ctx);
+    read_pico_canvas_frame_t frame = {
+        .data = req_body,
+        .len = got,
+        .format = format,
+        .persist = persist,
+    };
+    read_pico_canvas_sink_result_t result = s_cfg.sink(&frame, s_cfg.sink_ctx);
     free(req_body);
     int64_t elapsed = (esp_timer_get_time() - started + 500) / 1000;
 

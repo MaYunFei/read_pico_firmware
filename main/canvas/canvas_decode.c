@@ -3,20 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布 PNG 解码。stb_image 的实现已在 book_image.c 里，这里只取声明，
- * 复用同一套有界 PSRAM 分配器，避免重复实例化。
+ * 复用同一套有界 PSRAM 分配器，避免重复实例化。非画布尺寸的图片走传书页的
+ * 有界解码器，再等比放入逻辑画布。
  *
  * English: Canvas PNG decoding. stb_image's implementation already lives in
  * book_image.c, so this file only takes the declarations and reuses that bounded
- * PSRAM allocator instead of instantiating a second copy.
+ * PSRAM allocator instead of instantiating a second copy. Non-canvas sizes go
+ * through the reader's bounded decoder and are then fitted into the logical canvas.
  *
- * 冻结：只认 PNG 签名；不做缩放；输入上限由调用方保证。
- * Frozen: PNG signature only; no scaling; the caller enforces the size limit.
+ * 冻结：只认 PNG 签名；不写显示；输入上限由调用方保证。
+ * Frozen: PNG signature only; no display writes; the caller enforces the size limit.
  */
 
 #include "canvas_decode.h"
 
+#include <stdlib.h>
 #include <string.h>
 
+#include "book_image.h"
+#include "canvas_convert.h"
+#include "esp_heap_caps.h"
 #include "read_pico_canvas.h"
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
@@ -40,8 +46,18 @@ bool canvas_decode_png(const uint8_t* data, size_t len, uint8_t** gray, int* wid
     if (!gray || !width || !height) return false;
     *gray = NULL;
     *width = *height = 0;
-    if (!data || len < sizeof(s_png_magic) || len > READ_PICO_CANVAS_MAX_BYTES) return false;
+    if (!data || len < 24 || len > READ_PICO_CANVAS_MAX_BYTES) return false;
     if (memcmp(data, s_png_magic, sizeof(s_png_magic)) != 0) return false;
+    if (memcmp(data + 12, "IHDR", 4) != 0) return false;
+
+    // IHDR 在最前面，先看尺寸，非画布尺寸直接交给有界缩放路径，避免白解码整张图。
+    // IHDR comes first; check the size before decoding so off-size images go straight
+    // to the bounded scaling path instead of being decoded in full.
+    const uint32_t png_width = ((uint32_t)data[16] << 24) | ((uint32_t)data[17] << 16) |
+                               ((uint32_t)data[18] << 8) | data[19];
+    const uint32_t png_height = ((uint32_t)data[20] << 24) | ((uint32_t)data[21] << 16) |
+                                ((uint32_t)data[22] << 8) | data[23];
+    if (png_width != READ_PICO_CANVAS_WIDTH || png_height != READ_PICO_CANVAS_HEIGHT) return false;
 
     int w = 0, h = 0, channels = 0;
     unsigned char* pixels = stbi_load_from_memory(data, (int)len, &w, &h, &channels, 1);
@@ -66,4 +82,33 @@ bool canvas_decode_png(const uint8_t* data, size_t len, uint8_t** gray, int* wid
 
 void canvas_decode_free(void* pixels) {
     if (pixels) stbi_image_free(pixels);
+}
+
+bool canvas_decode_fit_to_canvas(const uint8_t* data, size_t len, uint8_t** out) {
+    if (!out) return false;
+    *out = NULL;
+    if (!data || len < sizeof(s_png_magic) ||
+        memcmp(data, s_png_magic, sizeof(s_png_magic)) != 0) {
+        return false;
+    }
+
+    uint8_t* source = NULL;
+    uint16_t width = 0, height = 0;
+    const size_t budget = (size_t)READ_PICO_CANVAS_WIDTH * (size_t)READ_PICO_CANVAS_HEIGHT;
+    if (!book_image_decode(data, len, budget, &source, &width, &height)) {
+#ifdef ESP_PLATFORM
+        ESP_LOGW(TAG, "bounded decode failed len=%zu", len);
+#endif
+        return false;
+    }
+
+    uint8_t* canvas = heap_caps_malloc(budget, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!canvas) {
+        free(source);
+        return false;
+    }
+    canvas_fit_gray(source, width, height, canvas, READ_PICO_CANVAS_WIDTH, READ_PICO_CANVAS_HEIGHT);
+    free(source);
+    *out = canvas;
+    return true;
 }

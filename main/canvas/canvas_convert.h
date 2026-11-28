@@ -2,15 +2,16 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：灰度图到面板 framebuffer 的纯转换。先按 16 级 Floyd–Steinberg 量化，
- * 再按固件的倒置竖屏旋转写进 4bpp framebuffer。不分配内存、不碰硬件。
+ * 中文：灰度图到面板 framebuffer 的纯转换。16 级 Floyd–Steinberg 量化、等比
+ * 放入画布、1bpp 直传展开，以及按固件倒置竖屏旋转写入 4bpp framebuffer。
+ * 不分配内存、不碰硬件。
  *
- * English: Pure grayscale-to-framebuffer conversion. Quantize to 16 levels with
- * Floyd–Steinberg, then write 4bpp through the firmware's inverted-portrait
- * rotation. No allocation and no hardware access.
+ * English: Pure grayscale-to-framebuffer conversion: 16-level Floyd–Steinberg,
+ * aspect-fit scaling, 1bpp expansion and the inverted-portrait 4bpp blit.
+ * No allocation and no hardware access.
  *
- * 冻结：只处理与逻辑画布等大的输入；尺寸不符直接返回，不写 framebuffer。
- * Frozen: Only same-size logical canvas input; mismatched sizes return without writing.
+ * 冻结：目标画布尺寸与面板尺寸不符时直接返回，不写 framebuffer。
+ * Frozen: Mismatched canvas or panel sizes return without writing the framebuffer.
  */
 #pragma once
 
@@ -33,6 +34,24 @@ void canvas_dither_4bpp(
 void canvas_blit_portrait_4bpp(
     const uint8_t* nibbles, int width, int height,
     uint8_t* framebuffer, int phys_width, int phys_height
+);
+
+/// 把竖版 1bpp 位图（行首对齐，MSB 先，1 为白）展开并旋转写入 4bpp framebuffer。
+/// 只有 width == phys_height 且 height == phys_width 时才写；stride 至少 (width + 7) / 8。
+/// Expand a portrait 1bpp bitmap (row-aligned, MSB first, 1 = white) and rotate it into
+/// the 4bpp framebuffer. Writes only when width == phys_height and height == phys_width;
+/// stride must be at least (width + 7) / 8.
+void canvas_blit_portrait_1bpp(
+    const uint8_t* bits, int stride, int width, int height,
+    uint8_t* framebuffer, int phys_width, int phys_height
+);
+
+/// 灰度图等比放入目标画布，四周填白；缩小用面积平均，放大用双线性。
+/// Fit a grayscale image into the target canvas with white margins; area-average
+/// when shrinking and bilinear when enlarging.
+void canvas_fit_gray(
+    const uint8_t* src, int src_width, int src_height,
+    uint8_t* dst, int dst_width, int dst_height
 );
 
 #ifdef __cplusplus

@@ -41,6 +41,7 @@ idf_component_register(
         "apps/app_canvas.c"
         "canvas/canvas_convert.c"
         "canvas/canvas_decode.c"
+        "canvas/canvas_persist.c"
         "book/book_store.c"
         "book/book_progress.c"
         "book/book_source.c"

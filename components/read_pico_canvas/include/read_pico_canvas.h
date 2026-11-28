@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布传输组件。经 read_pico_net 以 AP 或 STA 接入，提供 POST /image 与
- * GET /state，把通过校验的图片字节交给调用方注入的 sink。传输与渲染解耦。
+ * GET /state，把通过校验的图片帧交给调用方注入的 sink。传输与渲染解耦。
  *
  * English: Canvas transport. Joins AP or STA through read_pico_net, serves
- * POST /image and GET /state, and hands validated image bytes to a caller-supplied
+ * POST /image and GET /state, and hands validated image frames to a caller-supplied
  * sink. Transport is decoupled from rendering.
  *
  * 冻结：不访问文件系统或显示；不含图像解码；不修改已保存的 WiFi 凭据。
@@ -30,8 +30,18 @@ extern "C" {
 /// 逻辑画布尺寸（竖版）/ Logical canvas size (portrait).
 #define READ_PICO_CANVAS_WIDTH 684
 #define READ_PICO_CANVAS_HEIGHT 1216
+/// 1bpp 直传的行字节数与总字节数（行首对齐，末字节高位有效）。
+/// Row and total byte counts for the 1bpp direct format (row-aligned; top bits valid).
+#define READ_PICO_CANVAS_BITMAP_STRIDE ((READ_PICO_CANVAS_WIDTH + 7) / 8)
+#define READ_PICO_CANVAS_BITMAP_BYTES ((size_t)READ_PICO_CANVAS_BITMAP_STRIDE * READ_PICO_CANVAS_HEIGHT)
 /// HTTP 端口 / HTTP port.
 #define READ_PICO_CANVAS_PORT 80
+
+/// 请求正文格式 / Request body format.
+typedef enum {
+    READ_PICO_CANVAS_FORMAT_PNG = 0,  ///< 8 位 PNG / 8-bit PNG
+    READ_PICO_CANVAS_FORMAT_1BPP,     ///< 竖版 1bpp 直传 / portrait 1bpp direct
+} read_pico_canvas_format_t;
 
 /// sink 返回值 / Sink results.
 typedef enum {
@@ -40,10 +50,18 @@ typedef enum {
     READ_PICO_CANVAS_SINK_BUSY,       ///< 调用方暂不可用 / Caller not ready
 } read_pico_canvas_sink_result_t;
 
+/// 已通过校验的一帧；指针只在回调期间有效。/ One validated frame; pointers are valid only during the callback.
+typedef struct {
+    const uint8_t* data;           ///< 正文 / Body
+    size_t len;                    ///< 正文长度 / Body length
+    read_pico_canvas_format_t format; ///< 正文格式 / Body format
+    bool persist;                  ///< 请求持久化 / Persistence requested
+} read_pico_canvas_frame_t;
+
 /// 接收回调。在 HTTP 任务内同步执行：不得触碰显示，须在秒级内返回。
 /// Receive callback. Runs synchronously in the HTTP task: never touch the display and return within seconds.
 typedef read_pico_canvas_sink_result_t (*read_pico_canvas_sink_t)(
-    const uint8_t* data, size_t len, void* ctx
+    const read_pico_canvas_frame_t* frame, void* ctx
 );
 
 typedef struct {

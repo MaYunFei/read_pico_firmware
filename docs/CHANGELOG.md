@@ -5,6 +5,14 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-28
 
+- 画布传图更快：配套端默认预抖动成 1bpp 直传，设备只做位展开与旋转；`--png` 或旧版固件仍走 PNG。
+  Faster Canvas uploads: the companion now pre-dithers to 1bpp and the device only expands and rotates; `--png` and older firmware keep using PNG.
+- 画布页可在设备端缩放非 684 × 1216 的 PNG（等比留白，≤ 1M 像素），方便手机快捷指令直接发图。
+  The Canvas page scales off-size PNGs on-device (aspect-fit with white margins, ≤ 1M pixels), so phone shortcuts can send images directly.
+- 画布支持“重启后仍显示”：发送时选中保留或加 `X-Canvas-Persist: 1`，整帧写入专用 canvas 分区，开机首次进页恢复；默认不写闪存。
+  Canvas can keep the last frame across reboots: enable retain when sending or add `X-Canvas-Persist: 1`; the frame is stored in a dedicated canvas partition and restored on the first entry after boot. Nothing is written to flash by default.
+- 新增 `canvas` 分区（512 KiB）；首次刷入本版本需要同时更新分区表（`idf.py flash` 默认会写入）。
+  Add a 512 KiB `canvas` partition; the first flash of this version must include the updated partition table (plain `idf.py flash` does).
 - 画布页支持设备端配网与热点回退：用已保存 WiFi 时保持原行为；未配网或首次进入自动使用设备热点，页内可扫描 2.4 GHz 网络、输入密码并保存，不再依赖传书页。新增 `GET /state` 实时状态与 mDNS 发现（`readpico.local`、`_readpico._tcp`），Mac App 自动列出设备并显示绿灯/未就绪，命令行增加 `state` 与 `discover`。
   The Canvas page provisions WiFi on-device and falls back to its hotspot: with saved WiFi it behaves as before, unprovisioned devices use the hotspot, and the page scans, enters and saves a password without the Transfer page. Add `GET /state` live status and mDNS discovery (`readpico.local`, `_readpico._tcp`); the Mac app lists devices and shows a green or not-ready indicator, and the CLI gains `state` and `discover`.
 - 网络与凭据抽成公共组件 `read_pico_net`，传书页与画布页共用同一份 AP/STA、扫描、配网与有界重连实现；已保存的 WiFi 凭据保持兼容。

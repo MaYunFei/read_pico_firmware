@@ -3,13 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布页。进页按已保存凭据接入 WiFi；没有凭据时回退设备热点。HTTP 接收
- * PNG 后解码、抖动、写入 framebuffer 并整屏 GC16；离页停服断网。页内可扫描选网、
- * 输入密码并保存，不依赖传书页。
+ * PNG 后解码、抖动、写入 framebuffer 并整屏 GC16；1bpp 直传只展开不解码，尺寸
+ * 不符的 PNG 在设备端等比缩放。请求带保留标记时把整帧写入 canvas 分区，开机
+ * 首次进页直接恢复。离页停服断网。页内可扫描选网、输入密码并保存。
  *
  * English: Canvas page. On enter it joins the saved WiFi, or falls back to the device
  * hotspot when unprovisioned. HTTP decodes a PNG, dithers it into the framebuffer and
- * presents with a full GC16; on exit it stops the service and the network. The page
- * scans, enters a password and saves it in place, without depending on the transfer page.
+ * presents with a full GC16; 1bpp direct frames only expand, and off-size PNGs are
+ * scaled on the device. A retain flag stores the frame in the canvas partition and
+ * the first entry after boot restores it. On exit it stops the service and network.
+ * The page scans, enters a password and saves it in place.
  *
  * 冻结：解码只发生在 HTTP 任务；render 只搬运已完成的帧，不再解码。
  * Frozen: Decoding happens only in the HTTP task; render only copies a finished frame.
@@ -23,6 +26,7 @@
 
 #include "canvas_convert.h"
 #include "canvas_decode.h"
+#include "canvas_persist.h"
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -55,6 +59,7 @@ static volatile int64_t s_last_ms;
 static bool s_show_status = true;
 static bool s_configured;
 static bool s_service_started;
+static bool s_boot_restore_done;
 static read_pico_net_mode_t s_mode = READ_PICO_NET_MODE_STA;
 static esp_err_t s_start_error;
 static read_pico_canvas_status_t s_status;
@@ -70,17 +75,57 @@ static int s_keyboard_mode;
 
 /* ---- 帧接收 / Frame sink ---- */
 
-static read_pico_canvas_sink_result_t canvas_sink(const uint8_t* data, size_t len, void* ctx) {
+// 持久化在 HTTP 任务里同步完成；失败只记录，已经上屏的帧仍算成功。
+// Persist synchronously in the HTTP task; failures are logged and never fail a presented frame.
+static void persist_frame(void) {
+    if (!canvas_persist_available()) {
+        ESP_LOGW(TAG, "canvas partition missing; frame not saved");
+        return;
+    }
+    esp_err_t err = canvas_persist_save(s_frame, s_frame_bytes, epd_width(), epd_height());
+    if (err != ESP_OK) ESP_LOGW(TAG, "persist failed: %s", esp_err_to_name(err));
+}
+
+static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t* frame, void* ctx) {
     (void)ctx;
-    if (!s_frame || !s_scratch || !s_frame_lock) return READ_PICO_CANVAS_SINK_BUSY;
+    if (!frame || !s_frame || !s_frame_lock) return READ_PICO_CANVAS_SINK_BUSY;
+
+    int64_t started = esp_timer_get_time();
+
+    if (frame->format == READ_PICO_CANVAS_FORMAT_1BPP) {
+        if (frame->len != READ_PICO_CANVAS_BITMAP_BYTES) return READ_PICO_CANVAS_SINK_BAD_IMAGE;
+        if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
+            return READ_PICO_CANVAS_SINK_BUSY;
+        }
+        canvas_blit_portrait_1bpp(frame->data, READ_PICO_CANVAS_BITMAP_STRIDE,
+                                  READ_PICO_CANVAS_WIDTH, READ_PICO_CANVAS_HEIGHT,
+                                  s_frame, epd_width(), epd_height());
+        s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
+        ++s_frame_seq;
+        if (frame->persist) persist_frame();
+        xSemaphoreGive(s_frame_lock);
+        return READ_PICO_CANVAS_SINK_OK;
+    }
 
     uint8_t* gray = NULL;
     int w = 0, h = 0;
-    if (!canvas_decode_png(data, len, &gray, &w, &h)) return READ_PICO_CANVAS_SINK_BAD_IMAGE;
+    bool exact = canvas_decode_png(frame->data, frame->len, &gray, &w, &h);
+    if (!exact) {
+        // 非画布尺寸：交给有界解码器，再等比放进画布。
+        // Off-size input: bounded decode, then aspect-fit into the canvas.
+        if (!canvas_decode_fit_to_canvas(frame->data, frame->len, &gray)) {
+            return READ_PICO_CANVAS_SINK_BAD_IMAGE;
+        }
+        w = READ_PICO_CANVAS_WIDTH;
+        h = READ_PICO_CANVAS_HEIGHT;
+    }
 
-    int64_t started = esp_timer_get_time();
+    if (!s_scratch) {
+        if (exact) canvas_decode_free(gray); else free(gray);
+        return READ_PICO_CANVAS_SINK_BUSY;
+    }
     canvas_dither_4bpp(gray, w, h, s_scratch);
-    canvas_decode_free(gray);
+    if (exact) canvas_decode_free(gray); else free(gray);
 
     if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
         return READ_PICO_CANVAS_SINK_BUSY;
@@ -88,6 +133,7 @@ static read_pico_canvas_sink_result_t canvas_sink(const uint8_t* data, size_t le
     canvas_blit_portrait_4bpp(s_scratch, w, h, s_frame, epd_width(), epd_height());
     s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
     ++s_frame_seq;
+    if (frame->persist) persist_frame();
     xSemaphoreGive(s_frame_lock);
     return READ_PICO_CANVAS_SINK_OK;
 }
@@ -501,6 +547,18 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_view = CANVAS_STATUS;
     s_scan_pending = false;
     clear_password();
+
+    // 只在开机后的首次进页恢复；之后从菜单进出仍先显示状态页。
+    // Restore only on the first entry after boot; later menu entries still start on the status view.
+    if (!s_boot_restore_done) {
+        s_boot_restore_done = true;
+        if (s_frame && canvas_persist_load(s_frame, s_frame_bytes, epd_width(), epd_height()) == ESP_OK) {
+            s_frame_seq = s_seen_seq = 1;
+            s_show_status = false;
+            ESP_LOGI(TAG, "restored persisted frame");
+        }
+    }
+
     start_preferred_service();
 }
 

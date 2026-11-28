@@ -2,10 +2,10 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：灰度量化与旋转 blit。两者都是纯函数，宿主测试直接编译本文件。
+ * 中文：灰度量化、等比缩放与旋转 blit。全部是纯函数，宿主测试直接编译本文件。
  *
- * English: Grayscale quantization and rotated blit. Both are pure, so the host
- * tests compile this file directly.
+ * English: Grayscale quantization, aspect-fit scaling and rotated blits. All pure,
+ * so the host tests compile this file directly.
  *
  * 冻结：不调用 epdiy 的逐点接口，不读全局显示状态。
  * Frozen: No epdiy per-pixel calls and no reads of global display state.
@@ -95,6 +95,123 @@ void canvas_blit_portrait_4bpp(
             int a = get_nibble(nibbles, ly0 * width + lx);
             int b = get_nibble(nibbles, ly1 * width + lx);
             row[bx] = (uint8_t)((a << 4) | b);
+        }
+    }
+}
+
+static int bit_at(const uint8_t* bits, int stride, int x, int y) {
+    return (bits[(size_t)y * (size_t)stride + (size_t)(x >> 3)] >> (7 - (x & 7))) & 1;
+}
+
+void canvas_blit_portrait_1bpp(
+    const uint8_t* bits, int stride, int width, int height,
+    uint8_t* framebuffer, int phys_width, int phys_height
+) {
+    if (!bits || !framebuffer) return;
+    if (width != phys_height || height != phys_width) return;
+    if (stride < (width + 7) / 8) return;
+
+    const int fb_stride = phys_width / 2;
+    for (int py = 0; py < phys_height; ++py) {
+        // 与 4bpp 相同：物理行 py 来自逻辑列 lx，字节内两个半字节来自相邻逻辑行。
+        // Same as 4bpp: physical row py comes from logical column lx; the two nibbles
+        // of a byte come from adjacent logical rows.
+        const int lx = phys_height - 1 - py;
+        uint8_t* row = framebuffer + (size_t)py * (size_t)fb_stride;
+        for (int bx = 0; bx < fb_stride; ++bx) {
+            const int ly0 = bx * 2;
+            const int ly1 = ly0 + 1;
+            const uint8_t a = bit_at(bits, stride, lx, ly0) ? 0x0F : 0x00;
+            const uint8_t b = bit_at(bits, stride, lx, ly1) ? 0x0F : 0x00;
+            row[bx] = (uint8_t)((a << 4) | b);
+        }
+    }
+}
+
+/* ---- 等比缩放 / Aspect-fit scaling ---- */
+
+static uint8_t area_sample(
+    const uint8_t* src, int sw, int sh, int out_w, int out_h, int x, int y
+) {
+    int x0 = (int)((int64_t)x * sw / out_w);
+    int x1 = (int)((int64_t)(x + 1) * sw / out_w);
+    int y0 = (int)((int64_t)y * sh / out_h);
+    int y1 = (int)((int64_t)(y + 1) * sh / out_h);
+    if (x1 <= x0) x1 = x0 + 1;
+    if (y1 <= y0) y1 = y0 + 1;
+    if (x1 > sw) x1 = sw;
+    if (y1 > sh) y1 = sh;
+
+    uint32_t sum = 0;
+    unsigned count = 0;
+    for (int sy = y0; sy < y1; ++sy) {
+        const uint8_t* row = src + (size_t)sy * (size_t)sw;
+        for (int sx = x0; sx < x1; ++sx) {
+            sum += row[sx];
+            ++count;
+        }
+    }
+    return count ? (uint8_t)((sum + count / 2) / count) : 255;
+}
+
+static uint8_t bilinear_sample(
+    const uint8_t* src, int sw, int sh, int out_w, int out_h, int x, int y
+) {
+    float fx = ((float)x + 0.5f) * (float)sw / (float)out_w - 0.5f;
+    float fy = ((float)y + 0.5f) * (float)sh / (float)out_h - 0.5f;
+    if (fx < 0.0f) fx = 0.0f;
+    if (fy < 0.0f) fy = 0.0f;
+    if (fx > (float)(sw - 1)) fx = (float)(sw - 1);
+    if (fy > (float)(sh - 1)) fy = (float)(sh - 1);
+
+    const int x0 = (int)fx;
+    const int y0 = (int)fy;
+    const int x1 = x0 + 1 < sw ? x0 + 1 : x0;
+    const int y1 = y0 + 1 < sh ? y0 + 1 : y0;
+    const float tx = fx - (float)x0;
+    const float ty = fy - (float)y0;
+    const uint8_t* top = src + (size_t)y0 * (size_t)sw;
+    const uint8_t* bottom = src + (size_t)y1 * (size_t)sw;
+    const float upper = (float)top[x0] + ((float)top[x1] - (float)top[x0]) * tx;
+    const float lower = (float)bottom[x0] + ((float)bottom[x1] - (float)bottom[x0]) * tx;
+    const float value = upper + (lower - upper) * ty;
+    return (uint8_t)(value <= 0.0f ? 0.0f : value >= 255.0f ? 255.0f : value + 0.5f);
+}
+
+void canvas_fit_gray(
+    const uint8_t* src, int src_width, int src_height,
+    uint8_t* dst, int dst_width, int dst_height
+) {
+    if (!src || !dst || src_width <= 0 || src_height <= 0 ||
+        dst_width <= 0 || dst_height <= 0) return;
+
+    memset(dst, 255, (size_t)dst_width * (size_t)dst_height);
+
+    // 先按宽高比取最大内接矩形：宽受限或高受限。
+    // Take the largest inscribed rectangle by aspect ratio: width-bound or height-bound.
+    int out_w, out_h;
+    if ((int64_t)dst_width * src_height <= (int64_t)dst_height * src_width) {
+        out_w = dst_width;
+        out_h = (int)((int64_t)src_height * dst_width / src_width);
+    } else {
+        out_h = dst_height;
+        out_w = (int)((int64_t)src_width * dst_height / src_height);
+    }
+    if (out_w < 1) out_w = 1;
+    if (out_h < 1) out_h = 1;
+    if (out_w > dst_width) out_w = dst_width;
+    if (out_h > dst_height) out_h = dst_height;
+
+    const int offset_x = (dst_width - out_w) / 2;
+    const int offset_y = (dst_height - out_h) / 2;
+    const int enlarge = out_w >= src_width && out_h >= src_height;
+
+    for (int y = 0; y < out_h; ++y) {
+        uint8_t* row = dst + (size_t)(offset_y + y) * (size_t)dst_width + (size_t)offset_x;
+        for (int x = 0; x < out_w; ++x) {
+            row[x] = enlarge
+                ? bilinear_sample(src, src_width, src_height, out_w, out_h, x, y)
+                : area_sample(src, src_width, src_height, out_w, out_h, x, y);
         }
     }
 }
