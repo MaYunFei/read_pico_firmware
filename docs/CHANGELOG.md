@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-29
 
+- 有声书播放器（M5-B）：Mac 菜单栏 App 新增「有声书播放器…」，支持打开 `.readerbook` 播放音频（`AVPlayer`）、章节列表与自动连播、倍速（`0.75×`～`2.0×`）、进度条拖拽与断点保存、播放期间阻止 Mac 休眠、断线自动重连；与设备「听书」页（或本地虚拟小纸屏）实时双向同步，支持设备上点击句子精确跳转和 KEY2 播放/暂停。
+  Audiobook player (M5-B): the Mac menu bar app adds “有声书播放器…”, supporting `.readerbook` playback (`AVPlayer`), chapter list and auto-advance, playback speed (`0.75×`–`2.0×`), scrubbing with bookmark persistence, idle-sleep blocking while playing, and automatic reconnect; syncs bidirectionally with the device Listen page (or local Virtual Screen), including tap-to-seek and KEY2 play/pause.
+
 - 听书同步（M5-A）与虚拟小纸屏：设备新增「听书」页与 `read_pico_listen` 组件，支持通过 `POST /listen/chapter` 与 WebSocket `/listen` 接收章节并整句反白、自动翻页、点句回跳、KEY2 播放/暂停；修复 `book_layout` 句末跨行后整页反白的下溢问题，并支持分级章节序号。配套端新增 `readpico-canvas listen-sim` 验收命令行，Mac 菜单栏 App 集成「虚拟小纸屏」（内置 `listen_virtual_device`，开窗自启、关窗退出）及单实例保护。
   Listen-sync (M5-A) and virtual screen: add the Listen page and `read_pico_listen` component to receive chapters via `POST /listen/chapter` and sync over WebSocket `/listen` with whole-sentence inverse highlight, auto-pagination, tap-to-seek and KEY2 play/pause; fix a `book_layout` unsigned underflow that inverted lines after a sentence end and allow hierarchical chapter indices. The companion adds `readpico-canvas listen-sim`, and the Mac menu bar app integrates the Virtual Screen (bundled `listen_virtual_device` with auto-start/stop) and single-instance protection.
 

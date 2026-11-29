@@ -18,6 +18,7 @@ import SwiftUI
 struct ReadPicoApp: App {
     @StateObject private var model = CanvasUploadModel()
     @StateObject private var editor = DashboardEditorModel()
+    @StateObject private var audiobook = AudiobookPlayerModel()
     // 虚拟设备进程归 App 所有，窗口关闭重开仍能接管之前的启动/停止。
     // The virtual device process belongs to the app, so reopening the window keeps track of startup/stop.
     @StateObject private var virtualDevice = VirtualScreenProcess()
@@ -46,6 +47,11 @@ struct ReadPicoApp: App {
 
         Window("看板编辑器", id: "dashboard-editor") {
             DashboardEditorView(editor: editor, upload: model)
+        }
+        .defaultSize(width: 1080, height: 760)
+
+        Window("有声书播放器", id: "audiobook-player") {
+            AudiobookPlayerView(model: audiobook)
         }
         .defaultSize(width: 1080, height: 760)
 

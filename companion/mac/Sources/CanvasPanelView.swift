@@ -138,6 +138,8 @@ struct CanvasPanelView: View {
             }
             Button("打开虚拟小纸屏…") { openVirtualScreen() }
                 .help("1:1 预览本地虚拟听书设备，点击画面模拟触摸，底栏按钮模拟 KEY1/KEY2/KEY3")
+            Button("有声书播放器…") { openAudiobook() }
+                .help("打开 .readerbook 播放章节音频，并把当前句同步到设备听书页")
         }
     }
 
@@ -274,6 +276,11 @@ struct CanvasPanelView: View {
 
     private func openVirtualScreen() {
         openWindow(id: "virtual-screen")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func openAudiobook() {
+        openWindow(id: "audiobook-player")
         NSApp.activate(ignoringOtherApps: true)
     }
 

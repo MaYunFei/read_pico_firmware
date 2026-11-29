@@ -35,7 +35,12 @@ public enum ListenProtocol {
 
     /// 把主机地址转成 WebSocket 地址。/ Turn a host into its WebSocket URL.
     public static func socketURL(for host: String) throws -> URL {
-        let http = try CanvasProtocol.url(for: host, path: socketPath)
+        let http: URL
+        do {
+            http = try CanvasProtocol.url(for: host, path: socketPath)
+        } catch {
+            throw ListenError.invalidHost(host)
+        }
         guard var components = URLComponents(url: http, resolvingAgainstBaseURL: false) else {
             throw ListenError.invalidHost(host)
         }

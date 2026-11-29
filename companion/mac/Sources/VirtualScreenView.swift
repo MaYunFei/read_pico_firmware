@@ -93,8 +93,8 @@ final class VirtualScreenModel: ObservableObject {
 /// 这里以 NSWindow 通知为准，确保窗口一关就停止托管的子进程。
 /// Observe the hosting window's show and close. SwiftUI's onDisappear does not
 /// always fire on window close, so NSWindow notifications own that edge.
-private struct WindowLifecycleReader: NSViewRepresentable {
-    let onShow: () -> Void
+struct WindowLifecycleReader: NSViewRepresentable {
+    var onShow: () -> Void = {}
     let onClose: () -> Void
 
     func makeCoordinator() -> Coordinator {
