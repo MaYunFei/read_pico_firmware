@@ -136,6 +136,33 @@ final class CanvasClientTests: XCTestCase {
         XCTAssertNil(request.value(forHTTPHeaderField: CanvasProtocol.persistHeader))
     }
 
+    func testMultiPageHeadersAreOneBasedAndOmittedForSinglePage() async throws {
+        StubURLProtocol.handler = { _ in (200, [:], Data("ok\n".utf8)) }
+        let client = CanvasClient(session: session)
+        _ = try await client.send(image: Data(count: 16), to: "host", pageCount: 3, page: 2)
+        var request = try XCTUnwrap(StubURLProtocol.lastRequest)
+        XCTAssertEqual(request.value(forHTTPHeaderField: CanvasProtocol.pagesHeader), "3")
+        XCTAssertEqual(request.value(forHTTPHeaderField: CanvasProtocol.pageHeader), "2")
+
+        _ = try await client.send(image: Data(count: 16), to: "host")
+        request = try XCTUnwrap(StubURLProtocol.lastRequest)
+        XCTAssertNil(request.value(forHTTPHeaderField: CanvasProtocol.pagesHeader))
+        XCTAssertNil(request.value(forHTTPHeaderField: CanvasProtocol.pageHeader))
+    }
+
+    func testPageRangeIsValidatedBeforeTransfer() async {
+        do {
+            _ = try await CanvasClient(session: session)
+                .send(image: Data(count: 16), to: "host", pageCount: 3, page: 4)
+            XCTFail("expected pageRange")
+        } catch let error as CanvasError {
+            guard case .pageRange = error else { return XCTFail("unexpected error \(error)") }
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        XCTAssertNil(StubURLProtocol.lastRequest)
+    }
+
     func testBitmapLengthIsValidatedBeforeTransfer() async {
         do {
             _ = try await CanvasClient(session: session)

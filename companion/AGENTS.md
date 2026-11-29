@@ -23,6 +23,8 @@ The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md); usage lives 
   UI code stays in `mac/` (and a future `ios/`).
 - 看板编辑器状态在 `mac/` 的 `DashboardEditorModel`，自动保存到 `~/Library/Application Support/ReadPico/`；预览与发送都调用同一个 `DashboardRenderer`，编辑器不另写排版。
   Board editor state lives in `mac/` as `DashboardEditorModel` and autosaves under `~/Library/Application Support/ReadPico/`; preview and send call the same `DashboardRenderer`, never a second layout.
+- 分页由 `DashboardRenderer` 决定；编辑器和 CLI 只选预览页并逐页发送，页数上限是 `CanvasProtocol.maxPages`。
+  Pagination belongs to `DashboardRenderer`; the editor and CLI only pick a preview page and send page by page, capped by `CanvasProtocol.maxPages`.
 - 命令行不是一次性代码：它复用 `ReadPicoKit`，也是看板定时任务的入口；launchd 调度只在 CLI 里，不进 Kit。
   The CLI is not throwaway: it reuses `ReadPicoKit` and is the entry point for scheduled dashboard tasks; launchd scheduling stays in the CLI, not the kit.
 
@@ -37,7 +39,7 @@ swift run readpico-canvas send <设备IP> <图片> --persist # 重启后保留 /
 swift run readpico-canvas send <设备IP> <图片> --png     # 兼容 PNG / compatible PNG
 swift run readpico-canvas state <设备IP>
 swift run readpico-canvas discover 5
-swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json [--1bpp] [--preview /tmp/board.png]
+swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json [--1bpp] [--font-size small|standard|large|xlarge] [--preview /tmp/board.png] [--page <n>]
 swift run readpico-canvas dashboard ../examples/dashboard.json --render --preview /tmp/board.png
 swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300 [--1bpp]
 swift run readpico-canvas schedule status

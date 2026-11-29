@@ -28,9 +28,10 @@ struct ReadPicoCanvasCLI {
             """
             用法 / usage:
               readpico-canvas send <设备地址或IP / host or IP> <图片 / image> [--png] [--persist]
-              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--1bpp] [--persist] [--preview <PNG>]
-              readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>]
-              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--1bpp] [--dry-run]
+              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--1bpp] [--persist]
+                                       [--font-size small|standard|large|xlarge] [--preview <PNG>] [--page <n>]
+              readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>] [--page <n>]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--1bpp] [--font-size <档位>] [--dry-run]
               readpico-canvas schedule status
               readpico-canvas schedule remove
               readpico-canvas state <设备地址或IP>
@@ -40,11 +41,14 @@ struct ReadPicoCanvasCLI {
             send uses a 1bpp direct frame by default; --png uses PNG. --persist keeps the frame across reboots.
 
             dashboard 默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。--render 只生成本地预览，不联网。
+            内容超出一页时自动分页并整组发送；--font-size 覆盖 JSON 的 font_size，--page 选择预览页。
             schedule 默认也跟随 PNG；--1bpp 才发黑白。schedule 不加 --persist，避免每次刷新都写闪存。
             dashboard sends a 16-level grayscale PNG by default; --1bpp uses the monochrome frame.
-            --render only writes a local preview and never uses the network. schedule follows the PNG
-            default too; --1bpp opts into monochrome. schedule never passes --persist, so periodic
-            refreshes do not wear the canvas partition.
+            Overflowing boards paginate and send the whole page set; --font-size overrides the
+            JSON font_size and --page picks the preview page. --render only writes a local preview
+            and never uses the network. schedule follows the PNG default too; --1bpp opts into
+            monochrome. schedule never passes --persist, so periodic refreshes do not wear the
+            canvas partition.
 
             """.utf8
         ))
@@ -110,7 +114,8 @@ struct ReadPicoCanvasCLI {
     private static func state(host: String) async {
         do {
             let state = try await StateClient().fetch(from: host)
-            print("\(state.mode) ready=\(state.ready) ssid=\(state.ssid) ip=\(state.ip) frames=\(state.frames) failures=\(state.failures) last=\(state.lastMs)ms")
+            let pages = state.pageCount.map { " pages=\($0) page=\((state.pageIndex ?? 0) + 1)" } ?? ""
+            print("\(state.mode) ready=\(state.ready) ssid=\(state.ssid) ip=\(state.ip) frames=\(state.frames) failures=\(state.failures) last=\(state.lastMs)ms\(pages)")
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("失败 / failed: \(error)\n".utf8))

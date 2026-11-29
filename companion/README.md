@@ -34,12 +34,12 @@ xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -config
 
 - **选择图片…**：发送任意图片。
 - **发送剪贴板**：发送剪贴板里的图片，或 Finder 里复制的图片文件。
-- **编辑看板…**：打开可视化看板编辑器，增删任务、勾选完成项、编辑卡片与标题；右侧 684 × 1216 实时预览，可在「适应窗口」与「1:1」之间切换；编辑内容自动保存在本机，也可导入/导出 JSON。
-- **发送看板…**：选择一个看板 JSON，渲染成文字卡片与列表后直接发送（默认 16 级灰阶 PNG）。
+- **编辑看板…**：打开任务管理器式看板编辑器。左侧直接回车新建待办、点击勾选完成、拖拽排序、置顶、行内写备注；已完成项自动沉底并可折叠，标题与页脚等低频字段收进「看板设置」。右侧按字号实时预览，可在「适应窗口」与「物理 1:1」之间切换，并按页翻看多页结果。
+- **发送看板…**：选择一个看板 JSON，渲染成文字卡片与列表后直接发送（默认 16 级灰阶 PNG）；内容超出一屏时自动分页整组发送。
 - **重启后仍显示**：请求设备把这一帧写入 `canvas` 分区。
 - **极速黑白 (1bpp)**：预抖动直传，更快；照片建议关闭以保留 16 级灰阶。编辑器里另有独立的 1bpp 开关。
 
-Enter the device address once (discovery fills it), then pick an image, send the clipboard, open the visual board editor, or send a dashboard JSON directly. The editor autosaves locally and shows a live 684 × 1216 preview with fit / 1:1 zoom. “重启后仍显示” asks the device to keep the frame across reboots; “极速黑白 (1bpp)” is for images.
+Enter the device address once (discovery fills it), then pick an image, send the clipboard, open the visual board editor, or send a dashboard JSON directly. The editor is a task manager: press Return to add a todo, click the checkbox to complete it, drag to order, pin to the top, and write notes inline; completed tasks sink to the bottom and can be collapsed, while title and footer live in the settings disclosure. The preview offers fit / physical 1:1 zoom, font size levels and page navigation. “重启后仍显示” asks the device to keep the frame across reboots; “极速黑白 (1bpp)” is for images.
 
 编辑器内容默认保存在 `~/Library/Application Support/ReadPico/dashboard-editor.json`；用「导出 JSON…」可以生成给定时任务使用的 spec 文件。
 The editor autosaves to `~/Library/Application Support/ReadPico/dashboard-editor.json`; use “导出 JSON…” to produce a spec file for scheduled runs.
@@ -59,8 +59,9 @@ swift run readpico-canvas discover 5
 # 看板：默认 16 级灰阶 PNG；--1bpp 改用黑白直传；--preview 额外写本地预览
 swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json --preview /tmp/board.png
 
-# 只渲染预览，不联网
-swift run readpico-canvas dashboard ../examples/dashboard.json --render --preview /tmp/board.png
+# 字号与预览页：--font-size 覆盖 JSON 的 font_size；--page 只选本地预览
+swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json --font-size large
+swift run readpico-canvas dashboard ../examples/dashboard.json --render --page 2 --preview /tmp/page2.png
 
 # 定时刷新（launchd，用户登录期间运行；默认 PNG，--1bpp 可选）
 swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300
@@ -68,8 +69,8 @@ swift run readpico-canvas schedule status
 swift run readpico-canvas schedule remove
 ```
 
-`dashboard` 在 `updated` 为空时自动填入当前时间；`--persist` 只影响本次发送。旧脚本里的 `--png` 仍可用，等同于默认行为。
-When `updated` is empty, `dashboard` fills the current time; `--persist` only affects that one send. The old `--png` flag still works and matches the default.
+`dashboard` 在 `updated` 为空时自动填入当前时间；`--persist` 只影响本次发送。旧脚本里的 `--png` 仍可用，等同于默认行为。内容超出一页时自动分页并按 1→N 顺序整组发送（上限 8 页）；设备上左右滑动或按 KEY1/KEY3 翻页。
+When `updated` is empty, `dashboard` fills the current time; `--persist` only affects that one send. The old `--png` flag still works and matches the default. Overflowing content paginates and sends the whole set 1→N (up to 8 pages); on the device, swipe left/right or press KEY1/KEY3 to page.
 
 ## 看板 JSON / Dashboard JSON
 
@@ -110,6 +111,7 @@ The full sample is [`examples/dashboard.json`](examples/dashboard.json).
 | `subtitle` | 否 / no | 副标题 / subtitle |
 | `updated` | 否 / no | 更新时间；空时由 CLI/App 填当前时间 / updated label; filled by the CLI/app when empty |
 | `footer` | 否 / no | 页脚左侧文字 / footer text on the left |
+| `font_size` | 否 / no | 字号档位：`small` / `standard`（默认）/ `large` / `xlarge` / type scale; defaults to `standard` |
 | `blocks` | 否 / no | 区块数组，缺省为空 / blocks; defaults to empty |
 
 | 区块 / Block | 字段 / Fields | 说明 / Meaning |
@@ -127,8 +129,8 @@ The full sample is [`examples/dashboard.json`](examples/dashboard.json).
 
 - 未知 `type` 按 `text` 处理，不会让整页失败。
   An unknown `type` falls back to `text` and never fails the page.
-- 内容过高时按 6 档缩小字号；仍放不下会裁切，并在底部盖一条“内容超出”的提示。
-  Tall content steps through six type scales; if it still does not fit, it is clipped with an overflow notice at the bottom.
+- 内容超出一屏时自动分页，页脚显示 `小纸 Pico · 当前页 / 总页`；设备端与 Mac 预览都可翻页，一组最多 8 页。
+  Overflowing content paginates automatically; the footer shows `小纸 Pico · page / total`. Both the device and the Mac preview can page, up to 8 pages per set.
 - 画布是 684 × 1216 竖版；看板只用黑白与少量灰线。默认 16 级灰阶 PNG，灰字最清晰；`--1bpp` 更快，但灰字与细线会变成点阵。
   The canvas is 684 × 1216 portrait. The board uses black, white and a few gray lines. The default 16-level grayscale PNG keeps gray text crisp; `--1bpp` is faster but turns grays and hairlines into dots.
 

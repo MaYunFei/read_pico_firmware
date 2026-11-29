@@ -2,6 +2,7 @@
   "title": "今日安排",
   "subtitle": "11 月 28 日 · 周五",
   "footer": "任务看板",
+  "font_size": "standard",
   "blocks": [
     {
       "type": "text",

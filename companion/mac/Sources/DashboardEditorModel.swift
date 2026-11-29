@@ -24,14 +24,14 @@ import ReadPicoKit
 /// 预览缩放方式 / how the canvas is scaled in the pane.
 enum DashboardPreviewScale: String, CaseIterable, Identifiable {
     case fit
-    case actual
+    case physical
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .fit: return "适应窗口"
-        case .actual: return "1:1"
+        case .physical: return "物理 1:1"
         }
     }
 }
@@ -39,6 +39,7 @@ enum DashboardPreviewScale: String, CaseIterable, Identifiable {
 @MainActor
 final class DashboardEditorModel: ObservableObject {
     private static let monoKey = "dashboard.editor.mono1bpp"
+    private static let scaleKey = "dashboard.editor.previewScale"
     private static let storeName = "dashboard-editor.json"
 
     /// 当前编辑内容 / the document being edited.
@@ -58,7 +59,13 @@ final class DashboardEditorModel: ObservableObject {
     }
 
     /// 预览缩放方式 / preview zoom mode.
-    @Published var previewScale: DashboardPreviewScale = .fit
+    @Published var previewScale: DashboardPreviewScale {
+        didSet { UserDefaults.standard.set(previewScale.rawValue, forKey: Self.scaleKey) }
+    }
+    /// 当前预览页（0 基）/ page shown in the preview (zero-based).
+    @Published private(set) var previewPage = 0
+    /// 当前排版的总页数 / total pages at the current type scale.
+    @Published private(set) var pageCount = 1
     /// 最新预览图 / latest preview image.
     @Published private(set) var previewImage: NSImage?
     /// 预览失败原因 / why the preview failed.
@@ -75,6 +82,8 @@ final class DashboardEditorModel: ObservableObject {
     init(storeURL: URL? = nil) {
         self.storeURL = storeURL ?? Self.defaultStoreURL()
         useMono1bpp = UserDefaults.standard.bool(forKey: Self.monoKey)
+        previewScale = UserDefaults.standard.string(forKey: Self.scaleKey)
+            .flatMap(DashboardPreviewScale.init(rawValue:)) ?? .fit
         document = Self.load(from: self.storeURL) ?? Self.sampleDocument()
         schedulePreview()
     }
@@ -96,27 +105,36 @@ final class DashboardEditorModel: ObservableObject {
 
     /* ---- 预览 / Preview ---- */
 
-    /// 安排一次预览；快速连续编辑会取消前一次。
-    /// Schedule a preview; rapid edits cancel the previous one.
+    /// 安排一次预览；快速连续编辑会取消前一次。排版与渲染共用发送路径。
+    /// Schedule a preview; rapid edits cancel the previous one. Layout and rendering share the send path.
     func schedulePreview() {
         previewTask?.cancel()
         isRenderingPreview = true
         let output = outputDocument()
         let monochrome = useMono1bpp
+        let requestedPage = previewPage
         previewTask = Task { [weak self] in
             // 60 ms 防抖，打字时只在停顿时真正渲染。
             // 60 ms debounce so typing renders once it pauses.
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard !Task.isCancelled else { return }
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try DashboardRenderer().renderImage(output, monochrome: monochrome) }
+                Result {
+                    let renderer = DashboardRenderer()
+                    let count = renderer.pageCount(output)
+                    let page = min(max(requestedPage, 0), max(count - 1, 0))
+                    let image = try renderer.renderImage(output, page: page, monochrome: monochrome)
+                    return (count: count, page: page, image: image)
+                }
             }.value
             guard !Task.isCancelled else { return }
             switch result {
-            case .success(let image):
+            case .success(let rendered):
+                self?.pageCount = rendered.count
+                self?.previewPage = rendered.page
                 self?.previewImage = NSImage(
-                    cgImage: image,
-                    size: NSSize(width: image.width, height: image.height)
+                    cgImage: rendered.image,
+                    size: NSSize(width: rendered.image.width, height: rendered.image.height)
                 )
                 self?.previewError = nil
             case .failure(let error):
@@ -127,6 +145,15 @@ final class DashboardEditorModel: ObservableObject {
         }
     }
 
+    /// 翻到某一页预览；越界时夹到首末页，只有实际变化才重绘。
+    /// Show a page in the preview; out-of-range values clamp, and only a real change re-renders.
+    func selectPreviewPage(_ page: Int) {
+        let clamped = min(max(page, 0), max(pageCount - 1, 0))
+        guard clamped != previewPage else { return }
+        previewPage = clamped
+        schedulePreview()
+    }
+
     /// 预览和发送共用的文档；`updated` 为空时补当前时间。
     /// Document shared by preview and send; an empty `updated` gets the current time.
     func outputDocument() -> DashboardDocument {
@@ -135,6 +162,133 @@ final class DashboardEditorModel: ObservableObject {
             output.updated = DashboardDocument.timestamp()
         }
         return output
+    }
+
+    /* ---- 待办 / Tasks ---- */
+
+    /// 任务列表就是第一个清单区块；没有时在新建第一条任务时插入。
+    /// The task list is the first checklist block; one is inserted with the first task when absent.
+    private var taskBlockIndex: Int? {
+        document.blocks.firstIndex { $0.type.lowercased() == DashboardDocument.Kind.list.rawValue }
+    }
+
+    /// 任务区块的身份，供视图过滤「其他区块」/ identity of the task block so the view can filter other blocks.
+    var taskBlockID: UUID? {
+        taskBlockIndex.map { document.blocks[$0].id }
+    }
+
+    /// 任务顺序里的全部条目 / every entry in the task list.
+    var taskItems: [DashboardDocument.Item] {
+        taskBlockIndex.map { document.blocks[$0].items } ?? []
+    }
+
+    /// 未完成与已完成分组，顺序与文档一致 / unfinished and finished groups, in document order.
+    var activeTasks: [DashboardDocument.Item] { taskItems.filter { !$0.done } }
+    var completedTasks: [DashboardDocument.Item] { taskItems.filter { $0.done } }
+
+    /// 按身份取当前任务 / look a task up by identity.
+    func task(id: UUID) -> DashboardDocument.Item? {
+        taskItems.first { $0.id == id }
+    }
+
+    /// 新建一条任务；空白文字忽略，列表不存在时插在最前面。
+    /// Add a task; blank text is ignored and a missing list is inserted first.
+    @discardableResult
+    func addTask(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let item = DashboardDocument.Item(text: trimmed)
+        if let index = taskBlockIndex {
+            document.blocks[index].items.append(item)
+        } else {
+            var block = DashboardDocument.Block(type: DashboardDocument.Kind.list.rawValue)
+            block.items = [item]
+            document.blocks.insert(block, at: 0)
+        }
+        return true
+    }
+
+    /// 改任务文字 / update a task's title.
+    func setTaskText(id: UUID, _ text: String) {
+        updateTask(id: id) { $0.text = text }
+    }
+
+    /// 改行内备注；空白备注写回 `nil` / update the inline note; blank clears it to nil.
+    func setTaskNote(id: UUID, _ note: String) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        updateTask(id: id) { $0.detail = trimmed.isEmpty ? nil : note }
+    }
+
+    /// 勾选或取消；已完成自动沉到列表末尾，取消后回到未完成段末尾。
+    /// Check or uncheck; finished tasks sink to the end, and unchecked ones return to the end of the active part.
+    func setTaskDone(id: UUID, _ done: Bool) {
+        guard let block = taskBlockIndex,
+              let index = document.blocks[block].items.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        var item = document.blocks[block].items.remove(at: index)
+        item.done = done
+        if done {
+            document.blocks[block].items.append(item)
+        } else {
+            let insertAt = document.blocks[block].items.firstIndex { $0.done }
+                ?? document.blocks[block].items.endIndex
+            document.blocks[block].items.insert(item, at: insertAt)
+        }
+    }
+
+    /// 置顶：移到未完成段的最前面 / pin a task to the top of the active list.
+    func pinTask(id: UUID) {
+        guard let block = taskBlockIndex,
+              let index = document.blocks[block].items.firstIndex(where: { $0.id == id }),
+              index != 0 else {
+            return
+        }
+        let item = document.blocks[block].items.remove(at: index)
+        document.blocks[block].items.insert(item, at: 0)
+    }
+
+    /// 删除一条任务 / remove a task.
+    func deleteTask(id: UUID) {
+        guard let block = taskBlockIndex else { return }
+        document.blocks[block].items.removeAll { $0.id == id }
+    }
+
+    /// 拖拽排序未完成项，保持已完成项在末尾。
+    /// Reorder active tasks by drag while finished ones stay at the end.
+    func moveActiveTasks(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard let block = taskBlockIndex else { return }
+        var active = document.blocks[block].items.filter { !$0.done }
+        let moving = source.sorted().compactMap { active.indices.contains($0) ? active[$0] : nil }
+        for index in source.sorted(by: >) where active.indices.contains(index) {
+            active.remove(at: index)
+        }
+        let removedBefore = source.filter { $0 < destination }.count
+        let insertAt = min(max(destination - removedBefore, 0), active.count)
+        active.insert(contentsOf: moving, at: insertAt)
+        document.blocks[block].items = active + document.blocks[block].items.filter { $0.done }
+    }
+
+    /// 拖拽排序已完成项 / reorder finished tasks by drag.
+    func moveCompletedTasks(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard let block = taskBlockIndex else { return }
+        var done = document.blocks[block].items.filter { $0.done }
+        let moving = source.sorted().compactMap { done.indices.contains($0) ? done[$0] : nil }
+        for index in source.sorted(by: >) where done.indices.contains(index) {
+            done.remove(at: index)
+        }
+        let removedBefore = source.filter { $0 < destination }.count
+        let insertAt = min(max(destination - removedBefore, 0), done.count)
+        done.insert(contentsOf: moving, at: insertAt)
+        document.blocks[block].items = document.blocks[block].items.filter { !$0.done } + done
+    }
+
+    private func updateTask(id: UUID, _ modify: (inout DashboardDocument.Item) -> Void) {
+        guard let block = taskBlockIndex,
+              let index = document.blocks[block].items.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        modify(&document.blocks[block].items[index])
     }
 
     /* ---- 编辑操作 / Editing ---- */
@@ -248,8 +402,8 @@ final class DashboardEditorModel: ObservableObject {
         return document
     }
 
-    /// 把未知或单数类型统一成编辑器能显示的三类。
-    /// Coerce unknown or singular block types into the three the editor offers.
+    /// 把未知或单数类型统一成编辑器能显示的三类，并让已完成项沉底。
+    /// Coerce unknown or singular block types into the three the editor offers, and sink finished tasks.
     private static func normalize(_ document: inout DashboardDocument) {
         for index in document.blocks.indices {
             switch document.blocks[index].type.lowercased() {
@@ -259,6 +413,10 @@ final class DashboardEditorModel: ObservableObject {
                 document.blocks[index].type = DashboardDocument.Kind.cards.rawValue
             default:
                 document.blocks[index].type = DashboardDocument.Kind.text.rawValue
+            }
+            if document.blocks[index].type == DashboardDocument.Kind.list.rawValue {
+                let items = document.blocks[index].items
+                document.blocks[index].items = items.filter { !$0.done } + items.filter { $0.done }
             }
         }
     }
@@ -276,20 +434,17 @@ final class DashboardEditorModel: ObservableObject {
     static func sampleDocument() -> DashboardDocument {
         DashboardDocument(
             title: "今日安排",
-            subtitle: "在左侧编辑，右侧实时预览",
+            subtitle: "回车新建任务，右侧实时预览",
             footer: "任务看板",
+            fontSize: .standard,
             blocks: [
-                DashboardDocument.Block(
-                    type: DashboardDocument.Kind.text.rawValue,
-                    heading: "提醒",
-                    body: "勾选任务、添加卡片，右侧会按设备尺寸实时更新。点「1:1」查看原始像素。"
-                ),
                 DashboardDocument.Block(
                     type: DashboardDocument.Kind.list.rawValue,
                     heading: "今天",
                     items: [
                         DashboardDocument.Item(text: "勾选完成的任务"),
-                        DashboardDocument.Item(text: "添加自己的任务", detail: "右侧说明"),
+                        DashboardDocument.Item(text: "添加自己的任务", detail: "点这一行写备注"),
+                        DashboardDocument.Item(text: "已完成的示例", done: true),
                     ]
                 ),
                 DashboardDocument.Block(

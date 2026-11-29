@@ -21,6 +21,11 @@ public enum CanvasProtocol {
     public static let height = 1216
     /// 单次上传上限。/ Per-upload limit.
     public static let maxBytes = 2 * 1024 * 1024
+    /// 设备留给一组多页帧的最大页数。/ Maximum pages a device keeps for one multi-page set.
+    public static let maxPages = 8
+    /// 面板真实物理尺寸，毫米；物理 1:1 预览使用。/ Panel physical size in millimetres; used by the physical 1:1 preview.
+    public static let physicalWidthMillimeters = 58.5
+    public static let physicalHeightMillimeters = 104.0
     /// 1bpp 直传的媒体类型。/ Media type for the 1bpp direct payload.
     public static let bitmapContentType = "image/x-readpico-1bpp"
     /// 1bpp 行字节数；行首对齐，末字节高位有效。/ 1bpp row bytes; row-aligned with valid top bits.
@@ -29,6 +34,9 @@ public enum CanvasProtocol {
     public static let bitmapBytes = bitmapStride * height
     /// 请求持久化的可选头；值为 `1`。/ Optional persist header; value `1`.
     public static let persistHeader = "X-Canvas-Persist"
+    /// 多页组的页数（1–8）与当前页序号（1 基）。/ Multi-page set size (1–8) and 1-based page number.
+    public static let pagesHeader = "X-Canvas-Pages"
+    public static let pageHeader = "X-Canvas-Page"
     /// 上传路径。/ Upload path.
     public static let path = "/image"
     /// 状态路径。/ Status path.
@@ -69,6 +77,7 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
     case invalidHost(String)
     case imageTooLarge(Int)
     case bitmapSize(Int)
+    case pageRange(String)
     case imagePreparation(String)
     case badStatus(Int, String)
     case transport(String)
@@ -82,6 +91,8 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
             return "编码后 \(bytes) 字节，超过 \(CanvasProtocol.maxBytes) 字节上限 / encoded image too large: \(bytes) bytes"
         case .bitmapSize(let bytes):
             return "1bpp 长度 \(bytes) 字节，应为 \(CanvasProtocol.bitmapBytes) 字节 / invalid 1bpp length: \(bytes) bytes"
+        case .pageRange(let reason):
+            return "页码无效 / invalid page range: \(reason)"
         case .imagePreparation(let reason):
             return "图片转换失败 / image preparation failed: \(reason)"
         case .badStatus(let status, let body):

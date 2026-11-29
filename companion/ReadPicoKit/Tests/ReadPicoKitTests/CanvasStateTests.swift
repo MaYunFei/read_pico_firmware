@@ -74,6 +74,8 @@ final class CanvasStateTests: XCTestCase {
         XCTAssertEqual(state.lastMs, 238)
         XCTAssertEqual(state.lastUploadMs, 120000)
         XCTAssertEqual(state.uptimeMs, 500000)
+        XCTAssertNil(state.pageCount)
+        XCTAssertNil(state.pageIndex)
         XCTAssertFalse(state.isHotspot)
 
         let request = try XCTUnwrap(StubURLProtocol.lastRequest)
@@ -89,6 +91,17 @@ final class CanvasStateTests: XCTestCase {
         let state = try await StateClient(session: session).fetch(from: "readpico-ab12.local")
         XCTAssertTrue(state.isHotspot)
         XCTAssertEqual(state.ip, "")
+    }
+
+    func testMultiPageStateParses() async throws {
+        let body = Self.stateJSON.replacingOccurrences(
+            of: "\"uptime_ms\": 500000",
+            with: "\"uptime_ms\": 500000, \"page_count\": 3, \"page_index\": 1"
+        )
+        StubURLProtocol.handler = { _ in (200, [:], Data(body.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertEqual(state.pageCount, 3)
+        XCTAssertEqual(state.pageIndex, 1)
     }
 
     func testBadStatusSurfacesBody() async {

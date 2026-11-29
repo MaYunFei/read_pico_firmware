@@ -147,6 +147,18 @@ final class DashboardRendererTests: XCTestCase {
         XCTAssertNotNil(label.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$"#, options: .regularExpression))
     }
 
+    func testDecodesFontSizeAndDefaultsToStandard() throws {
+        let large = try DashboardDocument.decode(Data(#"{"title":"看板","font_size":"large"}"#.utf8))
+        XCTAssertEqual(large.fontSize, .large)
+
+        let missing = try DashboardDocument.decode(Data(#"{"title":"看板"}"#.utf8))
+        XCTAssertEqual(missing.fontSize, .standard)
+
+        let encoded = try JSONEncoder().encode(missing)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["font_size"] as? String, "standard")
+    }
+
     /* ---- 绘制 / Rendering ---- */
 
     func testGrayOutputHasCanvasSizeAndWhiteMargins() throws {
@@ -175,6 +187,9 @@ final class DashboardRendererTests: XCTestCase {
 
     func testBitmapIsCanvasSizedAndDeterministic() throws {
         let renderer = DashboardRenderer()
+        // 首次渲染会初始化字体缓存；先预热再比较两次输出。
+        // The first render initializes font caches; warm up, then compare two renders.
+        _ = try renderer.renderBitmap(shortDocument())
         let first = try renderer.renderBitmap(shortDocument())
         let second = try renderer.renderBitmap(shortDocument())
         XCTAssertEqual(first.count, CanvasProtocol.bitmapBytes)
@@ -250,29 +265,108 @@ final class DashboardRendererTests: XCTestCase {
         XCTAssertEqual(try DashboardDocument.decode(data), document)
     }
 
-    func testLongContentStepsDownInScale() throws {
+    func testShortContentStaysOnOnePage() throws {
         let renderer = DashboardRenderer()
-        let shortScale = renderer.fittingScale(for: shortDocument())
-        let longScale = renderer.fittingScale(for: longDocument())
-        XCTAssertEqual(shortScale, 1, accuracy: 0.0001)
-        XCTAssertLessThan(longScale, shortScale)
+        XCTAssertEqual(renderer.pageCount(shortDocument()), 1)
 
-        // 长内容仍能画成完整画布，不会抛错或改尺寸。
-        // Long content still paints a complete canvas without throwing or resizing.
-        let pixels = try renderer.renderGray(longDocument())
+        // 单页输出仍是完整画布，不会抛错或改尺寸。
+        // A single page still paints a complete canvas without throwing or resizing.
+        let pixels = try renderer.renderGray(shortDocument())
         XCTAssertEqual(pixels.count, CanvasProtocol.width * CanvasProtocol.height)
     }
 
-    func testOverflowStaysAboveTheFooterGap() throws {
-        let pixels = try DashboardRenderer().renderGray(longDocument())
-        let width = CanvasProtocol.width
-        // 页脚线上方留 12 px 空白；内容与溢出提示都不能越过这里。
-        // Keep 12 px clear above the footer line; neither content nor the notice may cross it.
-        for y in (CanvasProtocol.height - 56)..<(CanvasProtocol.height - 47) {
-            for x in stride(from: 0, to: width, by: 13) {
-                XCTAssertEqual(pixels[y * width + x], 255, "footer gap must stay white at y=\(y)")
+    func testLongContentPaginatesWithInkOnEveryPage() throws {
+        let renderer = DashboardRenderer()
+        let document = longDocument()
+        let pageCount = renderer.pageCount(document)
+        XCTAssertGreaterThan(pageCount, 1)
+        XCTAssertLessThanOrEqual(pageCount, CanvasProtocol.maxPages)
+
+        for page in 0..<pageCount {
+            let pixels = try renderer.renderGray(document, page: page)
+            XCTAssertEqual(pixels.count, CanvasProtocol.width * CanvasProtocol.height)
+            XCTAssertTrue(pixels.contains { $0 < 128 }, "page \(page + 1) should contain ink")
+        }
+    }
+
+    func testLongBodyTextSplitsAcrossPages() throws {
+        let body = String(repeating: "这是一段很长的正文，用来验证自动分页。", count: 200)
+        let document = DashboardDocument(
+            title: "长正文",
+            blocks: [DashboardDocument.Block(type: "text", body: body)]
+        )
+        let renderer = DashboardRenderer()
+        let pageCount = renderer.pageCount(document)
+        XCTAssertGreaterThan(pageCount, 1)
+        for page in 0..<pageCount {
+            let pixels = try renderer.renderGray(document, page: page)
+            XCTAssertTrue(pixels.contains { $0 < 128 })
+        }
+    }
+
+    func testLongBodyWithHeadingFillsTheFirstPage() throws {
+        let body = String(repeating: "这是一段很长的正文，用来验证自动分页。", count: 200)
+        let document = DashboardDocument(
+            title: "长正文",
+            subtitle: "带小标题",
+            blocks: [DashboardDocument.Block(type: "text", heading: "提醒", body: body)]
+        )
+        let pixels = try DashboardRenderer().renderGray(document, page: 0)
+        // 首页页眉与区块标题之下必须还有正文，不能只剩页眉。
+        // Body text must follow the header and section heading; a blank first page is the regression.
+        var dark = 0
+        for y in 600..<1100 {
+            for x in 0..<CanvasProtocol.width where pixels[y * CanvasProtocol.width + x] < 128 {
+                dark += 1
             }
         }
+        XCTAssertGreaterThan(dark, 1000)
+    }
+
+    func testLargerTypeUsesAtLeastAsManyPages() {
+        let document = longDocument()
+        let renderer = DashboardRenderer()
+        let small = renderer.pageCount(document, fontSize: .small)
+        let standard = renderer.pageCount(document, fontSize: .standard)
+        let large = renderer.pageCount(document, fontSize: .large)
+        let xlarge = renderer.pageCount(document, fontSize: .xlarge)
+        XCTAssertLessThanOrEqual(small, standard)
+        XCTAssertLessThanOrEqual(standard, large)
+        XCTAssertLessThanOrEqual(large, xlarge)
+        XCTAssertGreaterThan(small, 0)
+    }
+
+    func testEveryPageKeepsTheFooterGapAndWhiteMargins() throws {
+        let renderer = DashboardRenderer()
+        let document = longDocument()
+        let width = CanvasProtocol.width
+        for page in 0..<renderer.pageCount(document) {
+            let pixels = try renderer.renderGray(document, page: page)
+            // 页脚线上方留 12 px 空白；内容不能越过这里。
+            // Keep 12 px clear above the footer line; content must not cross it.
+            for y in (CanvasProtocol.height - 56)..<(CanvasProtocol.height - 47) {
+                for x in stride(from: 0, to: width, by: 13) {
+                    XCTAssertEqual(pixels[y * width + x], 255, "footer gap must stay white on page \(page + 1), y=\(y)")
+                }
+            }
+            for y in 0..<20 {
+                for x in stride(from: 0, to: width, by: 41) {
+                    XCTAssertEqual(pixels[y * width + x], 255, "top margin must stay white on page \(page + 1)")
+                }
+            }
+        }
+    }
+
+    func testPageIndexIsClampedAndDeterministic() throws {
+        let renderer = DashboardRenderer()
+        let document = longDocument()
+        let count = renderer.pageCount(document)
+        let first = try renderer.renderBitmap(document, page: 0)
+        XCTAssertEqual(first, try renderer.renderBitmap(document, page: 0))
+        XCTAssertNotEqual(first, try renderer.renderBitmap(document, page: 1))
+        // 越界页退回最后一页，而不是失败。/ Out-of-range pages clamp to the last page.
+        XCTAssertEqual(try renderer.renderBitmap(document, page: count + 5),
+                       try renderer.renderBitmap(document, page: count - 1))
     }
 
     func testUnknownBlockTypeFallsBackToBodyText() throws {

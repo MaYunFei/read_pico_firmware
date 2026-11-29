@@ -131,7 +131,7 @@ struct CanvasPanelView: View {
             HStack(spacing: 8) {
                 Button("编辑看板…") { openEditor() }
                     .disabled(model.isBusy)
-                    .help("打开可视化编辑器，实时预览 684×1216 画布后发送")
+                    .help("打开可视化编辑器，实时预览 684×1216 画布后发送；内容超出会分页")
                 Button("发送看板…") { chooseDashboard() }
                     .disabled(model.isBusy)
                     .help("选择一个看板 JSON，渲染成文字卡片与列表后发送")
@@ -203,7 +203,7 @@ struct CanvasPanelView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("设备已接收", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    Text("\(summary.source) · \(summary.body) · 上传 \(summary.milliseconds) ms · \(CanvasUploadModel.sizeText(byteCount: summary.bytes))")
+                    Text("\(summary.source)\(summary.pages > 1 ? " · \(summary.pages) 页" : "") · \(summary.body) · 上传 \(summary.milliseconds) ms · \(CanvasUploadModel.sizeText(byteCount: summary.bytes))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)

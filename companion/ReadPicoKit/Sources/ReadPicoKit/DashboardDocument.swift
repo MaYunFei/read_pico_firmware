@@ -15,6 +15,25 @@
 
 import Foundation
 
+/// 看板字号档位。缩放同时作用于字号与间距，分页由渲染器处理。
+/// Dashboard type scale. The factor drives both type and gaps; the renderer handles pagination.
+public enum DashboardFontSize: String, Codable, CaseIterable, Sendable {
+    case small
+    case standard
+    case large
+    case xlarge
+
+    /// 相对「标准」的缩放系数 / scale relative to standard.
+    public var scale: CGFloat {
+        switch self {
+        case .small: return 0.86
+        case .standard: return 1.0
+        case .large: return 1.16
+        case .xlarge: return 1.32
+        }
+    }
+}
+
 /// 看板文档 / a dashboard document.
 public struct DashboardDocument: Codable, Equatable, Sendable {
     /// 标题，显示在最上方 / title shown at the top.
@@ -25,6 +44,8 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
     public var updated: String?
     /// 页脚文字，可选 / optional footer text.
     public var footer: String?
+    /// 字号档位，随 JSON 保存；缺省为「标准」/ type scale stored in JSON; defaults to standard.
+    public var fontSize: DashboardFontSize
     /// 区块顺序 / blocks in display order.
     public var blocks: [Block]
 
@@ -33,12 +54,14 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         subtitle: String? = nil,
         updated: String? = nil,
         footer: String? = nil,
+        fontSize: DashboardFontSize = .standard,
         blocks: [Block] = []
     ) {
         self.title = title
         self.subtitle = subtitle
         self.updated = updated
         self.footer = footer
+        self.fontSize = fontSize
         self.blocks = blocks
     }
 
@@ -165,6 +188,7 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
 extension DashboardDocument {
     enum CodingKeys: String, CodingKey {
         case title, subtitle, updated, footer, blocks
+        case fontSize = "font_size"
     }
 
     public init(from decoder: Decoder) throws {
@@ -173,6 +197,7 @@ extension DashboardDocument {
         subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
         updated = try container.decodeIfPresent(String.self, forKey: .updated)
         footer = try container.decodeIfPresent(String.self, forKey: .footer)
+        fontSize = try container.decodeIfPresent(DashboardFontSize.self, forKey: .fontSize) ?? .standard
         blocks = try container.decodeIfPresent([Block].self, forKey: .blocks) ?? []
     }
 }

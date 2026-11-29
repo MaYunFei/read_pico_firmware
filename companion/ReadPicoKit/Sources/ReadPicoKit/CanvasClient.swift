@@ -30,19 +30,25 @@ public struct CanvasClient {
     }
 
     /// 发送 PNG；`persist` 为真时请求设备重启后保留这一帧。
+    /// 多页时传 `pageCount` 与 1 基的 `page`，单页保持不带头。
     /// Send a PNG; `persist` asks the device to keep the frame across reboots.
+    /// For a multi-page set pass `pageCount` and a 1-based `page`; single frames send no headers.
     public func send(
         image: Data,
         to host: String,
         persist: Bool = false,
-        clientID: String = "readpico-canvas/1"
+        clientID: String = "readpico-canvas/1",
+        pageCount: Int = 1,
+        page: Int = 1
     ) async throws -> CanvasResponse {
         try await post(
             body: image,
             contentType: "image/png",
             to: host,
             persist: persist,
-            clientID: clientID
+            clientID: clientID,
+            pageCount: pageCount,
+            page: page
         )
     }
 
@@ -52,7 +58,9 @@ public struct CanvasClient {
         bitmap: Data,
         to host: String,
         persist: Bool = false,
-        clientID: String = "readpico-canvas/1"
+        clientID: String = "readpico-canvas/1",
+        pageCount: Int = 1,
+        page: Int = 1
     ) async throws -> CanvasResponse {
         guard bitmap.count == CanvasProtocol.bitmapBytes else {
             throw CanvasError.bitmapSize(bitmap.count)
@@ -62,7 +70,9 @@ public struct CanvasClient {
             contentType: CanvasProtocol.bitmapContentType,
             to: host,
             persist: persist,
-            clientID: clientID
+            clientID: clientID,
+            pageCount: pageCount,
+            page: page
         )
     }
 
@@ -71,10 +81,16 @@ public struct CanvasClient {
         contentType: String,
         to host: String,
         persist: Bool,
-        clientID: String
+        clientID: String,
+        pageCount: Int,
+        page: Int
     ) async throws -> CanvasResponse {
         guard body.count <= CanvasProtocol.maxBytes else {
             throw CanvasError.imageTooLarge(body.count)
+        }
+        guard pageCount >= 1 && pageCount <= CanvasProtocol.maxPages,
+              page >= 1 && page <= pageCount else {
+            throw CanvasError.pageRange("page \(page) of \(pageCount)")
         }
         let url = try CanvasProtocol.endpoint(for: host)
         var request = URLRequest(url: url)
@@ -84,6 +100,10 @@ public struct CanvasClient {
         request.setValue(clientID, forHTTPHeaderField: "X-Canvas-Client")
         if persist {
             request.setValue("1", forHTTPHeaderField: CanvasProtocol.persistHeader)
+        }
+        if pageCount > 1 {
+            request.setValue(String(pageCount), forHTTPHeaderField: CanvasProtocol.pagesHeader)
+            request.setValue(String(page), forHTTPHeaderField: CanvasProtocol.pageHeader)
         }
         request.httpBody = body
 

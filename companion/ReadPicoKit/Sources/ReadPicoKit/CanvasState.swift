@@ -34,6 +34,10 @@ public struct CanvasState: Codable, Equatable, Sendable {
     /// 逻辑画布宽高 / logical canvas size.
     public let width: Int
     public let height: Int
+    /// 多页组的页数与当前页索引（0 基）；旧固件没有这两个字段。
+    /// Multi-page set size and zero-based current page; older firmware omits both.
+    public let pageCount: Int?
+    public let pageIndex: Int?
     /// 成功与失败的帧数 / accepted and rejected frame counts.
     public let frames: Int
     public let failures: Int
@@ -49,6 +53,8 @@ public struct CanvasState: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case protocolVersion = "protocol"
         case page, mode, ready, mdns, ssid, ip, url, width, height, frames, failures
+        case pageCount = "page_count"
+        case pageIndex = "page_index"
         case lastMs = "last_ms"
         case lastUploadMs = "last_upload_ms"
         case uptimeMs = "uptime_ms"

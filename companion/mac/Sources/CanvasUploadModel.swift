@@ -32,12 +32,14 @@ final class CanvasUploadModel: ObservableObject {
     struct Summary: Equatable {
         /// 设备响应正文，例如 `ok 684x1216 628ms`。/ Device body, e.g. `ok 684x1216 628ms`.
         let body: String
-        /// 实际发出的 PNG 字节数 / uploaded PNG size.
+        /// 实际发出的字节数 / uploaded bytes.
         let bytes: Int
         /// 请求往返毫秒数 / request round trip in milliseconds.
         let milliseconds: Int
         /// 图片来源，文件名或“剪贴板” / image source: file name or “剪贴板”.
         let source: String
+        /// 本次发送的页数 / pages sent in this update.
+        let pages: Int
     }
 
     /// 菜单栏图标的四种状态 / the four menu bar symbol states.
@@ -57,14 +59,19 @@ final class CanvasUploadModel: ObservableObject {
         }
     }
 
-    /// 一次已完成准备的上传 / one upload prepared for the wire.
-    private struct PreparedUpload: Sendable {
+    /// 一页已完成准备的负载 / one page prepared for the wire.
+    private struct PreparedPage: Sendable {
         /// PNG 或 1bpp 直传帧 / PNG bytes or a 1bpp direct frame.
         let payload: Data
         /// `payload` 是否为 1bpp 直传帧 / whether `payload` is a 1bpp direct frame.
         let isBitmap: Bool
-        /// 设备只接受 PNG 时的回退渲染 / fallback used when the device only accepts PNG.
-        let fallbackPNG: (@Sendable () throws -> Data)?
+    }
+
+    /// 一次已完成准备的上传；多页按顺序发送。/ one prepared upload; multi-page sets send in order.
+    private struct PreparedUpload: Sendable {
+        let pages: [PreparedPage]
+        /// 设备只接受 PNG 时的整组回退负载 / all-page fallback used when the device only accepts PNG.
+        let fallbackPNG: (@Sendable () throws -> [Data])?
     }
 
     private static let hostKey = "canvas.deviceHost"
@@ -218,8 +225,8 @@ final class CanvasUploadModel: ObservableObject {
         }
     }
 
-    /// 发送编辑器里的看板；`bitmap` 为真时走 1bpp 直传。
-    /// Send the editor's dashboard; `bitmap` selects the 1bpp direct frame.
+    /// 发送编辑器里的看板；`bitmap` 为真时走 1bpp 直传。内容超出一页时按顺序发送整组页。
+    /// Send the editor's dashboard; `bitmap` selects the 1bpp direct frame. Overflowing content sends the whole page set in order.
     func sendDashboardDocument(_ document: DashboardDocument, bitmap: Bool, source: String) {
         var stamped = document
         if stamped.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
@@ -228,22 +235,34 @@ final class CanvasUploadModel: ObservableObject {
         let output = stamped
         upload(source: source) {
             let renderer = DashboardRenderer()
+            let pages = renderer.pageCount(output)
+            guard pages <= CanvasProtocol.maxPages else {
+                throw CanvasError.pageRange(
+                    "看板需要 \(pages) 页，设备最多 \(CanvasProtocol.maxPages) 页 / board needs \(pages) pages, device limit \(CanvasProtocol.maxPages)"
+                )
+            }
             if bitmap {
                 return PreparedUpload(
-                    payload: try renderer.renderBitmap(output),
-                    isBitmap: true,
-                    fallbackPNG: { try renderer.renderPNG(output) }
+                    pages: try (0..<pages).map { page in
+                        PreparedPage(payload: try renderer.renderBitmap(output, page: page), isBitmap: true)
+                    },
+                    fallbackPNG: {
+                        try (0..<pages).map { page in
+                            try renderer.renderPNG(output, page: page)
+                        }
+                    }
                 )
             }
             return PreparedUpload(
-                payload: try renderer.renderPNG(output),
-                isBitmap: false,
+                pages: try (0..<pages).map { page in
+                    PreparedPage(payload: try renderer.renderPNG(output, page: page), isBitmap: false)
+                },
                 fallbackPNG: nil
             )
         }
     }
 
-    /// 发送内存里的图片数据，拖拽入口用。/ Send in-memory image data; used by drag and drop.
+    /// 发送内存里的图片数据，拖拽入口用；图片永远是单页。/ Send in-memory image data; images are always one page.
     func send(data: Data, source: String) {
         let fastMono = self.fastMono
         upload(source: source) {
@@ -251,23 +270,27 @@ final class CanvasUploadModel: ObservableObject {
                 // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
                 // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
                 return PreparedUpload(
-                    payload: try ImagePreparer().prepareBitmap(data: data),
-                    isBitmap: true,
-                    fallbackPNG: { try ImagePreparer().prepare(data: data) }
+                    pages: [PreparedPage(
+                        payload: try ImagePreparer().prepareBitmap(data: data),
+                        isBitmap: true
+                    )],
+                    fallbackPNG: { [try ImagePreparer().prepare(data: data)] }
                 )
             }
             // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
             // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
             return PreparedUpload(
-                payload: try ImagePreparer().prepare(data: data),
-                isBitmap: false,
+                pages: [PreparedPage(
+                    payload: try ImagePreparer().prepare(data: data),
+                    isBitmap: false
+                )],
                 fallbackPNG: nil
             )
         }
     }
 
-    /// 一次发送的公共流程：准备、上传、415 回退、结果与图标。
-    /// Shared send flow: prepare, upload, 415 fallback, result and icon.
+    /// 一次发送的公共流程：准备、逐页上传、415 回退、结果与图标。
+    /// Shared send flow: prepare, upload page by page, 415 fallback, result and icon.
     private func upload(
         source: String,
         prepare: @escaping @Sendable () throws -> PreparedUpload
@@ -290,15 +313,48 @@ final class CanvasUploadModel: ObservableObject {
                     try prepare()
                 }.value
                 guard !Task.isCancelled else { return }
-                self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: prepared.payload.count))…")
-                var bytes = prepared.payload.count
-                let response: CanvasResponse
-                if prepared.isBitmap {
+
+                /// 逐页发送；单页不带页头，多页带 `X-Canvas-Pages` / `X-Canvas-Page`。
+                @MainActor
+                func sendPages(_ pages: [PreparedPage]) async throws -> CanvasResponse {
+                    var last: CanvasResponse?
+                    for (index, page) in pages.enumerated() {
+                        guard !Task.isCancelled else { throw CancellationError() }
+                        if pages.count > 1 {
+                            self?.phase = .busy("正在发送第 \(index + 1)/\(pages.count) 页…")
+                        } else {
+                            self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: page.payload.count))…")
+                        }
+                        if page.isBitmap {
+                            last = try await client.send(
+                                bitmap: page.payload,
+                                to: target,
+                                persist: persist,
+                                pageCount: pages.count,
+                                page: index + 1
+                            )
+                        } else {
+                            last = try await client.send(
+                                image: page.payload,
+                                to: target,
+                                persist: persist,
+                                pageCount: pages.count,
+                                page: index + 1
+                            )
+                        }
+                    }
+                    guard let last else { throw CanvasError.transport("空发送 / empty upload") }
+                    return last
+                }
+
+                var pages = prepared.pages
+                var response: CanvasResponse
+                if pages.first?.isBitmap == true {
                     do {
-                        response = try await client.send(bitmap: prepared.payload, to: target, persist: persist)
+                        response = try await sendPages(pages)
                     } catch CanvasError.badStatus(415, _) {
-                        // 旧固件只接受 PNG：用同一份内容重新渲染。
-                        // Older firmware only accepts PNG: re-render the same content.
+                        // 旧固件只接受 PNG：用同一份内容重新渲染整组页。
+                        // Older firmware only accepts PNG: re-render the whole page set.
                         guard let fallback = prepared.fallbackPNG else {
                             throw CanvasError.badStatus(415, "device rejected 1bpp")
                         }
@@ -306,19 +362,22 @@ final class CanvasUploadModel: ObservableObject {
                         let png = try await Task.detached(priority: .userInitiated) {
                             try fallback()
                         }.value
-                        bytes = png.count
-                        response = try await client.send(image: png, to: target, persist: persist)
+                        pages = png.map { PreparedPage(payload: $0, isBitmap: false) }
+                        response = try await sendPages(pages)
                     }
                 } else {
-                    response = try await client.send(image: prepared.payload, to: target, persist: persist)
+                    response = try await sendPages(pages)
                 }
+
                 let milliseconds = Int(Date().timeIntervalSince(started) * 1000)
+                let bytes = pages.reduce(0) { $0 + $1.payload.count }
                 guard !Task.isCancelled else { return }
                 self?.phase = .sent(Summary(
                     body: response.body.trimmingCharacters(in: .whitespacesAndNewlines),
                     bytes: bytes,
                     milliseconds: milliseconds,
-                    source: source
+                    source: source,
+                    pages: pages.count
                 ))
                 self?.setIcon(.success, revertAfter: Self.iconHoldSeconds)
                 self?.refreshState()
