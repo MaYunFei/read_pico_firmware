@@ -4,10 +4,12 @@
  *
  * 中文：画布传输组件。经 read_pico_net 以 AP 或 STA 接入，提供 POST /image 与
  * GET /state，把通过校验的图片帧交给调用方注入的 sink。传输与渲染解耦。
+ * POST /image 可带 X-Canvas-Pages / X-Canvas-Page 组成多页；不带时为单页。
  *
  * English: Canvas transport. Joins AP or STA through read_pico_net, serves
  * POST /image and GET /state, and hands validated image frames to a caller-supplied
- * sink. Transport is decoupled from rendering.
+ * sink. Transport is decoupled from rendering. POST /image may carry
+ * X-Canvas-Pages / X-Canvas-Page for a multi-page set; without them it is a single page.
  *
  * 冻结：不访问文件系统或显示；不含图像解码；不修改已保存的 WiFi 凭据。
  * Frozen: No file system or display access; no image decoding; never writes saved credentials.
@@ -27,6 +29,8 @@ extern "C" {
 
 /// 单次上传上限，与文档一致。/ Per-upload limit, matching the protocol document.
 #define READ_PICO_CANVAS_MAX_BYTES (2u * 1024u * 1024u)
+/// 一组多页帧的最大页数；页面在 PSRAM 里按页缓存。/ Maximum pages in one multi-page set; the page caches them in PSRAM.
+#define READ_PICO_CANVAS_MAX_PAGES 8
 /// 逻辑画布尺寸（竖版）/ Logical canvas size (portrait).
 #define READ_PICO_CANVAS_WIDTH 684
 #define READ_PICO_CANVAS_HEIGHT 1216
@@ -56,6 +60,8 @@ typedef struct {
     size_t len;                    ///< 正文长度 / Body length
     read_pico_canvas_format_t format; ///< 正文格式 / Body format
     bool persist;                  ///< 请求持久化 / Persistence requested
+    unsigned page_index;           ///< 0 基页索引；单页为 0 / Zero-based page index; 0 for a single page
+    unsigned page_count;           ///< 本组页数；1 为单页 / Pages in this set; 1 for a single page
 } read_pico_canvas_frame_t;
 
 /// 接收回调。在 HTTP 任务内同步执行：不得触碰显示，须在秒级内返回。
@@ -68,6 +74,9 @@ typedef struct {
     read_pico_canvas_sink_t sink; ///< 必需 / Required
     void* sink_ctx;               ///< 原样回传 / Passed through
     read_pico_net_mode_t mode;    ///< AP 或 STA / AP or STA
+    /// 可选：返回本地当前页（0 基）与页数，供 GET /state 使用；为空时按 1 页。
+    /// Optional: return the local current page (zero-based) and page count for GET /state; 1 page when absent.
+    void (*page_state)(unsigned* page_index, unsigned* page_count, void* ctx);
 } read_pico_canvas_cfg_t;
 
 typedef struct {
@@ -82,6 +91,8 @@ typedef struct {
     char url[64];                ///< 可访问地址 / Reachable base URL
     unsigned frames;             ///< 成功接收的帧数 / Frames accepted
     unsigned failures;           ///< 被拒绝的帧数 / Frames rejected
+    unsigned page_count;         ///< 本地页数，至少 1 / Local page count, at least 1
+    unsigned page_index;         ///< 本地当前页，0 基 / Local current page, zero-based
     int64_t last_ms;             ///< 最近一次 sink 耗时 / Last sink duration
     int64_t last_upload_ms;      ///< 最近成功帧的开机毫秒数，0 表示没有 / Boot-relative ms of the last frame, 0 if none
     esp_err_t last_error;        ///< 最近错误 / Last error

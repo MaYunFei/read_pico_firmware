@@ -5,14 +5,17 @@
  * 中文：画布页。进页按已保存凭据接入 WiFi；没有凭据时回退设备热点。HTTP 接收
  * PNG 后解码、抖动、写入 framebuffer 并整屏 GC16；1bpp 直传只展开不解码，尺寸
  * 不符的 PNG 在设备端等比缩放。请求带保留标记时把整帧写入 canvas 分区，开机
- * 首次进页直接恢复。离页停服断网。页内可扫描选网、输入密码并保存。
+ * 首次进页直接恢复。多页组按页缓存在 PSRAM，可用左右滑动、KEY1/KEY3 或状态页
+ * 按钮本地翻页；单页请求保持原有行为。离页停服断网。页内可扫描选网、输入密码并保存。
  *
  * English: Canvas page. On enter it joins the saved WiFi, or falls back to the device
  * hotspot when unprovisioned. HTTP decodes a PNG, dithers it into the framebuffer and
  * presents with a full GC16; 1bpp direct frames only expand, and off-size PNGs are
  * scaled on the device. A retain flag stores the frame in the canvas partition and
- * the first entry after boot restores it. On exit it stops the service and network.
- * The page scans, enters a password and saves it in place.
+ * the first entry after boot restores it. Multi-page sets stay in PSRAM and page
+ * locally by swipe, KEY1/KEY3 or the status-page button; single-page requests keep
+ * their original behaviour. On exit it stops the service and network. The page
+ * scans, enters a password and saves it in place.
  *
  * 冻结：解码只发生在 HTTP 任务；render 只搬运已完成的帧，不再解码。
  * Frozen: Decoding happens only in the HTTP task; render only copies a finished frame.
@@ -49,13 +52,15 @@ static const char* TAG = "canvas_page";
 
 typedef enum { CANVAS_STATUS, CANVAS_NETWORKS, CANVAS_PASSWORD } canvas_view_t;
 
-static uint8_t* s_frame;   // 物理 4bpp 帧 / Physical 4bpp frame
+static uint8_t* s_pages[READ_PICO_CANVAS_MAX_PAGES]; // 每页物理 4bpp 帧 / One physical 4bpp frame per page
 static uint8_t* s_scratch; // 竖版 4bpp 量化结果 / Portrait 4bpp quantized output
 static size_t s_frame_bytes;
 static SemaphoreHandle_t s_frame_lock;
 static volatile unsigned s_frame_seq;
 static unsigned s_seen_seq;
 static volatile int64_t s_last_ms;
+static volatile unsigned s_page_count = 1;
+static volatile unsigned s_current_page;
 static bool s_show_status = true;
 static bool s_configured;
 static bool s_service_started;
@@ -77,18 +82,75 @@ static int s_keyboard_mode;
 
 // 持久化在 HTTP 任务里同步完成；失败只记录，已经上屏的帧仍算成功。
 // Persist synchronously in the HTTP task; failures are logged and never fail a presented frame.
-static void persist_frame(void) {
+static void persist_frame(unsigned page) {
     if (!canvas_persist_available()) {
         ESP_LOGW(TAG, "canvas partition missing; frame not saved");
         return;
     }
-    esp_err_t err = canvas_persist_save(s_frame, s_frame_bytes, epd_width(), epd_height());
+    if (page >= READ_PICO_CANVAS_MAX_PAGES || !s_pages[page]) return;
+    esp_err_t err = canvas_persist_save(s_pages[page], s_frame_bytes, epd_width(), epd_height());
     if (err != ESP_OK) ESP_LOGW(TAG, "persist failed: %s", esp_err_to_name(err));
+}
+
+// 在锁内准备页槽；页数变化时清空当前页并释放多余槽。分配失败保持旧状态。
+// Prepare page slots under the lock; a changed count resets the current page and frees extras.
+// On allocation failure the previous state stays intact.
+static bool page_slots_ready(unsigned count) {
+    if (count < 1 || count > READ_PICO_CANVAS_MAX_PAGES) return false;
+    uint8_t* fresh[READ_PICO_CANVAS_MAX_PAGES] = {0};
+    for (unsigned i = 0; i < count; ++i) {
+        if (s_pages[i]) continue;
+        fresh[i] = heap_caps_malloc(s_frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!fresh[i]) {
+            for (unsigned j = 0; j < i; ++j) free(fresh[j]);
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        if (fresh[i]) s_pages[i] = fresh[i];
+    }
+    for (unsigned i = count; i < READ_PICO_CANVAS_MAX_PAGES; ++i) {
+        free(s_pages[i]);
+        s_pages[i] = NULL;
+    }
+    if (s_page_count != count) {
+        s_page_count = count;
+        s_current_page = 0;
+    }
+    return true;
+}
+
+// 收下一页后决定是否立刻上屏：单页总是刷新；多页只刷新当前显示的页，避免整组传输时反复刷屏。
+// Decide whether to present after a page arrives: single pages always refresh; multi-page sets
+// refresh only the currently shown page so a whole-set transfer does not flash repeatedly.
+static void note_page_locked(unsigned count, unsigned index) {
+    if (count == 1) {
+        s_page_count = 1;
+        s_current_page = 0;
+        ++s_frame_seq;
+        return;
+    }
+    if (index == s_current_page) ++s_frame_seq;
+}
+
+// 本地翻页；到边界或只有一页时返回 false。/ Turn a page locally; false at an edge or with one page.
+static bool turn_page(int delta) {
+    if (s_page_count <= 1) return false;
+    int next = (int)s_current_page + delta;
+    if (next < 0 || next >= (int)s_page_count) return false;
+    s_current_page = (unsigned)next;
+    return true;
 }
 
 static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t* frame, void* ctx) {
     (void)ctx;
-    if (!frame || !s_frame || !s_frame_lock) return READ_PICO_CANVAS_SINK_BUSY;
+    if (!frame || !s_frame_lock) return READ_PICO_CANVAS_SINK_BUSY;
+
+    unsigned page_count = frame->page_count ? frame->page_count : 1;
+    unsigned page_index = page_count > 1 ? frame->page_index : 0;
+    if (page_count > READ_PICO_CANVAS_MAX_PAGES || page_index >= page_count) {
+        return READ_PICO_CANVAS_SINK_BAD_IMAGE;
+    }
 
     int64_t started = esp_timer_get_time();
 
@@ -97,12 +159,16 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
         if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
             return READ_PICO_CANVAS_SINK_BUSY;
         }
+        if (!page_slots_ready(page_count)) {
+            xSemaphoreGive(s_frame_lock);
+            return READ_PICO_CANVAS_SINK_BUSY;
+        }
         canvas_blit_portrait_1bpp(frame->data, READ_PICO_CANVAS_BITMAP_STRIDE,
                                   READ_PICO_CANVAS_WIDTH, READ_PICO_CANVAS_HEIGHT,
-                                  s_frame, epd_width(), epd_height());
+                                  s_pages[page_index], epd_width(), epd_height());
         s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
-        ++s_frame_seq;
-        if (frame->persist) persist_frame();
+        note_page_locked(page_count, page_index);
+        if (frame->persist) persist_frame(page_index);
         xSemaphoreGive(s_frame_lock);
         return READ_PICO_CANVAS_SINK_OK;
     }
@@ -130,19 +196,35 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
     if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
         return READ_PICO_CANVAS_SINK_BUSY;
     }
-    canvas_blit_portrait_4bpp(s_scratch, w, h, s_frame, epd_width(), epd_height());
+    if (!page_slots_ready(page_count)) {
+        xSemaphoreGive(s_frame_lock);
+        return READ_PICO_CANVAS_SINK_BUSY;
+    }
+    canvas_blit_portrait_4bpp(s_scratch, w, h, s_pages[page_index], epd_width(), epd_height());
     s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
-    ++s_frame_seq;
-    if (frame->persist) persist_frame();
+    note_page_locked(page_count, page_index);
+    if (frame->persist) persist_frame(page_index);
     xSemaphoreGive(s_frame_lock);
     return READ_PICO_CANVAS_SINK_OK;
 }
 
 /* ---- 服务生命周期 / Service lifecycle ---- */
 
+// GET /state 的页信息来自这里。/ GET /state reads the page state from here.
+static void canvas_page_state(unsigned* page_index, unsigned* page_count, void* ctx) {
+    (void)ctx;
+    if (page_index) *page_index = s_current_page;
+    if (page_count) *page_count = s_page_count;
+}
+
 static esp_err_t start_service(read_pico_net_mode_t mode) {
     read_pico_canvas_stop();
-    read_pico_canvas_cfg_t cfg = {.sink = canvas_sink, .sink_ctx = NULL, .mode = mode};
+    read_pico_canvas_cfg_t cfg = {
+        .sink = canvas_sink,
+        .sink_ctx = NULL,
+        .mode = mode,
+        .page_state = canvas_page_state,
+    };
     esp_err_t err = read_pico_canvas_start(&cfg);
     s_mode = mode;
     s_start_error = err;
@@ -287,7 +369,12 @@ static void draw_status_view(uint8_t* fb) {
                      ? (s_status.ip[0] ? s_status.ip : "已连接")
                      : (s_status.last_error == ESP_ERR_TIMEOUT ? "连接超时" : "连接中…"));
         draw_row(fb, y + 56, "地址", line);
-        snprintf(line, sizeof(line), "%u 帧 · 失败 %u", s_status.frames, s_status.failures);
+        if (s_page_count > 1) {
+            snprintf(line, sizeof(line), "%u 帧 · 失败 %u · %u 页", s_status.frames,
+                     s_status.failures, s_page_count);
+        } else {
+            snprintf(line, sizeof(line), "%u 帧 · 失败 %u", s_status.frames, s_status.failures);
+        }
         draw_row(fb, y + 112, "接收", line);
         age_text(line, sizeof(line), s_status.last_upload_ms, esp_timer_get_time() / 1000);
         draw_row(fb, y + 168, "上次画面", line);
@@ -321,9 +408,18 @@ static void draw_status_view(uint8_t* fb) {
         s_mode == READ_PICO_NET_MODE_STA ? "重试连接" : "刷新状态",
     };
     for (int i = 0; i < 3; ++i) ui_draw_button(fb, ui_row_rect(i, 3, button_y, 84), labels[i], false);
-    if (s_frame_seq)
-        ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, "轻点空白处或按 KEY1 在画面与状态间切换。",
-                EPD_DRAW_ALIGN_LEFT, false);
+    // 接管三键后由本页提供整屏强刷入口。/ Owning the keys means this page offers its own full refresh.
+    if (s_frame_seq) {
+        ui_draw_button(fb, (EpdRect){UI_MARGIN, 800, ui_content_width(), 76}, "整屏重绘当前页", false);
+        if (s_page_count > 1) {
+            snprintf(line, sizeof(line), "第 %u/%u 页 · 左右滑动或 KEY1/KEY3 翻页。",
+                     s_current_page + 1, s_page_count);
+            ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+        } else {
+            ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, "轻点空白处或按 KEY2 在画面与状态间切换。",
+                    EPD_DRAW_ALIGN_LEFT, false);
+        }
+    }
     ui_draw_menu_handle(fb, false);
 }
 
@@ -412,11 +508,13 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
         draw_password(fb);
         return;
     }
-    if (!s_show_status && s_frame && s_frame_seq && s_frame_lock) {
+    if (!s_show_status && s_frame_seq && s_frame_lock) {
         if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) == pdTRUE) {
-            memcpy(fb, s_frame, s_frame_bytes);
+            unsigned page = s_current_page;
+            const uint8_t* source = page < READ_PICO_CANVAS_MAX_PAGES ? s_pages[page] : NULL;
+            if (source) memcpy(fb, source, s_frame_bytes);
             xSemaphoreGive(s_frame_lock);
-            return;
+            if (source) return;
         }
     }
     draw_status_view(fb);
@@ -426,6 +524,7 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
 
 static int status_hit(uint16_t x, uint16_t y) {
     for (int i = 0; i < 3; ++i) if (ui_rect_hit(ui_row_rect(i, 3, 900, 84), x, y)) return i;
+    if (s_frame_seq && ui_rect_hit((EpdRect){UI_MARGIN, 800, ui_content_width(), 76}, x, y)) return 3;
     return -1;
 }
 
@@ -449,6 +548,10 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
     (void)ctx;
     (void)x;
     (void)y;
+    if (id == 3) {
+        s_show_status = false;
+        return APP_REDRAW_FULL;
+    }
     if (id == 0) { open_networks(); return APP_REDRAW_PAGE; }
     if (id == 1) {
         if (s_mode == READ_PICO_NET_MODE_STA) {
@@ -536,9 +639,11 @@ static void canvas_enter(app_ctx_t* ctx) {
     (void)ctx;
     if (!s_frame_lock) s_frame_lock = xSemaphoreCreateMutex();
     s_frame_bytes = (size_t)epd_width() * (size_t)epd_height() / 2;
-    if (!s_frame) s_frame = heap_caps_malloc(s_frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_pages[0]) s_pages[0] = heap_caps_malloc(s_frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_scratch) s_scratch = heap_caps_malloc(s_frame_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
+    s_page_count = 1;
+    s_current_page = 0;
     s_frame_seq = s_seen_seq = 0;
     s_last_ms = 0;
     s_show_status = true;
@@ -548,11 +653,13 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_scan_pending = false;
     clear_password();
 
-    // 只在开机后的首次进页恢复；之后从菜单进出仍先显示状态页。
+    // 只在开机后的首次进页恢复；之后从菜单进出仍先显示状态页。多页只恢复收到时带保留的那一页。
     // Restore only on the first entry after boot; later menu entries still start on the status view.
+    // A multi-page set restores only the page that carried the retain header when received.
     if (!s_boot_restore_done) {
         s_boot_restore_done = true;
-        if (s_frame && canvas_persist_load(s_frame, s_frame_bytes, epd_width(), epd_height()) == ESP_OK) {
+        if (s_pages[0] &&
+            canvas_persist_load(s_pages[0], s_frame_bytes, epd_width(), epd_height()) == ESP_OK) {
             s_frame_seq = s_seen_seq = 1;
             s_show_status = false;
             ESP_LOGI(TAG, "restored persisted frame");
@@ -566,17 +673,23 @@ static void canvas_exit(app_ctx_t* ctx) {
     read_pico_canvas_stop();
     if (s_frame_lock) {
         xSemaphoreTake(s_frame_lock, portMAX_DELAY);
-        free(s_frame);
-        s_frame = NULL;
+        for (size_t i = 0; i < READ_PICO_CANVAS_MAX_PAGES; ++i) {
+            free(s_pages[i]);
+            s_pages[i] = NULL;
+        }
         xSemaphoreGive(s_frame_lock);
         vSemaphoreDelete(s_frame_lock);
         s_frame_lock = NULL;
     } else {
-        free(s_frame);
-        s_frame = NULL;
+        for (size_t i = 0; i < READ_PICO_CANVAS_MAX_PAGES; ++i) {
+            free(s_pages[i]);
+            s_pages[i] = NULL;
+        }
     }
     free(s_scratch);
     s_scratch = NULL;
+    s_page_count = 1;
+    s_current_page = 0;
     s_frame_seq = s_seen_seq = 0;
     s_show_status = true;
     s_configured = false;
@@ -642,33 +755,71 @@ static app_redraw_t canvas_tick(app_ctx_t* ctx) {
 }
 
 static app_redraw_t canvas_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+    if (s_view == CANVAS_STATUS) {
+        if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
+            if (!s_frame_seq || s_page_count <= 1) return APP_REDRAW_NONE;
+            int delta = ev->type == UI_GESTURE_SWIPE_L ? 1 : -1;
+            if (!turn_page(delta)) return APP_REDRAW_NONE;
+            s_show_status = false;
+            return APP_REDRAW_FULL;
+        }
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        return status_action(ctx, status_hit(ev->x0, ev->y0), ev->x0, ev->y0);
+    }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
-    if (s_view == CANVAS_STATUS) return status_action(ctx, status_hit(ev->x0, ev->y0), ev->x0, ev->y0);
     if (s_view == CANVAS_NETWORKS) return network_action(network_hit(ev->x0, ev->y0));
     return password_action(ctx, password_hit(ev->x0, ev->y0));
 }
 
+// KEY1/KEY3 翻页；KEY2 在画面与状态间切换，长按交给菜单。
+// KEY1/KEY3 turn pages; KEY2 toggles image and status, and a hold opens the menu.
 static app_redraw_t canvas_key(app_ctx_t* ctx, int key) {
     (void)ctx;
-    if (key != UI_KEY_1) return APP_REDRAW_NONE;
     if (s_view != CANVAS_STATUS) {
-        return_to_status();
-        return APP_REDRAW_FULL;
+        if (key == UI_KEY_1) {
+            return_to_status();
+            return APP_REDRAW_FULL;
+        }
+        return APP_REDRAW_NONE;
     }
+    if (key == UI_KEY_2) {
+        if (!s_frame_seq) return APP_REDRAW_NONE;
+        s_show_status = !s_show_status;
+        return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
+    }
+    if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
     if (!s_frame_seq) return APP_REDRAW_NONE;
-    s_show_status = !s_show_status;
-    return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
+    int delta = key == UI_KEY_1 ? -1 : 1;
+    if (!turn_page(delta)) {
+        // 单页或到边界时把画面露出来即可。/ Single page or an edge just reveals the image.
+        if (s_show_status) {
+            s_show_status = false;
+            return APP_REDRAW_FULL;
+        }
+        return APP_REDRAW_NONE;
+    }
+    s_show_status = false;
+    return APP_REDRAW_FULL;
+}
+
+static app_redraw_t canvas_key_long(app_ctx_t* ctx, int key) {
+    if (key == UI_KEY_2) {
+        ctx->request_menu = true;
+    }
+    return APP_REDRAW_NONE;
 }
 
 const app_desc_t app_canvas = {
     .title = "画布",
     .detail = "局域网传图",
     .enter_full = true,
+    .owns_keys = true,
     .blocks_idle_sleep = true,
     .on_enter = canvas_enter,
     .on_exit = canvas_exit,
     .render = canvas_render,
     .on_tick = canvas_tick,
     .on_key = canvas_key,
+    .on_key_long = canvas_key_long,
     .on_gesture = canvas_gesture,
 };

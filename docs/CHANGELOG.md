@@ -5,6 +5,12 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-29
 
+- 看板编辑器改为任务管理器：回车新建待办、点击勾选、拖拽排序与置顶、行内备注；已完成项自动沉底并可折叠，标题与页脚收进「看板设置」；新增小/标准/大/特大字号档位。
+  The board editor becomes a task manager: Return adds a todo, click to complete, drag to order or pin, notes run inline; completed tasks sink and collapse, title and footer move into settings; add small / standard / large / xlarge font sizes.
+- 看板预览支持物理 1:1：按当前显示器的物理尺寸显示小纸 Pico 4.7 英寸屏幕（约 58.5 × 104.0 mm），保留「适应窗口」切换，并可切换预览页。
+  Board preview adds physical 1:1: it shows the 4.7" screen at its real size (about 58.5 × 104.0 mm) using the display's physical dimensions, keeps the fit-window mode and can switch preview pages.
+- 看板自动分页与设备翻页：内容超出一屏时配套端自动分页并整组发送（`X-Canvas-Pages` / `X-Canvas-Page`，最多 8 页）；固件在 PSRAM 缓存多页，设备上左右滑动或按 KEY1/KEY3 翻页，状态视图显示当前页；单页 `POST /image` 保持兼容。
+  Boards paginate automatically and page on the device: overflowing content is split into a set (up to 8 pages) and sent with `X-Canvas-Pages` / `X-Canvas-Page`; the firmware caches the pages in PSRAM, the device pages by swipe or KEY1/KEY3, and the status view shows the position; single-page `POST /image` stays compatible.
 - 任务看板编辑器：Mac 菜单栏 App 新增「编辑看板…」，可视化增删任务、勾选完成项、编辑卡片与标题，内容自动保存在本机；右侧 684 × 1216 实时预览，支持「适应窗口」与「1:1」切换，也可导入/导出 JSON。
   Board editor: the Mac menu bar app gains “编辑看板…”, a visual editor for tasks, check-offs, cards and titles that autosaves locally, with a live 684 × 1216 preview that fits the window or renders at 1:1 and can import/export JSON.
 - 看板默认改发 16 级灰阶 PNG：`readpico-canvas dashboard` 与 `schedule` 默认不再走 1bpp，灰阶文字更清晰；需要更快时加 `--1bpp`（`--mono` 同义），旧 `--png` 仍兼容。

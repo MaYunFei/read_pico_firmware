@@ -16,7 +16,9 @@ English: Canvas transport. Joins AP or STA through `read_pico_net`, serves `POST
 | HTTP 服务与 `POST /image` / HTTP server and `POST /image` | 图像解码、缩放、抖动 / Decode, scale or dither |
 | 校验媒体类型、长度与 1bpp 尺寸 / Validate media type, length and 1bpp size | 展开 1bpp、写 framebuffer / Expand 1bpp or write the framebuffer |
 | 解析 `X-Canvas-Persist` 并原样交给 sink / Parse `X-Canvas-Persist` and pass it through | 持久化、访问文件系统或闪存分区 / Persist or touch file systems or flash partitions |
+| 校验可选的 `X-Canvas-Pages` / `X-Canvas-Page` 并写进帧 / Validate optional `X-Canvas-Pages` / `X-Canvas-Page` into the frame | 缓存多页、翻页或重绘 / Cache pages, page or redraw |
 | `GET /state` 状态 JSON / `GET /state` status JSON | 访问显示 / Touch display |
+| 经 `page_state` 回调取本地页状态 / Read local page state through the `page_state` callback | 自己保存页状态 / Keep page state itself |
 | 状态快照与帧计数 / Status snapshot and frame counters | 注册 mDNS（由网络组件完成）/ Register mDNS (the networking component does) |
 
 ## 网络 / Networking
@@ -37,7 +39,11 @@ English: Canvas transport. Joins AP or STA through `read_pico_net`, serves `POST
 | `GET` | `/state` | 状态 JSON，见 `docs/PROTOCOL.md` 第 4 节 / status JSON, see section 4 |
 
 `image/x-readpico-1bpp` 必须是竖版 684 × 1216、行首对齐的 104576 字节；组件只校验长度，展开与旋转由 sink 完成。可选头 `X-Canvas-Persist: 1` 原样写进 `read_pico_canvas_frame_t.persist`。
+
+多页组用 `X-Canvas-Pages`（1–8）与 `X-Canvas-Page`（1 基）标注同一组帧；单页请求不带这两个头，行为与之前完全一致。页头不合法（缺一、越界或数量与页码矛盾）返回 `422`。成功的多页响应回显两个头。`GET /state` 的 `page_count` / `page_index` 由 cfg 的可选 `page_state` 回调提供，组件只做收敛。
 `image/x-readpico-1bpp` must be a row-aligned portrait 684 × 1216 payload of 104576 bytes; the component checks the length only and the sink expands and rotates. The optional `X-Canvas-Persist: 1` header is copied into `read_pico_canvas_frame_t.persist`.
+
+A multi-page set marks its frames with `X-Canvas-Pages` (1–8) and `X-Canvas-Page` (1-based); a single-page request omits both and behaves exactly as before. Invalid page headers (one without the other, out of range, or a page beyond the count) return `422`. A successful multi-page response echoes both headers. The optional `page_state` callback in cfg supplies `page_count` / `page_index` for `GET /state`; the component only clamps them.
 
 ## 资源与限制 / Resources and limits
 
@@ -48,6 +54,7 @@ English: Canvas transport. Joins AP or STA through `read_pico_net`, serves `POST
 | 图片类型 / Media type | `image/png`、`image/x-readpico-1bpp` / and 1bpp |
 | 逻辑尺寸 / Logical size | 684 × 1216（竖版）/ portrait |
 | 1bpp 直传 / 1bpp direct | 104576 字节 / bytes |
+| 多页 / Multi-page | 一组最多 8 页；页缓存由调用方负责 / up to 8 pages per set; the caller owns the cache |
 | 重连 / Reconnect | 由网络组件每轮三次、15 秒内 / three attempts within 15 s by the networking component |
 | HTTP 任务栈 / HTTP task stack | 16 KiB，包含调用方的解码与缩放 / includes the caller's decode and scaling |
 
@@ -58,7 +65,12 @@ English: Canvas transport. Joins AP or STA through `read_pico_net`, serves `POST
 ```c
 static read_pico_canvas_sink_result_t on_frame(const read_pico_canvas_frame_t* frame, void* ctx);
 
-read_pico_canvas_cfg_t cfg = {.sink = on_frame, .sink_ctx = NULL, .mode = READ_PICO_NET_MODE_STA};
+read_pico_canvas_cfg_t cfg = {
+    .sink = on_frame,
+    .sink_ctx = NULL,
+    .mode = READ_PICO_NET_MODE_STA,
+    .page_state = on_page_state,
+};
 esp_err_t err = read_pico_canvas_start(&cfg);
 // 页面每秒调用 / the page calls this once per second
 read_pico_canvas_service_poll();
@@ -72,6 +84,7 @@ read_pico_canvas_stop();
 
 - 不访问显示、文件系统或闪存分区。/ No display, file system or flash partition access.
 - 不解码图片，不做缩放、抖动或 1bpp 展开。/ No image decoding, scaling, dithering or 1bpp expansion.
+- 不缓存多页、不翻页、不重绘；页缓存和翻页属于页面。/ No multi-page cache, paging or redraw; the page owns those.
 - 不写入或清除已保存的 WiFi 凭据。/ Never writes or clears saved WiFi credentials.
 - 单次正文上限 2 MiB；1bpp 必须正好是画布字节数。/ Bodies stay at or below 2 MiB; 1bpp must match the canvas byte count exactly.
 - 不自行切换 AP/STA；模式由页面决定。/ Never switches AP/STA itself; the page decides.

@@ -57,11 +57,25 @@ void read_pico_canvas_get_status(read_pico_canvas_status_t* out) {
     if (!out) return;
     read_pico_net_status_t net;
     read_pico_net_get_status(&net);
+
+    // 页状态来自页面回调；越界值收敛到安全范围。
+    // Page state comes from the page callback and is clamped to a safe range.
+    unsigned page_index = 0;
+    unsigned page_count = 1;
+    if (s_cfg.page_state) {
+        s_cfg.page_state(&page_index, &page_count, s_cfg.sink_ctx);
+    }
+    if (page_count < 1) page_count = 1;
+    if (page_count > READ_PICO_CANVAS_MAX_PAGES) page_count = READ_PICO_CANVAS_MAX_PAGES;
+    if (page_index >= page_count) page_index = 0;
+
     portENTER_CRITICAL(&s_lock);
     memset(out, 0, sizeof(*out));
     out->started = s_state.started;
     out->frames = s_state.frames;
     out->failures = s_state.failures;
+    out->page_count = page_count;
+    out->page_index = page_index;
     out->last_ms = s_state.last_ms;
     out->last_upload_ms = s_state.last_upload_ms;
     out->last_error = s_state.last_error;
@@ -90,6 +104,28 @@ static esp_err_t send_error(httpd_req_t* req, const char* status) {
     return httpd_resp_sendstr(req, status);
 }
 
+// 读无符号整数头；缺省时 present=false，越界或格式错误返回 false。
+// Read an unsigned integer header; absence sets present=false, while bad values return false.
+static bool read_uint_header(
+    httpd_req_t* req,
+    const char* name,
+    unsigned min,
+    unsigned max,
+    unsigned* value,
+    bool* present
+) {
+    *present = false;
+    if (httpd_req_get_hdr_value_len(req, name) == 0) return true;
+    char buf[12] = {0};
+    if (httpd_req_get_hdr_value_str(req, name, buf, sizeof(buf)) != ESP_OK) return false;
+    char* end = NULL;
+    unsigned long parsed = strtoul(buf, &end, 10);
+    if (!end || *end || parsed < min || parsed > max) return false;
+    *value = (unsigned)parsed;
+    *present = true;
+    return true;
+}
+
 static esp_err_t state_handler(httpd_req_t* req) {
     read_pico_canvas_status_t status;
     read_pico_canvas_get_status(&status);
@@ -105,6 +141,8 @@ static esp_err_t state_handler(httpd_req_t* req) {
     cJSON_AddStringToObject(json, "url", status.url);
     cJSON_AddNumberToObject(json, "width", READ_PICO_CANVAS_WIDTH);
     cJSON_AddNumberToObject(json, "height", READ_PICO_CANVAS_HEIGHT);
+    cJSON_AddNumberToObject(json, "page_count", status.page_count);
+    cJSON_AddNumberToObject(json, "page_index", status.page_index);
     cJSON_AddNumberToObject(json, "frames", status.frames);
     cJSON_AddNumberToObject(json, "failures", status.failures);
     cJSON_AddNumberToObject(json, "last_ms", (double)status.last_ms);
@@ -162,6 +200,22 @@ static esp_err_t image_handler(httpd_req_t* req) {
         persist = strcmp(persist_buf, "1") == 0;
     }
 
+    // 多页头都是可选的；缺省就是单页，旧客户端完全不受影响。
+    // Multi-page headers are optional; without them the frame is a single page, so old clients are unaffected.
+    unsigned page_count = 1;
+    unsigned page_number = 1;
+    bool has_pages = false;
+    bool has_page = false;
+    if (!read_uint_header(req, "X-Canvas-Pages", 1, READ_PICO_CANVAS_MAX_PAGES,
+                          &page_count, &has_pages) ||
+        !read_uint_header(req, "X-Canvas-Page", 1, READ_PICO_CANVAS_MAX_PAGES,
+                          &page_number, &has_page)) {
+        return send_error(req, "422 Unprocessable Content");
+    }
+    if ((has_page && !has_pages) || (page_count > 1 && !has_page) || page_number > page_count) {
+        return send_error(req, "422 Unprocessable Content");
+    }
+
     uint8_t* req_body = heap_caps_malloc((size_t)declared, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!req_body) return send_error(req, "503 Service Unavailable");
 
@@ -182,6 +236,8 @@ static esp_err_t image_handler(httpd_req_t* req) {
         .len = got,
         .format = format,
         .persist = persist,
+        .page_index = page_number - 1,
+        .page_count = page_count,
     };
     read_pico_canvas_sink_result_t result = s_cfg.sink(&frame, s_cfg.sink_ctx);
     free(req_body);
@@ -206,6 +262,14 @@ static esp_err_t image_handler(httpd_req_t* req) {
     snprintf(body, sizeof(body), "ok %dx%d %lldms\n", READ_PICO_CANVAS_WIDTH, READ_PICO_CANVAS_HEIGHT,
              (long long)elapsed);
     reason_text(req, "200 OK");
+    if (page_count > 1) {
+        char pages_buf[12] = {0};
+        char page_buf[12] = {0};
+        snprintf(pages_buf, sizeof(pages_buf), "%u", page_count);
+        snprintf(page_buf, sizeof(page_buf), "%u", page_number);
+        httpd_resp_set_hdr(req, "X-Canvas-Pages", pages_buf);
+        httpd_resp_set_hdr(req, "X-Canvas-Page", page_buf);
+    }
     return httpd_resp_sendstr(req, body);
 }
 
