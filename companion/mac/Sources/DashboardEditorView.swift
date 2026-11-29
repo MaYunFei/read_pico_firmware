@@ -740,36 +740,3 @@ private struct BlockEditorCard: View {
 }
 
 /* ---- 物理尺寸 / Physical size ---- */
-
-/// 按当前显示器 EDID 的毫米尺寸换算设备画布在屏幕上的真实大小。
-/// Convert the device canvas into its real on-screen size using the display's EDID millimetres.
-private enum PhysicalScreen {
-    /// 设备画布应有的点尺寸 / the canvas size in screen points.
-    static func deviceCanvasSize() -> CGSize {
-        guard let screen = NSScreen.main else {
-            return fallbackPoints()
-        }
-        let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        let displayID = number?.uint32Value ?? CGMainDisplayID()
-        let millimetres = CGDisplayScreenSize(displayID)
-        let frame = screen.frame.size
-        guard millimetres.width > 0, millimetres.height > 0 else {
-            return fallbackPoints()
-        }
-        let pointsPerMillimetreX = frame.width / millimetres.width
-        let pointsPerMillimetreY = frame.height / millimetres.height
-        return CGSize(
-            width: CanvasProtocol.physicalWidthMillimeters * pointsPerMillimetreX,
-            height: CanvasProtocol.physicalHeightMillimeters * pointsPerMillimetreY
-        )
-    }
-
-    /// 拿不到 EDID 时按 72 dpi 的点尺寸估算 / estimate at 72 dpi when the EDID size is unavailable.
-    private static func fallbackPoints() -> CGSize {
-        let pointsPerMillimetre = 72.0 / 25.4
-        return CGSize(
-            width: CanvasProtocol.physicalWidthMillimeters * pointsPerMillimetre,
-            height: CanvasProtocol.physicalHeightMillimeters * pointsPerMillimetre
-        )
-    }
-}

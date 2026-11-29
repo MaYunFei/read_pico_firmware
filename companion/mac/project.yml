@@ -35,6 +35,9 @@ settings:
     CODE_SIGN_IDENTITY: "-"
     DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: NO
+    # 构建脚本会在仓库 build/ 下编译并写资源；关闭脚本沙箱。
+    # The build script compiles under the repo's build/ and writes resources; no script sandbox.
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
 
 targets:
   ReadPico:
@@ -69,6 +72,20 @@ targets:
         PRODUCT_NAME: ReadPico
         PRODUCT_BUNDLE_IDENTIFIER: com.mayunfei.ReadPicoCanvas
         GENERATE_INFOPLIST_FILE: NO
+    # 每次构建都把虚拟设备编出来并放进 App 包内，用户无需终端脚本。
+    # Build the virtual device on every build and bundle it, so users need no terminal script.
+    postBuildScripts:
+      - name: 打包虚拟设备 / Bundle virtual device
+        shell: /bin/bash
+        script: |
+          set -euo pipefail
+          repo_root="$SRCROOT/../.."
+          bash "$repo_root/tools/run_listen_virtual_device.sh" --build-only
+          resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          mkdir -p "$resources"
+          cp "$repo_root/build/virtual-device/listen_virtual_device" "$resources/listen_virtual_device"
+          chmod +x "$resources/listen_virtual_device"
+        basedOnDependencyAnalysis: false
 
 schemes:
   ReadPico:

@@ -136,6 +136,8 @@ struct CanvasPanelView: View {
                     .disabled(model.isBusy)
                     .help("选择一个看板 JSON，渲染成文字卡片与列表后发送")
             }
+            Button("打开虚拟小纸屏…") { openVirtualScreen() }
+                .help("1:1 预览本地虚拟听书设备，点击画面模拟触摸，底栏按钮模拟 KEY1/KEY2/KEY3")
         }
     }
 
@@ -267,6 +269,11 @@ struct CanvasPanelView: View {
 
     private func openEditor() {
         openWindow(id: "dashboard-editor")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func openVirtualScreen() {
+        openWindow(id: "virtual-screen")
         NSApp.activate(ignoringOtherApps: true)
     }
 

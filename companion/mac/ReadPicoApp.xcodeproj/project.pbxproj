@@ -8,21 +8,27 @@
 
 /* Begin PBXBuildFile section */
 		0055A929C3910033AFA3C371 /* CanvasUploadModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96972C45EA510B700A301BC5 /* CanvasUploadModel.swift */; };
+		24248CB7C48BB94EABE3558C /* VirtualScreenProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA56659BEAC0AA8D1B01B138 /* VirtualScreenProcess.swift */; };
 		27CE85217C3F862776D18F4B /* ClipboardImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9053E0E3B6A6D2964DB2D95 /* ClipboardImage.swift */; };
 		43CB25141655FB8C89647DB4 /* DashboardEditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4884101A6961D9A80D941FA /* DashboardEditorModel.swift */; };
 		90F7B635CD7D0BC61EAE8EDC /* ReadPicoKit in Frameworks */ = {isa = PBXBuildFile; productRef = C14D1E9F1B0EF422194A064C /* ReadPicoKit */; };
+		911EB009D2224CF113FAD0DF /* PhysicalScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 370B17902A66101A8BFC8A19 /* PhysicalScreen.swift */; };
 		B3EB87CF4227C9D32C9D4E9E /* DashboardEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74571510E71A845F94DBAC28 /* DashboardEditorView.swift */; };
 		BF12BD64982DE196AF0CCD7B /* CanvasPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73FD5BCC80F9F10A7FCE8518 /* CanvasPanelView.swift */; };
+		E41DD320907943AA9DB732EE /* VirtualScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E81D4AD76C8FA6BAFA1FB377 /* VirtualScreenView.swift */; };
 		FB72EC242E6CEC83B9871927 /* ReadPicoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4861B1C4214CFECCC4DBE385 /* ReadPicoApp.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		370B17902A66101A8BFC8A19 /* PhysicalScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhysicalScreen.swift; sourceTree = "<group>"; };
 		4861B1C4214CFECCC4DBE385 /* ReadPicoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadPicoApp.swift; sourceTree = "<group>"; };
 		73FD5BCC80F9F10A7FCE8518 /* CanvasPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasPanelView.swift; sourceTree = "<group>"; };
 		74571510E71A845F94DBAC28 /* DashboardEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardEditorView.swift; sourceTree = "<group>"; };
 		8F5543F27C81A9C8BDA79F3B /* ReadPico.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ReadPico.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		96972C45EA510B700A301BC5 /* CanvasUploadModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasUploadModel.swift; sourceTree = "<group>"; };
 		B61F39C694C3C685BDBFCFBB /* ReadPicoKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ReadPicoKit; path = ../ReadPicoKit; sourceTree = SOURCE_ROOT; };
+		DA56659BEAC0AA8D1B01B138 /* VirtualScreenProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualScreenProcess.swift; sourceTree = "<group>"; };
+		E81D4AD76C8FA6BAFA1FB377 /* VirtualScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualScreenView.swift; sourceTree = "<group>"; };
 		F4884101A6961D9A80D941FA /* DashboardEditorModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardEditorModel.swift; sourceTree = "<group>"; };
 		F9053E0E3B6A6D2964DB2D95 /* ClipboardImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardImage.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -64,7 +70,10 @@
 				F9053E0E3B6A6D2964DB2D95 /* ClipboardImage.swift */,
 				F4884101A6961D9A80D941FA /* DashboardEditorModel.swift */,
 				74571510E71A845F94DBAC28 /* DashboardEditorView.swift */,
+				370B17902A66101A8BFC8A19 /* PhysicalScreen.swift */,
 				4861B1C4214CFECCC4DBE385 /* ReadPicoApp.swift */,
+				DA56659BEAC0AA8D1B01B138 /* VirtualScreenProcess.swift */,
+				E81D4AD76C8FA6BAFA1FB377 /* VirtualScreenView.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -86,6 +95,7 @@
 			buildPhases = (
 				CEC67A62D9520DBFFAD4F836 /* Sources */,
 				C3ADAE617C83A6C2B853C236 /* Frameworks */,
+				7F5FC004681D74FCFD9A2956 /* 打包虚拟设备 / Bundle virtual device */,
 			);
 			buildRules = (
 			);
@@ -136,6 +146,28 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		7F5FC004681D74FCFD9A2956 /* 打包虚拟设备 / Bundle virtual device */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "打包虚拟设备 / Bundle virtual device";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nrepo_root=\"$SRCROOT/../..\"\nbash \"$repo_root/tools/run_listen_virtual_device.sh\" --build-only\nresources=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$resources\"\ncp \"$repo_root/build/virtual-device/listen_virtual_device\" \"$resources/listen_virtual_device\"\nchmod +x \"$resources/listen_virtual_device\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		CEC67A62D9520DBFFAD4F836 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -146,7 +178,10 @@
 				27CE85217C3F862776D18F4B /* ClipboardImage.swift in Sources */,
 				43CB25141655FB8C89647DB4 /* DashboardEditorModel.swift in Sources */,
 				B3EB87CF4227C9D32C9D4E9E /* DashboardEditorView.swift in Sources */,
+				911EB009D2224CF113FAD0DF /* PhysicalScreen.swift in Sources */,
 				FB72EC242E6CEC83B9871927 /* ReadPicoApp.swift in Sources */,
+				24248CB7C48BB94EABE3558C /* VirtualScreenProcess.swift in Sources */,
+				E41DD320907943AA9DB732EE /* VirtualScreenView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -194,6 +229,7 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -262,6 +298,7 @@
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;

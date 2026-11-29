@@ -56,6 +56,9 @@ swift run readpico-canvas send <设备IP> <图片> [--png] [--persist]
 swift run readpico-canvas state <设备IP>
 swift run readpico-canvas discover 5
 
+# 听书：上传一章并按句步进；--dry-run 不联网，Ctrl-C 断开 WebSocket
+swift run readpico-canvas listen-sim <设备IP> <book.readerbook> [--chapter <id>] [--step 2]
+
 # 看板：默认 16 级灰阶 PNG；--1bpp 改用黑白直传；--preview 额外写本地预览
 swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json --preview /tmp/board.png
 
@@ -71,6 +74,9 @@ swift run readpico-canvas schedule remove
 
 `dashboard` 在 `updated` 为空时自动填入当前时间；`--persist` 只影响本次发送。旧脚本里的 `--png` 仍可用，等同于默认行为。内容超出一页时自动分页并按 1→N 顺序整组发送（上限 8 页）；设备上左右滑动或按 KEY1/KEY3 翻页。
 When `updated` is empty, `dashboard` fills the current time; `--persist` only affects that one send. The old `--png` flag still works and matches the default. Overflowing content paginates and sends the whole set 1→N (up to 8 pages); on the device, swipe left/right or press KEY1/KEY3 to page.
+
+`listen-sim` 读 `.readerbook` 的一章，上传后按句子发送状态并响应设备点句/暂停；它不播音频，只用于真机验收听书页。设备需停在「听书」页并已配网；`--dry-run` 只打印章节与 payload 大小。协议见 `docs/PROTOCOL.md` 第 7 节。
+`listen-sim` reads one `.readerbook` chapter, uploads it, steps through sentences and answers device taps/pauses; it plays no audio and exists for device acceptance of the Listen page. The device must sit on Listen with WiFi configured; `--dry-run` only prints the chapter and payload size. See section 7 of `docs/PROTOCOL.md`.
 
 ## 看板 JSON / Dashboard JSON
 

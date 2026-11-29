@@ -47,6 +47,8 @@ public struct CanvasState: Codable, Equatable, Sendable {
     public let lastUploadMs: Int64
     /// 设备开机毫秒数 / device uptime in ms.
     public let uptimeMs: Int64
+    /// 听书页专用的状态；画布页没有该对象 / listen-page status; absent on the canvas page.
+    public let listen: ListenStatus?
 
     public var isHotspot: Bool { mode == "ap" }
 
@@ -58,6 +60,7 @@ public struct CanvasState: Codable, Equatable, Sendable {
         case lastMs = "last_ms"
         case lastUploadMs = "last_upload_ms"
         case uptimeMs = "uptime_ms"
+        case listen
     }
 }
 

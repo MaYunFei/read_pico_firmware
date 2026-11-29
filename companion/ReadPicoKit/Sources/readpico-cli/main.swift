@@ -35,6 +35,7 @@ struct ReadPicoCanvasCLI {
               readpico-canvas schedule status
               readpico-canvas schedule remove
               readpico-canvas state <设备地址或IP>
+              readpico-canvas listen-sim <设备地址或IP> <book.readerbook> [--chapter <id>] [--step <秒>] [--no-seek] [--dry-run]
               readpico-canvas discover [秒数 / seconds]
 
             send 默认发送 1bpp 直传；--png 改用 PNG。--persist 要求设备重启后仍显示。
@@ -49,6 +50,12 @@ struct ReadPicoCanvasCLI {
             and never uses the network. schedule follows the PNG default too; --1bpp opts into
             monochrome. schedule never passes --persist, so periodic refreshes do not wear the
             canvas partition.
+
+            listen-sim 读一章 .readerbook，上传后按句子步进，接收设备 tap/control；不播音频。
+            设备需停在听书页并已配网；--dry-run 只打印 payload 大小，Ctrl-C 断开 WebSocket。
+            listen-sim reads one .readerbook chapter, uploads and steps by sentence while
+            receiving device tap/control; it plays no audio. The device must sit on the listen
+            page with WiFi configured. --dry-run only prints sizes; Ctrl-C closes the WebSocket.
 
             """.utf8
         ))
@@ -77,6 +84,8 @@ struct ReadPicoCanvasCLI {
             ScheduleCommand.run(Array(arguments.dropFirst(2)))
         case "state" where arguments.count == 3:
             await state(host: arguments[2])
+        case "listen-sim" where arguments.count >= 4:
+            await ListenSimCommand.run(Array(arguments.dropFirst(2)))
         case "discover" where arguments.count == 2 || arguments.count == 3:
             let seconds = arguments.count == 3 ? Double(arguments[2]) ?? 5 : 5
             await discover(seconds: seconds)
