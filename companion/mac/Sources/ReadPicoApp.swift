@@ -16,6 +16,7 @@ import SwiftUI
 @main
 struct ReadPicoApp: App {
     @StateObject private var model = CanvasUploadModel()
+    @StateObject private var editor = DashboardEditorModel()
 
     var body: some Scene {
         MenuBarExtra {
@@ -32,5 +33,10 @@ struct ReadPicoApp: App {
             CanvasPanelView(model: model, isFloatingWindow: true)
         }
         .windowResizability(.contentSize)
+
+        Window("看板编辑器", id: "dashboard-editor") {
+            DashboardEditorView(editor: editor, upload: model)
+        }
+        .defaultSize(width: 1080, height: 760)
     }
 }

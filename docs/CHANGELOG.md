@@ -3,6 +3,13 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-11-29
+
+- 任务看板编辑器：Mac 菜单栏 App 新增「编辑看板…」，可视化增删任务、勾选完成项、编辑卡片与标题，内容自动保存在本机；右侧 684 × 1216 实时预览，支持「适应窗口」与「1:1」切换，也可导入/导出 JSON。
+  Board editor: the Mac menu bar app gains “编辑看板…”, a visual editor for tasks, check-offs, cards and titles that autosaves locally, with a live 684 × 1216 preview that fits the window or renders at 1:1 and can import/export JSON.
+- 看板默认改发 16 级灰阶 PNG：`readpico-canvas dashboard` 与 `schedule` 默认不再走 1bpp，灰阶文字更清晰；需要更快时加 `--1bpp`（`--mono` 同义），旧 `--png` 仍兼容。
+  Dashboards now default to a 16-level grayscale PNG: `readpico-canvas dashboard` and `schedule` no longer use 1bpp by default, so gray text stays crisp; add `--1bpp` (or `--mono`) for the faster frame, and the old `--png` flag remains compatible.
+
 ## 2026-11-28
 
 - 任务看板：配套端新增 `readpico-canvas dashboard`，把 JSON 描述渲染成文字卡片/列表图片推送；`readpico-canvas schedule` 用 launchd 定时刷新（不写闪存）；Mac 菜单栏 App 增加「发送看板…」。示例见 `companion/examples/dashboard.json`。

@@ -68,6 +68,11 @@ final class DashboardRendererTests: XCTestCase {
     private func decodeGray(_ data: Data) throws -> (pixels: [UInt8], width: Int, height: Int) {
         let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
         let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return try decodeGray(image)
+    }
+
+    /// 把 CGImage 解回灰度像素。/ Decode a CGImage back into grayscale pixels.
+    private func decodeGray(_ image: CGImage) throws -> (pixels: [UInt8], width: Int, height: Int) {
         let width = image.width
         let height = image.height
         let context = try XCTUnwrap(CGContext(
@@ -197,6 +202,52 @@ final class DashboardRendererTests: XCTestCase {
         XCTAssertEqual(decoded.width, CanvasProtocol.width)
         XCTAssertEqual(decoded.height, CanvasProtocol.height)
         XCTAssertTrue(decoded.pixels.contains { $0 < 128 })
+    }
+
+    func testPreviewImageIsCanvasSizedAndContainsInk() throws {
+        let image = try DashboardRenderer().renderImage(shortDocument())
+        XCTAssertEqual(image.width, CanvasProtocol.width)
+        XCTAssertEqual(image.height, CanvasProtocol.height)
+        let decoded = try decodeGray(image)
+        XCTAssertTrue(decoded.pixels.contains { $0 < 128 })
+    }
+
+    func testMonochromePreviewMatchesDirectFramePixels() throws {
+        let document = shortDocument()
+        let image = try DashboardRenderer().renderImage(document, monochrome: true)
+        let decoded = try decodeGray(image)
+        XCTAssertEqual(decoded.width, CanvasProtocol.width)
+        XCTAssertEqual(decoded.height, CanvasProtocol.height)
+        XCTAssertTrue(decoded.pixels.allSatisfy { $0 == 0 || $0 == 255 })
+
+        // 预览的黑白像素必须和 1bpp 直传帧逐位一致。
+        // Preview pixels must match the 1bpp direct frame bit for bit.
+        let bits = try DashboardRenderer().renderBitmap(document)
+        for y in stride(from: 0, to: CanvasProtocol.height, by: 17) {
+            for x in stride(from: 0, to: CanvasProtocol.width, by: 19) {
+                let white = bits[y * CanvasProtocol.bitmapStride + (x >> 3)]
+                    & UInt8(0x80 >> (x & 7)) != 0
+                let expected: UInt8 = white ? 255 : 0
+                XCTAssertEqual(decoded.pixels[y * CanvasProtocol.width + x], expected)
+            }
+        }
+    }
+
+    func testEditorIdentityIsNotEncoded() throws {
+        let document = shortDocument()
+        let data = try JSONEncoder().encode(document)
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        XCTAssertNil(object["id"])
+        let blocks = try XCTUnwrap(object["blocks"] as? [[String: Any]])
+        XCTAssertNil(blocks.first?["id"])
+        let items = try XCTUnwrap(blocks.first?["items"] as? [[String: Any]])
+        XCTAssertNil(items.first?["id"])
+
+        // 解码之后身份会重新生成，但内容仍相等。
+        // Identity is regenerated after decoding, yet the content stays equal.
+        XCTAssertEqual(try DashboardDocument.decode(data), document)
     }
 
     func testLongContentStepsDownInScale() throws {

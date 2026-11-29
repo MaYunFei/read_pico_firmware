@@ -84,7 +84,7 @@ CI 使用 `sdkconfig.ci` 换回默认时序，仅验证能否编译通过，见
 | 设备功能自检 | 探活与命令 ACK；需要断电的项目只在后台记录结果 |
 | 图书 | TF 卡或内置存储的 UTF-8 / GBK TXT 与 EPUB，目录、字号与逐书进度；滑动翻页、长按正文进目录、长按书架条目查看详情、清进度或确认删除；书架支持来源筛选、名称/最近阅读排序及拼音/首字母/英文搜索；单本用弹窗管理，管理页支持批量选择、清进度/删除与重扫；实验晃动翻页默认关。EPUB 支持 NCX 与 nav 目录。 |
 | 传书 | 设备热点或已有 WiFi，浏览器上传 TXT/EPUB，TF 卡支持上传完整 TTF 字体；热点可扫码连接；已有 WiFi 可在触屏扫描选网并输入密码，也保留网页配网。优先 TF 卡，内置存储单文件 ≤ 1 MB；网页可列出和搜索当前上传目标中的图书，确认替换/删除，取消上传和重试；设备可确认遗忘已保存网络。离页断网。 |
-| 画布 | 用已保存的 WiFi 接入局域网，配套端命令行或 Mac 菜单栏 App（`companion/mac`，支持选图、拖图与剪贴板）向 `POST /image` 推送图片：PNG（任意尺寸，非画布尺寸在设备端缩放）或预抖动 1bpp 直传；可选 `X-Canvas-Persist` 让画面重启后仍显示。同一命令行还能把 JSON 看板渲染成文字卡片与列表（`readpico-canvas dashboard`），并用 launchd 定时刷新（`readpico-canvas schedule`）；菜单栏 App 也可直接发送看板 JSON。页内可扫描选网并输入密码，未配网时回退设备热点。`GET /state` 与 mDNS（`readpico.local`、`_readpico._tcp`）让配套端自动发现设备并显示实时状态。离页停服断网。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)，配套端说明见 [companion/README.md](companion/README.md)。 |
+| 画布 | 用已保存的 WiFi 接入局域网，配套端命令行或 Mac 菜单栏 App（`companion/mac`，支持选图、拖图与剪贴板）向 `POST /image` 推送图片：PNG（任意尺寸，非画布尺寸在设备端缩放）或预抖动 1bpp 直传；可选 `X-Canvas-Persist` 让画面重启后仍显示。同一命令行还能把 JSON 看板渲染成文字卡片与列表，默认发 16 级灰阶 PNG（`readpico-canvas dashboard`，`--1bpp` 可改黑白），并用 launchd 定时刷新（`readpico-canvas schedule`）；菜单栏 App 内置可视化看板编辑器，带 684 × 1216 实时预览（适应窗口 / 1:1），也可直接发送看板 JSON。页内可扫描选网并输入密码，未配网时回退设备热点。`GET /state` 与 mDNS（`readpico.local`、`_readpico._tcp`）让配套端自动发现设备并显示实时状态。离页停服断网。协议见 [docs/PROTOCOL.md](docs/PROTOCOL.md)，配套端说明见 [companion/README.md](companion/README.md)。 |
 
 图书阅读三键 KEY1 / KEY2 / KEY3 对应上一页 / 工具条 / 下一页；工具条提供强刷。长按中键约500 ms可打开演示菜单。其他页面仍为 KEY2 整屏 GC16、KEY3 菜单。菜单项抬起提交，滑出可取消。
 

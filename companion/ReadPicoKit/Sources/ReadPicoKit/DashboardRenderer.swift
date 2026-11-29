@@ -26,12 +26,7 @@ public struct DashboardRenderer {
     /// 画布灰度像素，长度 684×1216。/ Canvas gray pixels, 684x1216 bytes.
     public func renderGray(_ document: DashboardDocument) throws -> [UInt8] {
         let context = try makeContext()
-        let metrics = fittingMetrics(for: document)
-        let end = layoutClipped(document, metrics: metrics, context: context)
-        if end > Self.contentBottom {
-            drawOverflowNotice(metrics: metrics, context: context)
-        }
-        drawFooter(document, context: context)
+        paint(document, context: context)
         guard let data = context.data else {
             throw DashboardError.rendering("无法读取画布 / cannot read canvas")
         }
@@ -42,16 +37,33 @@ public struct DashboardRenderer {
     /// 画布 8 位灰度 PNG。/ Canvas 8-bit grayscale PNG.
     public func renderPNG(_ document: DashboardDocument) throws -> Data {
         let context = try makeContext()
-        let metrics = fittingMetrics(for: document)
-        let end = layoutClipped(document, metrics: metrics, context: context)
-        if end > Self.contentBottom {
-            drawOverflowNotice(metrics: metrics, context: context)
-        }
-        drawFooter(document, context: context)
+        paint(document, context: context)
         guard let image = context.makeImage() else {
             throw DashboardError.rendering("渲染失败 / cannot render canvas")
         }
         return try ImagePreparer().encodePNG(image)
+    }
+
+    /// 画布 CGImage，供 App 实时预览；`monochrome` 时输出 1bpp 直传的黑白像素。
+    /// Canvas CGImage for in-app preview; `monochrome` returns the exact 1bpp direct-frame pixels.
+    public func renderImage(
+        _ document: DashboardDocument,
+        monochrome: Bool = false
+    ) throws -> CGImage {
+        if monochrome {
+            let bits = OneBitDither.pack(
+                gray: try renderGray(document),
+                width: Self.canvasWidth,
+                height: Self.canvasHeight
+            )
+            return try unpackImage(bits)
+        }
+        let context = try makeContext()
+        paint(document, context: context)
+        guard let image = context.makeImage() else {
+            throw DashboardError.rendering("渲染失败 / cannot render canvas")
+        }
+        return image
     }
 
     /// 画布预抖动 1bpp 直传帧。/ Canvas pre-dithered 1bpp direct frame.
@@ -77,6 +89,17 @@ public struct DashboardRenderer {
 
     private func fittingMetrics(for document: DashboardDocument) -> Metrics {
         Metrics(scale: fittingScale(for: document))
+    }
+
+    /// 统一的绘制入口：排版、溢出提示与页脚。
+    /// Single paint entry: layout, overflow notice and footer.
+    private func paint(_ document: DashboardDocument, context: CGContext) {
+        let metrics = fittingMetrics(for: document)
+        let end = layoutClipped(document, metrics: metrics, context: context)
+        if end > Self.contentBottom {
+            drawOverflowNotice(metrics: metrics, context: context)
+        }
+        drawFooter(document, context: context)
     }
 
     /* ---- 画布常量 / Canvas constants ---- */
@@ -115,6 +138,30 @@ public struct DashboardRenderer {
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: Self.canvasWidth, height: Self.canvasHeight))
         return context
+    }
+
+    /// 把 1bpp 直传帧展开成黑白 CGImage，预览与设备显示一致。
+    /// Expand a 1bpp direct frame into a black-and-white CGImage matching the device.
+    private func unpackImage(_ bits: Data) throws -> CGImage {
+        let context = try makeContext()
+        guard let data = context.data else {
+            throw DashboardError.rendering("无法读取画布 / cannot read canvas")
+        }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: Self.canvasWidth * Self.canvasHeight)
+        bits.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for y in 0..<Self.canvasHeight {
+                let row = y * CanvasProtocol.bitmapStride
+                for x in 0..<Self.canvasWidth {
+                    let white = base[row + (x >> 3)] & UInt8(0x80 >> (x & 7)) != 0
+                    pixels[y * Self.canvasWidth + x] = white ? 255 : 0
+                }
+            }
+        }
+        guard let image = context.makeImage() else {
+            throw DashboardError.rendering("渲染失败 / cannot render canvas")
+        }
+        return image
     }
 
     /* ---- 布局 / Layout ---- */

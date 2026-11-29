@@ -4,12 +4,15 @@
  *
  * 中文：`readpico-canvas schedule`。把看板刷新装成用户级 launchd 任务：
  * install 复制当前可执行文件、写 LaunchAgent 并启动；status 查看；
- * remove 停止并删除。定时任务永远不带 --persist，避免反复写画布分区。
+ * remove 停止并删除。默认沿用 dashboard 的 16 级灰阶 PNG，`--1bpp` 才发黑白；
+ * 定时任务永远不带 --persist，避免反复写画布分区。
  *
  * English: `readpico-canvas schedule`. Install the dashboard refresh as a
  * user-level launchd job: `install` copies the current executable, writes a
  * LaunchAgent and starts it; `status` inspects it; `remove` stops and deletes it.
- * The job never passes --persist, so periodic refreshes do not wear the canvas partition.
+ * It keeps dashboard's 16-level grayscale PNG default and only sends monochrome
+ * with `--1bpp`. The job never passes --persist, so periodic refreshes do not
+ * wear the canvas partition.
  *
  * 冻结：只写 ~/Library 下的 LaunchAgent/日志与自己的可执行副本；
  * 不改系统 LaunchDaemons，不内置地址或凭据。
@@ -52,17 +55,19 @@ enum ScheduleCommand {
         FileHandle.standardError.write(Data(
             """
             用法 / usage:
-              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒>] [--png] [--dry-run]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒>] [--1bpp] [--dry-run]
               readpico-canvas schedule status
               readpico-canvas schedule remove
 
             install 复制当前可执行文件到 ~/Library/Application Support/ReadPico/，
             再写入 ~/Library/LaunchAgents/\(label).plist 并启动。
             --every 默认 \(defaultInterval) 秒，范围 \(intervalRange.lowerBound)–\(intervalRange.upperBound)。--dry-run 只打印 plist。
+            默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。
             定时任务不写闪存：它不传 --persist；需要重启后保留请先手动发一次 --persist。
             install copies the current executable to ~/Library/Application Support/ReadPico/,
             writes ~/Library/LaunchAgents/\(label).plist and starts it.
             --every defaults to \(defaultInterval) s and accepts \(intervalRange.lowerBound)–\(intervalRange.upperBound). --dry-run only prints the plist.
+            It sends a 16-level grayscale PNG by default; --1bpp switches to monochrome.
             The job never writes flash: it does not pass --persist. For a frame that survives
             reboots, send one --persist update by hand.
 
@@ -92,7 +97,7 @@ enum ScheduleCommand {
         var host: String?
         var specPath: String?
         var interval = defaultInterval
-        var usePNG = false
+        var useBitmap = false
         var dryRun = false
 
         var index = 0
@@ -113,8 +118,12 @@ enum ScheduleCommand {
                     fail("--every 需要 \(intervalRange.lowerBound)–\(intervalRange.upperBound) 的秒数 / needs seconds in range")
                 }
                 interval = seconds
+            case "--1bpp", "--mono":
+                useBitmap = true
             case "--png":
-                usePNG = true
+                // 兼容旧脚本；PNG 已是默认。
+                // Kept for older scripts; PNG is the default now.
+                useBitmap = false
             case "--dry-run":
                 dryRun = true
             default:
@@ -141,7 +150,7 @@ enum ScheduleCommand {
             host: host,
             spec: specURL,
             interval: interval,
-            usePNG: usePNG,
+            useBitmap: useBitmap,
             binary: installedBinary
         )
         let data: Data
@@ -190,7 +199,7 @@ enum ScheduleCommand {
         }
 
         print("已安装并启动 / installed and started: \(plistURL.path)")
-        print("每 \(interval) 秒刷新 / refreshes every \(interval)s: \(host) <- \(specURL.path)\(usePNG ? " (PNG)" : " (1bpp)")")
+        print("每 \(interval) 秒刷新 / refreshes every \(interval)s: \(host) <- \(specURL.path)\(useBitmap ? " (1bpp)" : " (PNG)")")
         print("日志 / log: \(logURL.path)")
         print("设备需要停留在「画布」页；离开页面服务会停止。/ Keep the device on the Canvas page; leaving it stops the service.")
     }
@@ -199,11 +208,11 @@ enum ScheduleCommand {
         host: String,
         spec: URL,
         interval: Int,
-        usePNG: Bool,
+        useBitmap: Bool,
         binary: URL
     ) -> [String: Any] {
         var program = [binary.path, "dashboard", host, spec.path]
-        if usePNG { program.append("--png") }
+        if useBitmap { program.append("--1bpp") }
         return [
             "Label": label,
             "ProgramArguments": program,

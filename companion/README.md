@@ -7,7 +7,7 @@ The Mac companion (and later iOS): render images or a task board and push them t
 | --- | --- |
 | `ReadPicoKit/` | 本地 Swift Package：协议、上传、状态、发现、图片处理与看板渲染 / local Swift package: protocol, upload, state, discovery, image work and dashboard rendering |
 | `ReadPicoKit/Sources/readpico-cli/` | `readpico-canvas` 命令行，也是定时任务的入口 / CLI and the scheduled-task entry point |
-| `mac/` | SwiftUI 菜单栏 App / SwiftUI menu bar app |
+| `mac/` | SwiftUI 菜单栏 App 与可视化看板编辑器 / SwiftUI menu bar app and visual board editor |
 | `examples/dashboard.json` | 看板示例 / sample task board |
 
 协议契约见 [docs/PROTOCOL.md](../docs/PROTOCOL.md)。
@@ -34,12 +34,15 @@ xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -config
 
 - **选择图片…**：发送任意图片。
 - **发送剪贴板**：发送剪贴板里的图片，或 Finder 里复制的图片文件。
-- **发送看板…**：选择一个看板 JSON，渲染成文字卡片与列表后发送。
+- **编辑看板…**：打开可视化看板编辑器，增删任务、勾选完成项、编辑卡片与标题；右侧 684 × 1216 实时预览，可在「适应窗口」与「1:1」之间切换；编辑内容自动保存在本机，也可导入/导出 JSON。
+- **发送看板…**：选择一个看板 JSON，渲染成文字卡片与列表后直接发送（默认 16 级灰阶 PNG）。
 - **重启后仍显示**：请求设备把这一帧写入 `canvas` 分区。
-- **极速黑白 (1bpp)**：预抖动直传，更快；照片建议关闭以保留 16 级灰阶。
+- **极速黑白 (1bpp)**：预抖动直传，更快；照片建议关闭以保留 16 级灰阶。编辑器里另有独立的 1bpp 开关。
 
-Enter the device address once (discovery fills it), then pick an image, send the clipboard, or send a dashboard JSON.
-“重启后仍显示” asks the device to keep the frame across reboots; “极速黑白 (1bpp)” uses the faster direct frame.
+Enter the device address once (discovery fills it), then pick an image, send the clipboard, open the visual board editor, or send a dashboard JSON directly. The editor autosaves locally and shows a live 684 × 1216 preview with fit / 1:1 zoom. “重启后仍显示” asks the device to keep the frame across reboots; “极速黑白 (1bpp)” is for images.
+
+编辑器内容默认保存在 `~/Library/Application Support/ReadPico/dashboard-editor.json`；用「导出 JSON…」可以生成给定时任务使用的 spec 文件。
+The editor autosaves to `~/Library/Application Support/ReadPico/dashboard-editor.json`; use “导出 JSON…” to produce a spec file for scheduled runs.
 
 ## 命令行 / CLI
 
@@ -53,20 +56,20 @@ swift run readpico-canvas send <设备IP> <图片> [--png] [--persist]
 swift run readpico-canvas state <设备IP>
 swift run readpico-canvas discover 5
 
-# 看板：默认 1bpp；--png 改用 PNG；--preview 额外写本地预览
+# 看板：默认 16 级灰阶 PNG；--1bpp 改用黑白直传；--preview 额外写本地预览
 swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json --preview /tmp/board.png
 
 # 只渲染预览，不联网
 swift run readpico-canvas dashboard ../examples/dashboard.json --render --preview /tmp/board.png
 
-# 定时刷新（launchd，用户登录期间运行）
+# 定时刷新（launchd，用户登录期间运行；默认 PNG，--1bpp 可选）
 swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300
 swift run readpico-canvas schedule status
 swift run readpico-canvas schedule remove
 ```
 
-`dashboard` 在 `updated` 为空时自动填入当前时间；`--persist` 只影响本次发送。
-When `updated` is empty, `dashboard` fills the current time; `--persist` only affects that one send.
+`dashboard` 在 `updated` 为空时自动填入当前时间；`--persist` 只影响本次发送。旧脚本里的 `--png` 仍可用，等同于默认行为。
+When `updated` is empty, `dashboard` fills the current time; `--persist` only affects that one send. The old `--png` flag still works and matches the default.
 
 ## 看板 JSON / Dashboard JSON
 
@@ -126,8 +129,8 @@ The full sample is [`examples/dashboard.json`](examples/dashboard.json).
   An unknown `type` falls back to `text` and never fails the page.
 - 内容过高时按 6 档缩小字号；仍放不下会裁切，并在底部盖一条“内容超出”的提示。
   Tall content steps through six type scales; if it still does not fit, it is clipped with an overflow notice at the bottom.
-- 画布是 684 × 1216 竖版；看板只用黑白与少量灰线，1bpp 与 PNG 都可用。
-  The canvas is 684 × 1216 portrait. The board uses black, white and a few gray lines, so both 1bpp and PNG work.
+- 画布是 684 × 1216 竖版；看板只用黑白与少量灰线。默认 16 级灰阶 PNG，灰字最清晰；`--1bpp` 更快，但灰字与细线会变成点阵。
+  The canvas is 684 × 1216 portrait. The board uses black, white and a few gray lines. The default 16-level grayscale PNG keeps gray text crisp; `--1bpp` is faster but turns grays and hairlines into dots.
 
 ## 定时刷新 / Scheduled refresh
 
@@ -142,7 +145,7 @@ The full sample is [`examples/dashboard.json`](examples/dashboard.json).
 | 选项 / Option | 默认 / Default | 说明 / Meaning |
 | --- | --- | --- |
 | `--every` | 300 秒 / s | 刷新间隔，范围 60–86400 秒 / refresh interval, 60–86400 s |
-| `--png` | 关 / off | 改发 16 级灰阶 PNG / send grayscale PNG instead of 1bpp |
+| `--1bpp` | 关 / off | 改发黑白直传帧；默认仍是 16 级灰阶 PNG / send the monochrome direct frame; the default stays grayscale PNG |
 | `--dry-run` | 关 / off | 只打印 plist，不写入也不启动 / print the plist without writing or starting |
 
 注意事项 / Notes:

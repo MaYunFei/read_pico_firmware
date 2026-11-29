@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：readpico-canvas 命令行。send 默认预抖动 1bpp 直传，`--png` 走兼容的 PNG
- * 路径，`--persist` 请求设备重启后保留；dashboard 把 JSON 看板渲染后推送，
- * schedule 用 launchd 定时跑 dashboard；state 读设备状态，discover 用 mDNS 列设备。
- * 菜单栏 App 复用同一个 Kit。
+ * 路径，`--persist` 请求设备重启后保留；dashboard 把 JSON 看板渲染成 16 级灰阶
+ * PNG 后推送（`--1bpp` 改用黑白直传），schedule 用 launchd 定时跑 dashboard；
+ * state 读设备状态，discover 用 mDNS 列设备。菜单栏 App 复用同一个 Kit。
  *
  * English: readpico-canvas command line. `send` uses the pre-dithered 1bpp direct
  * frame by default; `--png` keeps the compatible PNG path and `--persist` asks the
  * device to keep the frame across reboots. `dashboard` renders and pushes a JSON
- * task board, and `schedule` runs it on a launchd timer. `state` reads device
- * status and `discover` lists devices over mDNS; the menu bar app reuses the same kit.
+ * task board as a 16-level grayscale PNG (`--1bpp` switches to monochrome), and
+ * `schedule` runs it on a launchd timer. `state` reads device status and `discover`
+ * lists devices over mDNS; the menu bar app reuses the same kit.
  *
  * 冻结：不内置设备地址或凭据。
  * Frozen: No built-in device address or credentials.
@@ -27,9 +28,9 @@ struct ReadPicoCanvasCLI {
             """
             用法 / usage:
               readpico-canvas send <设备地址或IP / host or IP> <图片 / image> [--png] [--persist]
-              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--png] [--persist] [--preview <PNG>]
+              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--1bpp] [--persist] [--preview <PNG>]
               readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>]
-              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--png] [--dry-run]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--1bpp] [--dry-run]
               readpico-canvas schedule status
               readpico-canvas schedule remove
               readpico-canvas state <设备地址或IP>
@@ -38,9 +39,12 @@ struct ReadPicoCanvasCLI {
             send 默认发送 1bpp 直传；--png 改用 PNG。--persist 要求设备重启后仍显示。
             send uses a 1bpp direct frame by default; --png uses PNG. --persist keeps the frame across reboots.
 
-            dashboard 默认也发 1bpp；--render 只生成本地预览，不联网。schedule 不加 --persist，避免每次刷新都写闪存。
-            dashboard also sends 1bpp by default; --render only writes a local preview and never uses the network.
-            schedule never passes --persist, so periodic refreshes do not wear the canvas partition.
+            dashboard 默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。--render 只生成本地预览，不联网。
+            schedule 默认也跟随 PNG；--1bpp 才发黑白。schedule 不加 --persist，避免每次刷新都写闪存。
+            dashboard sends a 16-level grayscale PNG by default; --1bpp uses the monochrome frame.
+            --render only writes a local preview and never uses the network. schedule follows the PNG
+            default too; --1bpp opts into monochrome. schedule never passes --persist, so periodic
+            refreshes do not wear the canvas partition.
 
             """.utf8
         ))

@@ -186,8 +186,8 @@ The companion keys its indicator off `ready`: `true` means uploads work; a faile
    `POST` to `http://<device IP>/image` with `Content-Length`; add `X-Canvas-Persist: 1` to keep the frame across reboots.
 4. 读响应正文；非 200 时把状态码和正文原样报给用户。
    Read the body; on non-200, surface the status and body to the user unchanged.
-5. 任务看板由配套端把 JSON 渲染成 684 × 1216 的 PNG 或 1bpp，再按上面的接口发送；设备不需要知道看板结构，也没有新增端点。
-   The companion renders a task-board JSON into a 684 × 1216 PNG or 1bpp frame and sends it through the endpoint above; the device does not know the board structure and there is no new endpoint.
+5. 任务看板由配套端把 JSON 渲染成 684 × 1216 的 16 级灰阶 PNG（可选 1bpp），再按上面的接口发送；设备不需要知道看板结构，也没有新增端点。配套端默认 PNG，`--1bpp` 才改黑白。
+   The companion renders a task-board JSON into a 684 × 1216 16-level grayscale PNG (or an optional 1bpp frame) and sends it through the endpoint above; the device does not know the board structure and there is no new endpoint. The companion defaults to PNG and only uses monochrome with `--1bpp`.
 
 命令行 / CLI:
 

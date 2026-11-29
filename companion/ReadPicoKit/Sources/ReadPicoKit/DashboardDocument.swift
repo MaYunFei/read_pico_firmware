@@ -53,7 +53,9 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
     }
 
     /// 一个区块 / one block.
-    public struct Block: Codable, Equatable, Sendable {
+    public struct Block: Codable, Equatable, Identifiable, Sendable {
+        /// 编辑期身份，不参与 JSON / editing identity; never encoded to JSON.
+        public let id = UUID()
         /// 区块类型；未知值按 `text` 处理 / block kind; unknown values render as `text`.
         public var type: String
         /// 区块小标题，可选 / optional section heading.
@@ -74,10 +76,21 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
             self.body = body
             self.items = items
         }
+
+        /// 身份只服务列表编辑；内容相等即相等。
+        /// Identity exists for list editing; equality compares content only.
+        public static func == (lhs: Block, rhs: Block) -> Bool {
+            lhs.type == rhs.type
+                && lhs.heading == rhs.heading
+                && lhs.body == rhs.body
+                && lhs.items == rhs.items
+        }
     }
 
     /// 清单或卡片的一条 / one checklist row or card.
-    public struct Item: Codable, Equatable, Sendable {
+    public struct Item: Codable, Equatable, Identifiable, Sendable {
+        /// 编辑期身份，不参与 JSON / editing identity; never encoded to JSON.
+        public let id = UUID()
         /// 主文字 / primary text.
         public var text: String
         /// 次要说明，可选；清单里显示在右侧 / optional detail; shown on the right in lists.
@@ -97,6 +110,15 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
             self.detail = detail
             self.status = status
             self.done = done
+        }
+
+        /// 身份只服务列表编辑；内容相等即相等。
+        /// Identity exists for list editing; equality compares content only.
+        public static func == (lhs: Item, rhs: Item) -> Bool {
+            lhs.text == rhs.text
+                && lhs.detail == rhs.detail
+                && lhs.status == rhs.status
+                && lhs.done == rhs.done
         }
     }
 

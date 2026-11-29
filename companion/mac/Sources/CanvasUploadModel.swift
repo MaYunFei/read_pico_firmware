@@ -57,6 +57,16 @@ final class CanvasUploadModel: ObservableObject {
         }
     }
 
+    /// 一次已完成准备的上传 / one upload prepared for the wire.
+    private struct PreparedUpload: Sendable {
+        /// PNG 或 1bpp 直传帧 / PNG bytes or a 1bpp direct frame.
+        let payload: Data
+        /// `payload` 是否为 1bpp 直传帧 / whether `payload` is a 1bpp direct frame.
+        let isBitmap: Bool
+        /// 设备只接受 PNG 时的回退渲染 / fallback used when the device only accepts PNG.
+        let fallbackPNG: (@Sendable () throws -> Data)?
+    }
+
     private static let hostKey = "canvas.deviceHost"
     private static let persistKey = "canvas.persist"
     private static let fastMonoKey = "canvas.fastMono1bpp"
@@ -196,24 +206,72 @@ final class CanvasUploadModel: ObservableObject {
         }
     }
 
-    /// 读取看板 JSON，渲染成文字卡片后走同一发送流程。
-    /// Read a dashboard JSON, render its cards and lists, then reuse the normal send path.
+    /// 读取看板 JSON，渲染成 16 级灰阶 PNG 后发送；与编辑器共用渲染路径。
+    /// Read a dashboard JSON, render it as a 16-level grayscale PNG, and send it; shares the editor path.
     func sendDashboard(at url: URL) {
         guard !isBusy else { return }
         do {
-            var document = try DashboardDocument.decode(Data(contentsOf: url))
-            if document.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
-                document.updated = DashboardDocument.timestamp()
-            }
-            let png = try DashboardRenderer().renderPNG(document)
-            send(data: png, source: "看板 \(url.lastPathComponent)")
+            let document = try DashboardDocument.decode(Data(contentsOf: url))
+            sendDashboardDocument(document, bitmap: false, source: "看板 \(url.lastPathComponent)")
         } catch {
             fail(Self.describe(error))
         }
     }
 
+    /// 发送编辑器里的看板；`bitmap` 为真时走 1bpp 直传。
+    /// Send the editor's dashboard; `bitmap` selects the 1bpp direct frame.
+    func sendDashboardDocument(_ document: DashboardDocument, bitmap: Bool, source: String) {
+        var stamped = document
+        if stamped.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            stamped.updated = DashboardDocument.timestamp()
+        }
+        let output = stamped
+        upload(source: source) {
+            let renderer = DashboardRenderer()
+            if bitmap {
+                return PreparedUpload(
+                    payload: try renderer.renderBitmap(output),
+                    isBitmap: true,
+                    fallbackPNG: { try renderer.renderPNG(output) }
+                )
+            }
+            return PreparedUpload(
+                payload: try renderer.renderPNG(output),
+                isBitmap: false,
+                fallbackPNG: nil
+            )
+        }
+    }
+
     /// 发送内存里的图片数据，拖拽入口用。/ Send in-memory image data; used by drag and drop.
     func send(data: Data, source: String) {
+        let fastMono = self.fastMono
+        upload(source: source) {
+            if fastMono {
+                // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
+                // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
+                return PreparedUpload(
+                    payload: try ImagePreparer().prepareBitmap(data: data),
+                    isBitmap: true,
+                    fallbackPNG: { try ImagePreparer().prepare(data: data) }
+                )
+            }
+            // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
+            // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
+            return PreparedUpload(
+                payload: try ImagePreparer().prepare(data: data),
+                isBitmap: false,
+                fallbackPNG: nil
+            )
+        }
+    }
+
+    /// 一次发送的公共流程：准备、上传、415 回退、结果与图标。
+    /// Shared send flow: prepare, upload, 415 fallback, result and icon.
+    private func upload(
+        source: String,
+        prepare: @escaping @Sendable () throws -> PreparedUpload
+    ) {
         guard !isBusy else { return }
         let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else {
@@ -225,41 +283,34 @@ final class CanvasUploadModel: ObservableObject {
         setIcon(.busy)
         let client = self.client
         let persist = self.persist
-        let fastMono = self.fastMono
         sendTask = Task { [weak self] in
             do {
                 let started = Date()
-                var bytes = 0
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    try prepare()
+                }.value
+                guard !Task.isCancelled else { return }
+                self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: prepared.payload.count))…")
+                var bytes = prepared.payload.count
                 let response: CanvasResponse
-                if fastMono {
-                    // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
-                    // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
-                    let bitmap = try await Task.detached(priority: .userInitiated) {
-                        try ImagePreparer().prepareBitmap(data: data)
-                    }.value
-                    guard !Task.isCancelled else { return }
-                    self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: bitmap.count))…")
-                    bytes = bitmap.count
+                if prepared.isBitmap {
                     do {
-                        response = try await client.send(bitmap: bitmap, to: target, persist: persist)
+                        response = try await client.send(bitmap: prepared.payload, to: target, persist: persist)
                     } catch CanvasError.badStatus(415, _) {
+                        // 旧固件只接受 PNG：用同一份内容重新渲染。
+                        // Older firmware only accepts PNG: re-render the same content.
+                        guard let fallback = prepared.fallbackPNG else {
+                            throw CanvasError.badStatus(415, "device rejected 1bpp")
+                        }
                         self?.phase = .busy("设备只接受 PNG，正在改用 PNG…")
                         let png = try await Task.detached(priority: .userInitiated) {
-                            try ImagePreparer().prepare(data: data)
+                            try fallback()
                         }.value
                         bytes = png.count
                         response = try await client.send(image: png, to: target, persist: persist)
                     }
                 } else {
-                    // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
-                    // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
-                    let png = try await Task.detached(priority: .userInitiated) {
-                        try ImagePreparer().prepare(data: data)
-                    }.value
-                    guard !Task.isCancelled else { return }
-                    self?.phase = .busy("正在发送 \(Self.sizeText(byteCount: png.count))…")
-                    bytes = png.count
-                    response = try await client.send(image: png, to: target, persist: persist)
+                    response = try await client.send(image: prepared.payload, to: target, persist: persist)
                 }
                 let milliseconds = Int(Date().timeIntervalSince(started) * 1000)
                 guard !Task.isCancelled else { return }

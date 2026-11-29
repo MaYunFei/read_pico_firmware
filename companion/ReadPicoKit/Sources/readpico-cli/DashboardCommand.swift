@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：`readpico-canvas dashboard`。读取一份 JSON 看板，渲染成卡片/列表，
- * 本地预览或通过既有 POST /image 推送。`--render` 只出预览，不联网。
+ * 本地预览或通过既有 POST /image 推送。默认发送 16 级灰阶 PNG，`--1bpp` 改用
+ * 预抖动黑白直传；`--render` 只出预览，不联网。
  *
  * English: `readpico-canvas dashboard`. Read a JSON task board, render it into
  * cards or lists, and either write a local preview or push it through the
- * existing POST /image. `--render` writes a preview and never uses the network.
+ * existing POST /image. It sends a 16-level grayscale PNG by default; `--1bpp`
+ * switches to the pre-dithered direct frame, and `--render` never uses the network.
  *
  * 冻结：不新增协议字段；看板只在客户端渲染，设备仍按 docs/PROTOCOL.md 接收图片。
  * Frozen: No new protocol fields; the board is rendered on the client and the
@@ -22,14 +24,16 @@ enum DashboardCommand {
         FileHandle.standardError.write(Data(
             """
             用法 / usage:
-              readpico-canvas dashboard <设备地址或IP / host> <看板 JSON> [--png] [--persist] [--preview <PNG>]
+              readpico-canvas dashboard <设备地址或IP / host> <看板 JSON> [--1bpp] [--persist] [--preview <PNG>]
               readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>]
 
-            默认发送 1bpp 直传；--png 改用 16 级灰阶 PNG。--preview 额外写一份本地 PNG。
-            --render 只写预览，不访问设备。JSON 里的 updated 为空时自动填当前时间。
-            Sends a 1bpp direct frame by default; --png uses 16-level grayscale PNG.
-            --preview also writes a local PNG. --render only writes the preview and
-            never contacts the device; an empty updated label is filled with the current time.
+            默认发送 16 级灰阶 PNG；--1bpp（或 --mono）改用极速黑白直传。
+            --preview 额外写一份本地 PNG；--render 只写预览，不访问设备。
+            JSON 里的 updated 为空时自动填当前时间。
+            Sends a 16-level grayscale PNG by default; --1bpp (or --mono) uses the
+            fast monochrome direct frame. --preview also writes a local PNG; --render
+            only writes the preview and never contacts the device. An empty updated
+            label is filled with the current time.
 
             示例 / example:
               readpico-canvas dashboard readpico.local companion/examples/dashboard.json --preview /tmp/board.png
@@ -41,7 +45,7 @@ enum DashboardCommand {
 
     static func run(_ arguments: [String]) async -> Never {
         var positionals: [String] = []
-        var usePNG = false
+        var useBitmap = false
         var persist = false
         var renderOnly = false
         var previewPath: String?
@@ -50,8 +54,12 @@ enum DashboardCommand {
         while index < arguments.count {
             let argument = arguments[index]
             switch argument {
+            case "--1bpp", "--mono":
+                useBitmap = true
             case "--png":
-                usePNG = true
+                // 兼容旧脚本；PNG 已是默认。
+                // Kept for older scripts; PNG is the default now.
+                useBitmap = false
             case "--persist":
                 persist = true
             case "--render":
@@ -119,24 +127,24 @@ enum DashboardCommand {
 
         let payload: Data
         let kind: String
-        if usePNG {
-            payload = png
-            kind = "PNG"
-        } else {
+        if useBitmap {
             do {
                 payload = try renderer.renderBitmap(document)
             } catch {
                 fail("\(error)")
             }
             kind = "1bpp"
+        } else {
+            payload = png
+            kind = "16 级灰阶 PNG / 16-level grayscale PNG"
         }
         print("已转换 / prepared: \(CanvasProtocol.width)x\(CanvasProtocol.height) \(kind), \(payload.count) 字节 / bytes")
 
         let client = CanvasClient()
         do {
-            let response = usePNG
-                ? try await client.send(image: payload, to: host, persist: persist)
-                : try await client.send(bitmap: payload, to: host, persist: persist)
+            let response = useBitmap
+                ? try await client.send(bitmap: payload, to: host, persist: persist)
+                : try await client.send(image: payload, to: host, persist: persist)
             print("设备已接收 / device: \(response.body.trimmingCharacters(in: .whitespacesAndNewlines))")
             exit(0)
         } catch {

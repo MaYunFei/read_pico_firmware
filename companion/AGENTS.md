@@ -8,7 +8,7 @@ Conventions for the companion side (Mac, later iOS). Firmware rules live in the 
 | 路径 / Path | 职责 / Role |
 | --- | --- |
 | `ReadPicoKit/` | 本地 Swift Package：`ReadPicoKit` 库（协议、上传、状态、发现、图片处理、看板渲染）、`readpico-cli`、`ReadPicoKitTests` / local Swift package: `ReadPicoKit` (protocol, upload, state, discovery, image work, dashboard rendering), `readpico-cli`, `ReadPicoKitTests` |
-| `mac/` | SwiftUI 菜单栏 App：`ReadPicoApp.xcodeproj` 引用 `../ReadPicoKit`；`project.yml` 是 xcodegen 源文件，工程文件一并入库 / SwiftUI menu bar app: `ReadPicoApp.xcodeproj` references `../ReadPicoKit`; `project.yml` is the xcodegen source and the generated project is committed |
+| `mac/` | SwiftUI 菜单栏 App：`ReadPicoApp.xcodeproj` 引用 `../ReadPicoKit`；含可视化看板编辑器与 684×1216 实时预览。`project.yml` 是 xcodegen 源文件，工程文件一并入库 / SwiftUI menu bar app with a visual board editor and live 684x1216 preview: `ReadPicoApp.xcodeproj` references `../ReadPicoKit`; `project.yml` is the xcodegen source and the generated project is committed |
 | `examples/` | 可直接发到设备的示例内容，目前是看板 JSON / sample content that can be sent as-is, currently the dashboard JSON |
 | `ios/` | 暂不创建；未来新建工程引用同一个 Package |
 
@@ -21,6 +21,8 @@ The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md); usage lives 
   `ReadPicoKit` owns protocol, upload, status, discovery, image preparation and dashboard rendering only; **no AppKit, no UI, no device paths**.
 - 界面代码只放在 `mac/`（以及未来的 `ios/`）。
   UI code stays in `mac/` (and a future `ios/`).
+- 看板编辑器状态在 `mac/` 的 `DashboardEditorModel`，自动保存到 `~/Library/Application Support/ReadPico/`；预览与发送都调用同一个 `DashboardRenderer`，编辑器不另写排版。
+  Board editor state lives in `mac/` as `DashboardEditorModel` and autosaves under `~/Library/Application Support/ReadPico/`; preview and send call the same `DashboardRenderer`, never a second layout.
 - 命令行不是一次性代码：它复用 `ReadPicoKit`，也是看板定时任务的入口；launchd 调度只在 CLI 里，不进 Kit。
   The CLI is not throwaway: it reuses `ReadPicoKit` and is the entry point for scheduled dashboard tasks; launchd scheduling stays in the CLI, not the kit.
 
@@ -35,9 +37,9 @@ swift run readpico-canvas send <设备IP> <图片> --persist # 重启后保留 /
 swift run readpico-canvas send <设备IP> <图片> --png     # 兼容 PNG / compatible PNG
 swift run readpico-canvas state <设备IP>
 swift run readpico-canvas discover 5
-swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json [--png] [--preview /tmp/board.png]
+swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json [--1bpp] [--preview /tmp/board.png]
 swift run readpico-canvas dashboard ../examples/dashboard.json --render --preview /tmp/board.png
-swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300
+swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300 [--1bpp]
 swift run readpico-canvas schedule status
 swift run readpico-canvas schedule remove
 ```

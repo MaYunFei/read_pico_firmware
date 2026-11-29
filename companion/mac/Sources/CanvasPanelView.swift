@@ -129,12 +129,12 @@ struct CanvasPanelView: View {
                 }
             }
             HStack(spacing: 8) {
+                Button("编辑看板…") { openEditor() }
+                    .disabled(model.isBusy)
+                    .help("打开可视化编辑器，实时预览 684×1216 画布后发送")
                 Button("发送看板…") { chooseDashboard() }
                     .disabled(model.isBusy)
                     .help("选择一个看板 JSON，渲染成文字卡片与列表后发送")
-                Text("JSON 看板")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -263,6 +263,11 @@ struct CanvasPanelView: View {
         panel.prompt = "发送看板"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.sendDashboard(at: url)
+    }
+
+    private func openEditor() {
+        openWindow(id: "dashboard-editor")
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
