@@ -55,6 +55,18 @@
 #define LISTEN_PX_MAX 72
 #define LISTEN_STATUS_H 52
 
+// 跟读布局从顶边 24 起步，让正文占满标题与底栏之间的整块高度。
+// The reading layout starts 24px from the top so the text fills the whole band between title and bar.
+#define LISTEN_READING_TOP 24
+// 浮层工具条：2×2 按钮网格，面板顶到状态栏上方。
+// Overlay toolbar: a 2x2 button grid; the panel ends just above the status bar.
+#define LISTEN_TOOL_COLS 2
+#define LISTEN_TOOL_ROWS 2
+#define LISTEN_TOOL_COUNT (LISTEN_TOOL_COLS * LISTEN_TOOL_ROWS)
+// 面板顶部三条提示文字占的高度：分隔线留白 + 3 行小字。
+// Head height of the panel: rule spacing plus three small-text lines.
+#define LISTEN_TOOL_HEAD_H 112
+
 #define MAX_HTTP_HEADER 16384
 #define MAX_LISTEN_FRAME 65536
 
@@ -448,6 +460,7 @@ static size_t s_page;
 static size_t s_sentence;
 static bool s_playing;
 static bool s_follow = true;
+static bool s_toolbar;
 static bool s_text_ready;
 static bool s_connected;
 static unsigned s_frames;
@@ -466,17 +479,49 @@ static int64_t now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static bool reading_mode(void) {
+    return s_chapter.text && book_layout_page_count() > 0;
+}
+
+// 跟读正文的固定矩形；排版与绘制共用。
+// Fixed reading rect shared by layout and drawing.
+static EpdRect reading_rect(void) {
+    return (EpdRect){UI_MARGIN, LISTEN_READING_TOP, ui_content_width(),
+                     UI_BAR_TOP - 8 - LISTEN_READING_TOP};
+}
+
 static EpdRect body_rect(void) {
+    if (reading_mode()) return reading_rect();
     int bottom = UI_BAR_TOP - 8 - LISTEN_STATUS_H;
     return (EpdRect){UI_MARGIN, UI_CONTENT_TOP, ui_content_width(), bottom - UI_CONTENT_TOP};
 }
 
 static EpdRect status_rect(void) {
+    if (reading_mode()) return ui_bar_rect(0, 1);
     return (EpdRect){UI_MARGIN, UI_BAR_TOP - 8 - LISTEN_STATUS_H, ui_content_width(), LISTEN_STATUS_H};
 }
 
+// 等待页保留底部两格大按钮；跟读页把它们收进浮层工具条。
+// The waiting page keeps the two bottom cells; the reading page moves them into the overlay toolbar.
 static EpdRect play_rect(void) { return ui_bar_rect(0, 2); }
 static EpdRect full_rect(void) { return ui_bar_rect(1, 2); }
+
+static EpdRect toolbar_panel(void) {
+    int height = LISTEN_TOOL_HEAD_H + LISTEN_TOOL_ROWS * UI_BTN_H +
+                 (LISTEN_TOOL_ROWS - 1) * UI_GAP + UI_PAD;
+    return (EpdRect){UI_MARGIN - 8, UI_BAR_TOP - 8 - height, ui_content_width() + 16, height};
+}
+
+static EpdRect tool_rect(int i) {
+    return ui_grid_rect(i % LISTEN_TOOL_COLS, LISTEN_TOOL_COLS, i / LISTEN_TOOL_COLS,
+                        toolbar_panel().y + LISTEN_TOOL_HEAD_H, UI_BTN_H);
+}
+
+static int tool_hit(int x, int y) {
+    for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
+        if (ui_rect_hit(tool_rect(i), (uint16_t)x, (uint16_t)y)) return i;
+    return -1;
+}
 
 static void copy_str(char* dst, size_t cap, const char* src) {
     if (!cap) return;
@@ -605,18 +650,55 @@ static void status_line(char* out, size_t cap) {
 static void draw_status(uint8_t* fb) {
     char text[192];
     status_line(text, sizeof(text));
-    bool tappable = s_chapter.text && !s_follow && book_layout_page_count();
+    bool tappable = reading_mode() && !s_follow;
     int px = tappable ? UI_PX_BTN : UI_PX_CAPTION;
-    fit_text(text, px, ui_content_width() - 2 * UI_PAD);
+    int width = reading_mode() ? status_rect().width : ui_content_width();
+    fit_text(text, px, width - 2 * UI_PAD);
     if (tappable) ui_draw_button(fb, status_rect(), text, false);
     else ui_text_vc(fb, UI_MARGIN, status_rect().y + status_rect().height / 2,
                     px, text, EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static const char* tool_label(int i) {
+    switch (i) {
+        case 0: return s_playing ? "暂停" : "播放";
+        case 1: return "重绘";
+        case 2: return "字号 −";
+        default: return "字号 +";
+    }
+}
+
+// 浮层面板画在状态栏上方；整块先刷白，避免正文透色。
+// The overlay panel sits above the status bar; wipe it first so body text cannot show through.
+static void draw_toolbar(uint8_t* fb) {
+    EpdRect panel = toolbar_panel();
+    ui_clear_rect_fast(fb, (EpdRect){panel.x, panel.y - 16, panel.width, panel.height + 16});
+    epd_fill_rect((EpdRect){panel.x, panel.y - 16, panel.width, 8}, UI_GRAY_LIGHT, fb);
+    ui_hairline(fb, panel.y - 8, panel.x, panel.width, UI_GRAY_BLACK);
+
+    char line[200];
+    copy_str(line, sizeof(line), subtitle_text());
+    fit_text(line, UI_PX_CAPTION, panel.width - 2 * UI_PAD);
+    ui_text(fb, UI_MARGIN, panel.y + 8, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text(fb, UI_MARGIN, panel.y + 42, UI_PX_CAPTION,
+            "KEY1 上页 / KEY2 播放暂停 / KEY3 下页", EPD_DRAW_ALIGN_LEFT, false);
+    snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px", s_px);
+    ui_text(fb, UI_MARGIN, panel.y + 76, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+    for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
+        ui_draw_button(fb, tool_rect(i), tool_label(i), false);
 }
 
 // 与 app_listen.c 的 render() 同序：整页重绘，调用方决定推哪块。
 // Same order as app_listen.c's render(): repaint the page; the caller picks what to push.
 static void render_locked(void) {
     ui_clear_page(s_fb);
+    if (reading_mode()) {
+        draw_body(s_fb);
+        draw_status(s_fb);
+        if (s_toolbar) draw_toolbar(s_fb);
+        draw_menu_handle(s_fb);
+        return;
+    }
     ui_draw_header(s_fb, "听书", subtitle_text());
     draw_body(s_fb);
     draw_status(s_fb);
@@ -942,6 +1024,23 @@ static void turn_page(int dir) {
     if (target == s_page) return;
     s_page = target;
     s_follow = false;
+    s_toolbar = false;
+}
+
+// 字号步进：虚拟屏没有设置存储，重排后保持当前页起点。
+// Step the font size; the virtual screen has no settings store, and relayout keeps the page start.
+static void change_px(int delta) {
+    if (!s_chapter.text) return;
+    int next = s_px + delta;
+    if (next < LISTEN_PX_MIN) next = LISTEN_PX_MIN;
+    if (next > LISTEN_PX_MAX) next = LISTEN_PX_MAX;
+    if (next == s_px) return;
+    size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_page) : 0;
+    s_px = next;
+    if (book_layout_build(s_chapter.text, s_chapter.text_len, reading_rect(), s_px))
+        s_page = book_layout_page_for_offset(offset);
+    s_text_ready = book_layout_page_count() > 0;
+    if (!s_text_ready) s_toolbar = false;
 }
 
 static void resume_follow(void) {
@@ -971,22 +1070,54 @@ static bool tap_body(int x, int y) {
 // Touch hit order matches app_listen.c's gesture_event().
 static void handle_tap(int x, int y) {
     char control[160] = {0};
+    bool repaint = true;
     pthread_mutex_lock(&s_state_mu);
-    if (ui_rect_hit(play_rect(), (uint16_t)x, (uint16_t)y)) {
-        if (s_chapter.id[0])
-            snprintf(control, sizeof(control),
-                     "{\"t\":\"control\",\"chapter_id\":\"%s\",\"action\":\"toggle\"}", s_chapter.id);
-    } else if (ui_rect_hit(full_rect(), (uint16_t)x, (uint16_t)y)) {
-        // 重绘：虚拟屏没有残影，重画一次即可 / Redraw: no ghosting on the virtual screen.
-    } else if (s_chapter.text && !s_follow && book_layout_page_count() &&
-               ui_rect_hit(status_rect(), (uint16_t)x, (uint16_t)y)) {
-        resume_follow();
+    if (s_toolbar) {
+        int id = tool_hit(x, y);
+        if (id == 0) {
+            if (s_chapter.id[0])
+                snprintf(control, sizeof(control),
+                         "{\"t\":\"control\",\"chapter_id\":\"%s\",\"action\":\"toggle\"}", s_chapter.id);
+            repaint = false;
+        } else if (id == 1) {
+            // 重绘：虚拟屏没有残影，收起工具条重画一次即可。
+            // Redraw: no ghosting on the virtual screen, so closing the toolbar and repainting is enough.
+            s_toolbar = false;
+        } else if (id >= 2) {
+            change_px(id == 2 ? -4 : 4);
+        } else if (ui_rect_hit(toolbar_panel(), (uint16_t)x, (uint16_t)y)) {
+            repaint = false;
+        } else {
+            s_toolbar = false;
+        }
+    } else if (!reading_mode()) {
+        if (ui_rect_hit(play_rect(), (uint16_t)x, (uint16_t)y)) {
+            if (s_chapter.id[0])
+                snprintf(control, sizeof(control),
+                         "{\"t\":\"control\",\"chapter_id\":\"%s\",\"action\":\"toggle\"}", s_chapter.id);
+        } else if (ui_rect_hit(full_rect(), (uint16_t)x, (uint16_t)y)) {
+            // 重绘：虚拟屏没有残影，重画一次即可 / Redraw: no ghosting on the virtual screen.
+        }
+    } else if (ui_rect_hit(status_rect(), (uint16_t)x, (uint16_t)y)) {
+        if (!s_follow) resume_follow();
+        else s_toolbar = true;
     } else if (ui_rect_hit(body_rect(), (uint16_t)x, (uint16_t)y)) {
         tap_body(x, y);
     }
-    render_locked();
+    if (repaint) render_locked();
     pthread_mutex_unlock(&s_state_mu);
     if (control[0]) ws_send_text(control);
+}
+
+// 长按正文呼出/收起工具条；设备端的 UI_GESTURE_LONG_PRESS 走同一条路径。
+// A long press on the body toggles the toolbar; the device's UI_GESTURE_LONG_PRESS takes the same path.
+static void handle_long_press(int x, int y) {
+    pthread_mutex_lock(&s_state_mu);
+    if (reading_mode() && ui_rect_hit(body_rect(), (uint16_t)x, (uint16_t)y)) {
+        s_toolbar = !s_toolbar;
+        render_locked();
+    }
+    pthread_mutex_unlock(&s_state_mu);
 }
 
 static void handle_key(int key) {
@@ -999,7 +1130,9 @@ static void handle_key(int key) {
             snprintf(control, sizeof(control),
                      "{\"t\":\"control\",\"chapter_id\":\"%s\",\"action\":\"toggle\"}", s_chapter.id);
     }
-    render_locked();
+    // 工具条打开时按键不改画面；状态等收起后整页重绘，与设备端一致。
+    // Keys do not repaint while the toolbar is open; state lands on the next full repaint, matching the device.
+    if (!s_toolbar) render_locked();
     pthread_mutex_unlock(&s_state_mu);
     if (control[0]) ws_send_text(control);
 }
@@ -1072,7 +1205,9 @@ static upload_result_t apply_chapter(const uint8_t* body, size_t len) {
     s_sentence = 0;
     s_playing = false;
     s_follow = true;
-    bool ok = book_layout_build(s_chapter.text, s_chapter.text_len, body_rect(), s_px);
+    s_toolbar = false;
+    // 新章一律按跟读矩形排版。/ Always lay out a new chapter with the reading rect.
+    bool ok = book_layout_build(s_chapter.text, s_chapter.text_len, reading_rect(), s_px);
     s_text_ready = ok && book_layout_page_count() > 0;
     if (ok) {
         ++s_frames;
@@ -1247,7 +1382,9 @@ static void apply_state_message(const char* json) {
     s_playing = playing;
     if (s_follow && book_layout_page_count())
         s_page = book_layout_page_for_offset(s_chapter.starts[index]);
-    render_locked();
+    // 工具条打开时不局部刷新，收起后整页重绘最新状态。
+    // Do not repaint while the toolbar is open; closing it redraws the latest state.
+    if (!s_toolbar) render_locked();
     pthread_mutex_unlock(&s_state_mu);
 }
 
@@ -1429,6 +1566,16 @@ static void route_debug_tap(int fd, const char* query) {
     reply_text(fd, 200, "OK", "ok\n");
 }
 
+static void route_debug_long_press(int fd, const char* query) {
+    char xs[16], ys[16];
+    if (!query_value(query, "x", xs, sizeof(xs)) || !query_value(query, "y", ys, sizeof(ys))) {
+        reply_text(fd, 400, "Bad Request", "x and y required\n");
+        return;
+    }
+    handle_long_press(atoi(xs), atoi(ys));
+    reply_text(fd, 200, "OK", "ok\n");
+}
+
 static void route_debug_key(int fd, const char* query) {
     char ks[16];
     if (!query_value(query, "k", ks, sizeof(ks))) {
@@ -1459,6 +1606,8 @@ static void handle_http(int fd, const request_t* req, const uint8_t* body, size_
         route_chapter(fd, req, body, len);
     } else if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/debug/tap") == 0) {
         route_debug_tap(fd, req->query);
+    } else if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/debug/long_press") == 0) {
+        route_debug_long_press(fd, req->query);
     } else if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/debug/key") == 0) {
         route_debug_key(fd, req->query);
     } else if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/debug/swipe") == 0) {

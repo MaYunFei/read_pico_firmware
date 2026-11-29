@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-29
 
+- 独立阅读器、iCloud 同步与听书沉浸模式（M6）：Mac 配套端升级为标准 Dock 窗口应用（「小纸 Pico 阅读器」），新增书架（默认通过 iCloud Drive 同步书籍与按书分文件进度）、三段式沉浸阅读器（可折叠目录、完整正文与插图、纯白/暖黄/夜间主题、字号行距调节、当前句柔和高亮跟随、点句跳转播放、macOS 媒体键控制）及 AirPlay 风格「投屏到小纸 Pico」控制，同时保留画布传图、看板编辑器与虚拟小纸屏；设备端「听书」页（及虚拟小纸屏）收到章节后自动切换全屏沉浸布局，隐藏顶部大标题与底部大按钮，长按正文或点击状态栏呼出浮层工具条（播放/暂停、重绘、字号 −/+）。
+  Standalone reader, iCloud sync and immersive Listen mode (M6): the Mac companion becomes a standard Dock app (“小纸 Pico 阅读器”) with a Shelf (syncing `.readerbook` packages and per-book progress via iCloud Drive by default), a three-pane reader (collapsible TOC, full text and illustrations, light/sepia/dark themes, font size and line spacing, soft sentence highlight follow, click-to-seek playback and macOS media keys) and an AirPlay-style cast popover, while keeping Canvas, Board editor and Virtual Screen; the device Listen page (and virtual screen) switches to a full-screen layout once a chapter arrives, hiding the header and bottom buttons behind a compact status bar and an overlay toolbar (play/pause, full refresh, font size −/+) triggered by long-pressing text or tapping the status bar.
+
 - 有声书播放器（M5-B）：Mac 菜单栏 App 新增「有声书播放器…」，支持打开 `.readerbook` 播放音频（`AVPlayer`）、章节列表与自动连播、倍速（`0.75×`～`2.0×`）、进度条拖拽与断点保存、播放期间阻止 Mac 休眠、断线自动重连；与设备「听书」页（或本地虚拟小纸屏）实时双向同步，支持设备上点击句子精确跳转和 KEY2 播放/暂停。
   Audiobook player (M5-B): the Mac menu bar app adds “有声书播放器…”, supporting `.readerbook` playback (`AVPlayer`), chapter list and auto-advance, playback speed (`0.75×`–`2.0×`), scrubbing with bookmark persistence, idle-sleep blocking while playing, and automatic reconnect; syncs bidirectionally with the device Listen page (or local Virtual Screen), including tap-to-seek and KEY2 play/pause.
 

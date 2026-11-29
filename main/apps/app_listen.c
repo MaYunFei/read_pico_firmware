@@ -4,13 +4,16 @@
  *
  * 中文：听书页。经 read_pico_listen 接收播放端推来的单章文字与当前句，用
  * book_layout 排版并整句反白；跟随播放自动翻页，手动翻页后停住，点句把序号
- * 发回播放端。页面不保存书、不播放音频、不写闪存。
+ * 发回播放端。收到正文后走全屏沉浸布局，底部只留一行状态，长按正文或点状态
+ * 栏呼出浮层工具条。页面不保存书、不播放音频、不写闪存。
  *
  * English: Listen page. Receives one chapter and the current sentence from the
  * player through read_pico_listen, paginates with book_layout and reverses the
  * whole current sentence. It follows playback, stops on manual page turns and
- * sends a tapped sentence index back to the player. It stores no book, plays no
- * audio and writes no flash.
+ * sends a tapped sentence index back to the player. Once text is ready it uses
+ * the full-height reading layout with a one-line status bar, and a long press on
+ * the body or a tap on the status bar opens the overlay toolbar. It stores no
+ * book, plays no audio and writes no flash.
  *
  * 冻结：render 只绘制；离页先停听书服务再释放正文；未配网只给引导，不开热点。
  * Frozen: render paints only; exit stops the listen service before freeing text;
@@ -42,6 +45,18 @@ static const char* TAG = "listen_page";
 #define LISTEN_POLL_MS 1000
 #define LISTEN_TIMEOUT_MS 15000
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+
+// 跟读布局从顶边 24 起步，让正文占满标题与底栏之间的整块高度。
+// The reading layout starts 24px from the top so the text fills the whole band between title and bar.
+#define LISTEN_READING_TOP 24
+// 浮层工具条：2×2 按钮网格，面板顶到状态栏上方。
+// Overlay toolbar: a 2x2 button grid; the panel ends just above the status bar.
+#define LISTEN_TOOL_COLS 2
+#define LISTEN_TOOL_ROWS 2
+#define LISTEN_TOOL_COUNT (LISTEN_TOOL_COLS * LISTEN_TOOL_ROWS)
+// 面板顶部三条提示文字占的高度：分隔线留白 + 3 行小字。
+// Head height of the panel: rule spacing plus three small-text lines.
+#define LISTEN_TOOL_HEAD_H 112
 
 // 一条已复制到页面的章节；text 由 book_layout 借用，释放前必须先清布局。
 // A chapter copied into the page; book_layout borrows text, so clear the layout before freeing.
@@ -76,6 +91,7 @@ static bool s_text_ready;
 static bool s_connected;
 static bool s_timeout;
 static bool s_layout_failed;
+static bool s_toolbar;
 static volatile unsigned s_page_cache;
 static volatile unsigned s_pages_cache = 1;
 static char s_font_path[192];
@@ -86,17 +102,51 @@ static void render(app_ctx_t* ctx, uint8_t* fb);
 
 /* ---- 布局尺寸 / Layout ---- */
 
+// 有正文且可排版时进入全屏跟读布局，否则保留标题与引导页。
+// Full-height reading layout once text is laid out; otherwise keep the header and guidance page.
+static bool reading_mode(void) {
+    return s_active.text && !s_layout_failed && book_layout_page_count() > 0;
+}
+
+// 跟读正文的固定矩形；排版与绘制共用，避免两种状态算成不同高度。
+// Fixed reading rect shared by layout and drawing, so both states cannot disagree on height.
+static EpdRect reading_rect(void) {
+    return (EpdRect){UI_MARGIN, LISTEN_READING_TOP, ui_content_width(),
+                     UI_BAR_TOP - 8 - LISTEN_READING_TOP};
+}
+
 static EpdRect body_rect(void) {
+    if (reading_mode()) return reading_rect();
     int bottom = UI_BAR_TOP - 8 - LISTEN_STATUS_H;
     return (EpdRect){UI_MARGIN, UI_CONTENT_TOP, ui_content_width(), bottom - UI_CONTENT_TOP};
 }
 
 static EpdRect status_rect(void) {
+    if (reading_mode()) return ui_bar_rect(0, 1);
     return (EpdRect){UI_MARGIN, UI_BAR_TOP - 8 - LISTEN_STATUS_H, ui_content_width(), LISTEN_STATUS_H};
 }
 
+// 等待页保留底部两格大按钮；跟读页把它们收进浮层工具条。
+// The waiting page keeps the two bottom cells; the reading page moves them into the overlay toolbar.
 static EpdRect play_rect(void) { return ui_bar_rect(0, 2); }
 static EpdRect full_rect(void) { return ui_bar_rect(1, 2); }
+
+static EpdRect toolbar_panel(void) {
+    int height = LISTEN_TOOL_HEAD_H + LISTEN_TOOL_ROWS * UI_BTN_H +
+                 (LISTEN_TOOL_ROWS - 1) * UI_GAP + UI_PAD;
+    return (EpdRect){UI_MARGIN - 8, UI_BAR_TOP - 8 - height, ui_content_width() + 16, height};
+}
+
+static EpdRect tool_rect(int i) {
+    return ui_grid_rect(i % LISTEN_TOOL_COLS, LISTEN_TOOL_COLS, i / LISTEN_TOOL_COLS,
+                        toolbar_panel().y + LISTEN_TOOL_HEAD_H, UI_BTN_H);
+}
+
+static int tool_hit(uint16_t x, uint16_t y) {
+    for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
+        if (ui_rect_hit(tool_rect(i), x, y)) return i;
+    return -1;
+}
 
 static void update_page_cache(void) {
     size_t pages = s_active.text ? book_layout_page_count() : 0;
@@ -207,9 +257,11 @@ static app_redraw_t adopt_chapter(void) {
     size_t count = next.count;
     listen_chapter_t old = s_active;
     bool had_layout = old.text && book_layout_page_count() > 0;
-    bool ok = book_layout_build(next.text, next.text_len, body_rect(), s_px);
+    // 新章一律按跟读矩形排版；此处 s_active 还是旧值，不能用 body_rect()。
+    // Always lay out a new chapter with the reading rect; s_active is still the old value here, so body_rect() would be wrong.
+    bool ok = book_layout_build(next.text, next.text_len, reading_rect(), s_px);
     if (!ok) {
-        bool restored = had_layout && book_layout_build(old.text, old.text_len, body_rect(), s_px);
+        bool restored = had_layout && book_layout_build(old.text, old.text_len, reading_rect(), s_px);
         chapter_free(&next);
         if (!restored) {
             chapter_free(&old);
@@ -217,6 +269,7 @@ static app_redraw_t adopt_chapter(void) {
             s_page = 0;
         }
         s_layout_failed = true;
+        s_toolbar = false;
         update_page_cache();
         read_pico_listen_notify_error(seq, "layout", restored ? "内存不足，保留上一章" : "排版失败，请重新上传本章");
         ESP_LOGW(TAG, "layout failed seq=%u restored=%d", seq, restored);
@@ -229,6 +282,7 @@ static app_redraw_t adopt_chapter(void) {
     s_sentence = 0;
     s_playing = false;
     s_follow = true;
+    s_toolbar = false;
     s_text_ready = true;
     s_layout_failed = false;
     copy_str(s_font_path, sizeof(s_font_path), ttf_font_path());
@@ -284,15 +338,18 @@ static app_redraw_t apply_state(app_ctx_t* ctx, unsigned sentence, bool playing,
         if (target != s_page) {
             s_page = target;
             update_page_cache();
-            return APP_REDRAW_PAGE;
+            return s_toolbar ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
         }
     }
+    // 工具条打开时不局部刷新，收起时整页重绘最新状态。
+    // While the toolbar is open, defer repainting; closing it redraws the latest state.
+    if (s_toolbar) return APP_REDRAW_NONE;
     if (!can_area) return APP_REDRAW_PAGE;
 
     bool has_new = has_range &&
                    book_layout_range_area(s_page, body_rect(), s_px, new_start, new_end, &new_area);
 
-    EpdRect area = ui_rect_union(status_rect(), play_rect());
+    EpdRect area = reading_mode() ? status_rect() : ui_rect_union(status_rect(), play_rect());
     if (has_old) area = ui_rect_union(area, old_area);
     if (has_new) area = ui_rect_union(area, new_area);
     return paint_area(ctx, area);
@@ -307,6 +364,29 @@ static app_redraw_t turn_page(int dir) {
     if (target == s_page) return APP_REDRAW_NONE;
     s_page = target;
     s_follow = false;
+    s_toolbar = false;
+    update_page_cache();
+    return APP_REDRAW_PAGE;
+}
+
+// 字号步进：持久化后按同一页起点重排；失败回到异常页。
+// Step the font size, persist it and relayout from the same page start; failure falls back to the error page.
+static app_redraw_t change_px(int delta) {
+    if (!s_active.text) return APP_REDRAW_NONE;
+    int next = s_px + delta;
+    if (next < LISTEN_PX_MIN) next = LISTEN_PX_MIN;
+    if (next > LISTEN_PX_MAX) next = LISTEN_PX_MAX;
+    if (next == s_px) return APP_REDRAW_NONE;
+    size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_page) : 0;
+    s_px = next;
+    app_settings_set_book_px((uint8_t)s_px);
+    if (book_layout_build(s_active.text, s_active.text_len, reading_rect(), s_px)) {
+        s_page = book_layout_page_for_offset(offset);
+        s_layout_failed = false;
+    } else {
+        s_layout_failed = true;
+        s_toolbar = false;
+    }
     update_page_cache();
     return APP_REDRAW_PAGE;
 }
@@ -445,9 +525,10 @@ static void status_line(char* out, size_t cap) {
 static void draw_status(uint8_t* fb) {
     char text[192];
     status_line(text, sizeof(text));
-    bool tappable = s_active.text && !s_follow && !s_layout_failed;
+    bool tappable = reading_mode() && !s_follow;
     int px = tappable ? UI_PX_BTN : UI_PX_CAPTION;
-    fit_text(text, px, ui_content_width() - 2 * UI_PAD);
+    int width = reading_mode() ? status_rect().width : ui_content_width();
+    fit_text(text, px, width - 2 * UI_PAD);
     if (tappable) {
         ui_draw_button(fb, status_rect(), text, false);
     } else {
@@ -456,9 +537,45 @@ static void draw_status(uint8_t* fb) {
     }
 }
 
+static const char* tool_label(int i) {
+    switch (i) {
+        case 0: return s_playing ? "暂停" : "播放";
+        case 1: return "重绘";
+        case 2: return "字号 −";
+        default: return "字号 +";
+    }
+}
+
+// 浮层面板画在状态栏上方；整块先刷白，避免正文透色。
+// The overlay panel sits above the status bar; wipe it first so body text cannot show through.
+static void draw_toolbar(uint8_t* fb) {
+    EpdRect panel = toolbar_panel();
+    ui_clear_rect_fast(fb, (EpdRect){panel.x, panel.y - 16, panel.width, panel.height + 16});
+    epd_fill_rect((EpdRect){panel.x, panel.y - 16, panel.width, 8}, UI_GRAY_LIGHT, fb);
+    ui_hairline(fb, panel.y - 8, panel.x, panel.width, UI_GRAY_BLACK);
+
+    char line[200];
+    copy_str(line, sizeof(line), subtitle_text());
+    fit_text(line, UI_PX_CAPTION, panel.width - 2 * UI_PAD);
+    ui_text(fb, UI_MARGIN, panel.y + 8, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text(fb, UI_MARGIN, panel.y + 42, UI_PX_CAPTION,
+            "KEY1 上页 / KEY2 播放暂停 / KEY3 下页", EPD_DRAW_ALIGN_LEFT, false);
+    snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px", s_px);
+    ui_text(fb, UI_MARGIN, panel.y + 76, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+    for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
+        ui_draw_button(fb, tool_rect(i), tool_label(i), false);
+}
+
 static void render(app_ctx_t* ctx, uint8_t* fb) {
     (void)ctx;
     ui_clear_page(fb);
+    if (reading_mode()) {
+        draw_body(fb);
+        draw_status(fb);
+        if (s_toolbar) draw_toolbar(fb);
+        ui_draw_menu_handle(fb, false);
+        return;
+    }
     ui_draw_header(fb, "听书", subtitle_text());
     draw_body(fb);
     draw_status(fb);
@@ -469,18 +586,59 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
 
 /* ---- 输入 / Input ---- */
 
-static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
-    if (ev->type == UI_GESTURE_TAP) {
-        if (ui_rect_hit(play_rect(), ev->x, ev->y)) {
+static app_redraw_t tool_action(app_ctx_t* ctx, int id) {
+    (void)ctx;
+    switch (id) {
+        case 0:
             (void)read_pico_listen_send_control("toggle");
             return APP_REDRAW_NONE;
+        case 1:
+            // 收起工具条后整屏 GC16，清掉正文残影。
+            // Close the toolbar and force a full GC16 to clear text ghosting.
+            s_toolbar = false;
+            return APP_REDRAW_FULL;
+        case 2:
+            return change_px(-4);
+        default:
+            return change_px(4);
+    }
+}
+
+static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+    if (ev->type == UI_GESTURE_LONG_PRESS) {
+        if (reading_mode() && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
+            s_toolbar = !s_toolbar;
+            return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(full_rect(), ev->x, ev->y)) return APP_REDRAW_FULL;
-        if (s_active.text && !s_layout_failed && !s_follow && ui_rect_hit(status_rect(), ev->x, ev->y))
-            return resume_follow(ctx);
-        if (ui_rect_hit(body_rect(), ev->x, ev->y)) return tap_body(ctx, ev->x, ev->y);
         return APP_REDRAW_NONE;
     }
+    if (ev->type == UI_GESTURE_TAP) {
+        if (s_toolbar) {
+            int id = tool_hit(ev->x, ev->y);
+            if (id >= 0) return tool_action(ctx, id);
+            // 点面板空白保持打开，点面板外收起并整页重绘。
+            // Taps on blank panel space keep it open; taps outside close it and repaint the page.
+            if (ui_rect_hit(toolbar_panel(), ev->x, ev->y)) return APP_REDRAW_NONE;
+            s_toolbar = false;
+            return APP_REDRAW_PAGE;
+        }
+        if (!reading_mode()) {
+            if (ui_rect_hit(play_rect(), ev->x, ev->y)) {
+                (void)read_pico_listen_send_control("toggle");
+                return APP_REDRAW_NONE;
+            }
+            if (ui_rect_hit(full_rect(), ev->x, ev->y)) return APP_REDRAW_FULL;
+        }
+        if (reading_mode() && ui_rect_hit(status_rect(), ev->x, ev->y)) {
+            if (!s_follow) return resume_follow(ctx);
+            s_toolbar = true;
+            return APP_REDRAW_PAGE;
+        }
+        if (reading_mode() && ui_rect_hit(body_rect(), ev->x, ev->y))
+            return tap_body(ctx, ev->x, ev->y);
+        return APP_REDRAW_NONE;
+    }
+    if (s_toolbar) return APP_REDRAW_NONE;
     if (ev->type == UI_GESTURE_SWIPE_L) return turn_page(1);
     if (ev->type == UI_GESTURE_SWIPE_R) return turn_page(-1);
     return APP_REDRAW_NONE;
@@ -499,6 +657,9 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
 
 static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
     if (key != UI_KEY_2) return APP_REDRAW_NONE;
+    // 打开系统菜单前先收起浮层，返回后整页重绘。
+    // Close the overlay before opening the system menu; the return redraws the page.
+    s_toolbar = false;
     ctx->request_menu = true;
     return APP_REDRAW_NONE;
 }
@@ -516,6 +677,7 @@ static void reset_state(void) {
     s_page = s_sentence = 0;
     s_playing = s_follow = s_text_ready = s_connected = s_timeout = false;
     s_layout_failed = false;
+    s_toolbar = false;
     s_page_cache = 0;
     s_pages_cache = 1;
     s_font_path[0] = 0;
@@ -570,6 +732,7 @@ static void on_media_lost(app_ctx_t* ctx) {
     s_font_path[0] = 0;
     s_page = 0;
     s_layout_failed = false;
+    s_toolbar = false;
     update_page_cache();
 }
 
@@ -589,11 +752,11 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                            strcmp(next.wifi_ssid, s_status.wifi_ssid) != 0;
     s_status = next;
 
-    // 字体路径变化或卡失效后重建；保留当前页起点。
-    // Rebuild after a font path change or media loss, keeping the current page start.
+    // 字体路径变化或卡失效后重建；保留当前页起点。跟读页按全屏矩形重排。
+    // Rebuild after a font path change or media loss, keeping the current page start; the reading layout uses the full-height rect.
     if (s_active.text && (!s_font_path[0] || strcmp(s_font_path, ttf_font_path()) != 0)) {
         size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_page) : 0;
-        bool ok = book_layout_build(s_active.text, s_active.text_len, body_rect(), s_px);
+        bool ok = book_layout_build(s_active.text, s_active.text_len, reading_rect(), s_px);
         copy_str(s_font_path, sizeof(s_font_path), ttf_font_path());
         if (ok) {
             s_page = book_layout_page_for_offset(offset);
@@ -628,9 +791,9 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         if (result != APP_REDRAW_NONE) redraw = result;
     }
 
-    if (redraw == APP_REDRAW_NONE && footer_changed) {
-        if (!s_active.text || s_layout_failed) return APP_REDRAW_PAGE;
-        redraw = paint_area(ctx, ui_rect_union(status_rect(), play_rect()));
+    if (redraw == APP_REDRAW_NONE && footer_changed && !s_toolbar) {
+        if (!reading_mode()) return APP_REDRAW_PAGE;
+        redraw = paint_area(ctx, status_rect());
     }
     return redraw;
 }
