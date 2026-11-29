@@ -118,13 +118,23 @@ struct CanvasPanelView: View {
     /* ---- 操作 / Actions ---- */
 
     private var actions: some View {
-        HStack(spacing: 8) {
-            Button("选择图片…") { chooseImage() }
-                .disabled(model.isBusy)
-            Button("发送剪贴板") { model.sendClipboard() }
-                .disabled(model.isBusy)
-            if model.isBusy {
-                Button("取消") { model.cancel() }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button("选择图片…") { chooseImage() }
+                    .disabled(model.isBusy)
+                Button("发送剪贴板") { model.sendClipboard() }
+                    .disabled(model.isBusy)
+                if model.isBusy {
+                    Button("取消") { model.cancel() }
+                }
+            }
+            HStack(spacing: 8) {
+                Button("发送看板…") { chooseDashboard() }
+                    .disabled(model.isBusy)
+                    .help("选择一个看板 JSON，渲染成文字卡片与列表后发送")
+                Text("JSON 看板")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -241,6 +251,18 @@ struct CanvasPanelView: View {
         panel.prompt = "发送"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.sendFile(at: url)
+    }
+
+    private func chooseDashboard() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "选择看板 JSON 描述"
+        panel.prompt = "发送看板"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.sendDashboard(at: url)
     }
 
     private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {

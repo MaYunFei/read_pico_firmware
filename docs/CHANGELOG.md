@@ -5,6 +5,8 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-28
 
+- 任务看板：配套端新增 `readpico-canvas dashboard`，把 JSON 描述渲染成文字卡片/列表图片推送；`readpico-canvas schedule` 用 launchd 定时刷新（不写闪存）；Mac 菜单栏 App 增加「发送看板…」。示例见 `companion/examples/dashboard.json`。
+  Task board: the companion CLI renders a JSON description into text cards and lists and pushes it; `readpico-canvas schedule` refreshes it on a launchd timer without writing flash; the Mac menu bar app gains “发送看板…”. See `companion/examples/dashboard.json`.
 - 画布传图更快：配套端默认预抖动成 1bpp 直传，设备只做位展开与旋转；`--png` 或旧版固件仍走 PNG。
   Faster Canvas uploads: the companion now pre-dithers to 1bpp and the device only expands and rotates; `--png` and older firmware keep using PNG.
 - 画布页可在设备端缩放非 684 × 1216 的 PNG（等比留白，≤ 1M 像素），方便手机快捷指令直接发图。

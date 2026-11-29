@@ -1,0 +1,168 @@
+# 小纸 Pico 配套端 / Read Pico companion
+
+Mac 端（未来 iOS）的配套工具：把图片或任务看板渲染后推到设备的「画布」页。
+The Mac companion (and later iOS): render images or a task board and push them to the device's Canvas page.
+
+| 路径 / Path | 内容 / Content |
+| --- | --- |
+| `ReadPicoKit/` | 本地 Swift Package：协议、上传、状态、发现、图片处理与看板渲染 / local Swift package: protocol, upload, state, discovery, image work and dashboard rendering |
+| `ReadPicoKit/Sources/readpico-cli/` | `readpico-canvas` 命令行，也是定时任务的入口 / CLI and the scheduled-task entry point |
+| `mac/` | SwiftUI 菜单栏 App / SwiftUI menu bar app |
+| `examples/dashboard.json` | 看板示例 / sample task board |
+
+协议契约见 [docs/PROTOCOL.md](../docs/PROTOCOL.md)。
+The protocol contract is [docs/PROTOCOL.md](../docs/PROTOCOL.md).
+
+## 构建与测试 / Build and test
+
+```sh
+cd companion/ReadPicoKit
+swift build
+swift test
+```
+
+Mac 菜单栏 App / the Mac menu bar app:
+
+```sh
+open companion/mac/ReadPicoApp.xcodeproj
+xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -configuration Debug build
+```
+
+## 菜单栏 App / Menu bar app
+
+填一次设备地址（可自动发现），然后：
+
+- **选择图片…**：发送任意图片。
+- **发送剪贴板**：发送剪贴板里的图片，或 Finder 里复制的图片文件。
+- **发送看板…**：选择一个看板 JSON，渲染成文字卡片与列表后发送。
+- **重启后仍显示**：请求设备把这一帧写入 `canvas` 分区。
+- **极速黑白 (1bpp)**：预抖动直传，更快；照片建议关闭以保留 16 级灰阶。
+
+Enter the device address once (discovery fills it), then pick an image, send the clipboard, or send a dashboard JSON.
+“重启后仍显示” asks the device to keep the frame across reboots; “极速黑白 (1bpp)” uses the faster direct frame.
+
+## 命令行 / CLI
+
+```sh
+cd companion/ReadPicoKit
+
+# 图片：默认 1bpp，--png 改用 16 级灰阶 PNG
+swift run readpico-canvas send <设备IP> <图片> [--png] [--persist]
+
+# 状态与发现
+swift run readpico-canvas state <设备IP>
+swift run readpico-canvas discover 5
+
+# 看板：默认 1bpp；--png 改用 PNG；--preview 额外写本地预览
+swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json --preview /tmp/board.png
+
+# 只渲染预览，不联网
+swift run readpico-canvas dashboard ../examples/dashboard.json --render --preview /tmp/board.png
+
+# 定时刷新（launchd，用户登录期间运行）
+swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300
+swift run readpico-canvas schedule status
+swift run readpico-canvas schedule remove
+```
+
+`dashboard` 在 `updated` 为空时自动填入当前时间；`--persist` 只影响本次发送。
+When `updated` is empty, `dashboard` fills the current time; `--persist` only affects that one send.
+
+## 看板 JSON / Dashboard JSON
+
+最小例子 / minimal example:
+
+```json
+{
+  "title": "今日安排",
+  "subtitle": "11 月 28 日 · 周五",
+  "footer": "任务看板",
+  "blocks": [
+    { "type": "text", "heading": "提醒", "body": "上午 10:00 项目同步。" },
+    {
+      "type": "list",
+      "heading": "今天",
+      "items": [
+        { "text": "回复邮件", "detail": "14:00 前" },
+        { "text": "整理书架", "done": true }
+      ]
+    },
+    {
+      "type": "cards",
+      "heading": "项目",
+      "items": [
+        { "text": "M4 任务看板", "detail": "渲染卡片与列表", "status": "进行中" }
+      ]
+    }
+  ]
+}
+```
+
+完整示例见 [`examples/dashboard.json`](examples/dashboard.json)。
+The full sample is [`examples/dashboard.json`](examples/dashboard.json).
+
+| 顶层字段 / Top-level | 必填 / Required | 说明 / Meaning |
+| --- | --- | --- |
+| `title` | 是 / yes | 页首大标题 / large title |
+| `subtitle` | 否 / no | 副标题 / subtitle |
+| `updated` | 否 / no | 更新时间；空时由 CLI/App 填当前时间 / updated label; filled by the CLI/app when empty |
+| `footer` | 否 / no | 页脚左侧文字 / footer text on the left |
+| `blocks` | 否 / no | 区块数组，缺省为空 / blocks; defaults to empty |
+
+| 区块 / Block | 字段 / Fields | 说明 / Meaning |
+| --- | --- | --- |
+| `text` | `heading`, `body` | 一段连续正文 / one block of body text |
+| `list` | `heading`, `items[]` | 勾选清单；`done: true` 画勾 / checklist; `done: true` draws a check |
+| `cards` | `heading`, `items[]` | 卡片；`status` 显示在右上角 / cards; `status` sits at the top right |
+
+| 条目 / Item | 必填 / Required | 说明 / Meaning |
+| --- | --- | --- |
+| `text` | 是 / yes | 主文字 / primary text |
+| `detail` | 否 / no | 清单右侧说明或卡片副文字 / right-side detail in lists, body text in cards |
+| `status` | 否 / no | 卡片右上角状态 / status tag on cards |
+| `done` | 否 / no | 仅清单；默认 `false` / lists only; defaults to `false` |
+
+- 未知 `type` 按 `text` 处理，不会让整页失败。
+  An unknown `type` falls back to `text` and never fails the page.
+- 内容过高时按 6 档缩小字号；仍放不下会裁切，并在底部盖一条“内容超出”的提示。
+  Tall content steps through six type scales; if it still does not fit, it is clipped with an overflow notice at the bottom.
+- 画布是 684 × 1216 竖版；看板只用黑白与少量灰线，1bpp 与 PNG 都可用。
+  The canvas is 684 × 1216 portrait. The board uses black, white and a few gray lines, so both 1bpp and PNG work.
+
+## 定时刷新 / Scheduled refresh
+
+`schedule install` 会：
+
+1. 把当前 `readpico-canvas` 复制到 `~/Library/Application Support/ReadPico/readpico-canvas`；
+2. 写 `~/Library/LaunchAgents/com.mayunfei.readpico.dashboard.plist`；
+3. 用 `launchctl bootstrap` 启动；失败信息与设备响应写到 `~/Library/Logs/ReadPico/dashboard.log`。
+
+`schedule install` copies the running CLI, writes the LaunchAgent, starts it with `launchctl bootstrap`, and logs to `~/Library/Logs/ReadPico/dashboard.log`.
+
+| 选项 / Option | 默认 / Default | 说明 / Meaning |
+| --- | --- | --- |
+| `--every` | 300 秒 / s | 刷新间隔，范围 60–86400 秒 / refresh interval, 60–86400 s |
+| `--png` | 关 / off | 改发 16 级灰阶 PNG / send grayscale PNG instead of 1bpp |
+| `--dry-run` | 关 / off | 只打印 plist，不写入也不启动 / print the plist without writing or starting |
+
+注意事项 / Notes:
+
+- 定时任务**不传** `--persist`：每次刷新不写闪存，避免磨损 `canvas` 分区。需要重启后保留时，先手动发一次 `--persist`。
+  The job **never** passes `--persist`, so periodic refreshes do not wear the canvas partition. Send one `--persist` update by hand if the frame must survive reboots.
+- 设备必须停留在「画布」页，离开页面 HTTP 服务会停止；Mac 需保持唤醒并处于同一局域网。
+  The device must stay on the Canvas page; leaving it stops HTTP. The Mac must stay awake on the same LAN.
+- 这是用户级 LaunchAgent，用户未登录或任务被 `launchctl` 卸载时不会运行。
+  This is a user LaunchAgent; it does not run when the user is logged out or the job is unloaded.
+- 更新 CLI 代码后重新执行 `schedule install` 会复制新的可执行文件并重启任务。
+  After updating the CLI, run `schedule install` again to copy the new executable and restart the job.
+- spec 路径会写进 plist，建议放在固定位置；移动或删除后定时任务会失败并写日志。
+  The spec path is stored in the plist; keep it in a stable location. Moving or deleting it makes the job fail and log.
+
+## 限制 / Limits
+
+- 只接受 PNG 与 1bpp 直传；JPEG 仍未支持。
+  PNG and 1bpp only; JPEG is still unsupported.
+- 看板只支持上述文字结构，不支持 Markdown、图片或自由排版。
+  The board supports only the text structure above: no Markdown, images or free-form layout.
+- 局域网明文 HTTP，没有登录或 TLS；请只在可信网络使用。
+  Plain HTTP on the LAN with no login or TLS; use it on trusted networks only.

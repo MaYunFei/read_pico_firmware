@@ -1,0 +1,199 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：任务看板的文字内容模型。JSON 描述标题、更新时间与文本/清单/卡片三类区块，
+ * 由 DashboardRenderer 画成画布。字段缺省时给出可读的默认值。
+ *
+ * English: Text model for the task board. The JSON describes a title, an updated
+ * label and text / list / card blocks, and DashboardRenderer paints them onto the
+ * canvas. Missing optional fields fall back to readable defaults.
+ *
+ * 冻结：不联网、不读文件；只负责 JSON 结构与解码。
+ * Frozen: No networking and no file access; JSON shape and decoding only.
+ */
+
+import Foundation
+
+/// 看板文档 / a dashboard document.
+public struct DashboardDocument: Codable, Equatable, Sendable {
+    /// 标题，显示在最上方 / title shown at the top.
+    public var title: String
+    /// 副标题，可选 / optional subtitle.
+    public var subtitle: String?
+    /// 更新时间标签；为空时由调用方填入当前时间 / updated label; the caller fills the current time when empty.
+    public var updated: String?
+    /// 页脚文字，可选 / optional footer text.
+    public var footer: String?
+    /// 区块顺序 / blocks in display order.
+    public var blocks: [Block]
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        updated: String? = nil,
+        footer: String? = nil,
+        blocks: [Block] = []
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.updated = updated
+        self.footer = footer
+        self.blocks = blocks
+    }
+
+    /// 区块类型 / block kinds.
+    public enum Kind: String, Codable, Sendable {
+        /// 一段连续正文 / one block of body text.
+        case text
+        /// 勾选清单 / a checklist.
+        case list
+        /// 卡片列表 / a list of cards.
+        case cards
+    }
+
+    /// 一个区块 / one block.
+    public struct Block: Codable, Equatable, Sendable {
+        /// 区块类型；未知值按 `text` 处理 / block kind; unknown values render as `text`.
+        public var type: String
+        /// 区块小标题，可选 / optional section heading.
+        public var heading: String?
+        /// `text` 区块的正文 / body of a `text` block.
+        public var body: String?
+        /// `list` / `cards` 区块的条目 / entries of a `list` or `cards` block.
+        public var items: [Item]
+
+        public init(
+            type: String = Kind.text.rawValue,
+            heading: String? = nil,
+            body: String? = nil,
+            items: [Item] = []
+        ) {
+            self.type = type
+            self.heading = heading
+            self.body = body
+            self.items = items
+        }
+    }
+
+    /// 清单或卡片的一条 / one checklist row or card.
+    public struct Item: Codable, Equatable, Sendable {
+        /// 主文字 / primary text.
+        public var text: String
+        /// 次要说明，可选；清单里显示在右侧 / optional detail; shown on the right in lists.
+        public var detail: String?
+        /// 状态标签，可选；卡片里显示在右上角 / optional status tag; shown at a card's top right.
+        public var status: String?
+        /// 清单是否已勾选 / whether a checklist row is done.
+        public var done: Bool
+
+        public init(
+            text: String,
+            detail: String? = nil,
+            status: String? = nil,
+            done: Bool = false
+        ) {
+            self.text = text
+            self.detail = detail
+            self.status = status
+            self.done = done
+        }
+    }
+
+    /// 当前时间的默认更新时间标签 / default updated label for the current time.
+    public static func timestamp(for date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    /// 解码 JSON，并把语法错误包装成可读原因。
+    /// Decode JSON and wrap syntax errors in a readable reason.
+    public static func decode(_ data: Data) throws -> DashboardDocument {
+        do {
+            return try JSONDecoder().decode(DashboardDocument.self, from: data)
+        } catch {
+            throw DashboardError.invalidDocument(describe(error))
+        }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        let path: (DecodingError.Context) -> String = { context in
+            let keys = context.codingPath.map(\.stringValue).filter { !$0.isEmpty }
+            return keys.isEmpty ? "" : " (\(keys.joined(separator: ".")))"
+        }
+        switch error {
+        case let DecodingError.keyNotFound(key, context):
+            return "缺少字段 / missing key `\(key.stringValue)`\(path(context))"
+        case let DecodingError.typeMismatch(_, context):
+            return "字段类型不对 / wrong field type\(path(context))"
+        case let DecodingError.valueNotFound(_, context):
+            return "字段为空 / missing value\(path(context))"
+        case let DecodingError.dataCorrupted(context):
+            return "JSON 格式错误 / malformed JSON\(path(context)): \(context.debugDescription)"
+        default:
+            return error.localizedDescription
+        }
+    }
+}
+
+// 缺省值放这里，避免旧描述缺字段时整页失败。
+// Defaults live here so an older description with fewer fields still renders.
+extension DashboardDocument {
+    enum CodingKeys: String, CodingKey {
+        case title, subtitle, updated, footer, blocks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
+        updated = try container.decodeIfPresent(String.self, forKey: .updated)
+        footer = try container.decodeIfPresent(String.self, forKey: .footer)
+        blocks = try container.decodeIfPresent([Block].self, forKey: .blocks) ?? []
+    }
+}
+
+extension DashboardDocument.Block {
+    enum CodingKeys: String, CodingKey {
+        case type, heading, body, items
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? DashboardDocument.Kind.text.rawValue
+        heading = try container.decodeIfPresent(String.self, forKey: .heading)
+        body = try container.decodeIfPresent(String.self, forKey: .body)
+        items = try container.decodeIfPresent([DashboardDocument.Item].self, forKey: .items) ?? []
+    }
+}
+
+extension DashboardDocument.Item {
+    enum CodingKeys: String, CodingKey {
+        case text, detail, status, done
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decode(String.self, forKey: .text)
+        detail = try container.decodeIfPresent(String.self, forKey: .detail)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        done = try container.decodeIfPresent(Bool.self, forKey: .done) ?? false
+    }
+}
+
+/// 看板解析或绘制错误 / dashboard parsing or rendering errors.
+public enum DashboardError: Error, Equatable, CustomStringConvertible {
+    case invalidDocument(String)
+    case rendering(String)
+
+    public var description: String {
+        switch self {
+        case .invalidDocument(let reason):
+            return "看板 JSON 无法解析 / invalid dashboard JSON: \(reason)"
+        case .rendering(let reason):
+            return "看板绘制失败 / dashboard rendering failed: \(reason)"
+        }
+    }
+}

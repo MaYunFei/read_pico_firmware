@@ -1,0 +1,37 @@
+{
+  "title": "今日安排",
+  "subtitle": "11 月 28 日 · 周五",
+  "footer": "任务看板",
+  "blocks": [
+    {
+      "type": "text",
+      "heading": "提醒",
+      "body": "上午 10:00 项目同步。把本周完成项和下周计划各写三条，会上过一遍。"
+    },
+    {
+      "type": "list",
+      "heading": "今天",
+      "items": [
+        { "text": "回复邮件", "detail": "14:00 前" },
+        { "text": "整理书架", "done": true },
+        { "text": "准备 M4 验收", "detail": "晚上" }
+      ]
+    },
+    {
+      "type": "cards",
+      "heading": "项目",
+      "items": [
+        {
+          "text": "M4 任务看板",
+          "detail": "Mac 端渲染卡片与列表，支持定时推送",
+          "status": "进行中"
+        },
+        {
+          "text": "M5 听书同步",
+          "detail": "离线音文对齐与字节偏移高亮",
+          "status": "计划"
+        }
+      ]
+    }
+  ]
+}

@@ -5,8 +5,8 @@ SPDX-FileCopyrightText: 2026 mindreset
 SPDX-License-Identifier: Apache-2.0
 -->
 
-设备与 Mac/iOS 配套端之间的通信契约。M1 有上传接口，M2 增加状态接口与设备发现，M3 增加 1bpp 直传、设备端缩放与持久化。
-The communication contract between the device and the Mac/iOS companion. M1 has the upload endpoint; M2 adds status and discovery; M3 adds 1bpp direct frames, device-side scaling and persistence.
+设备与 Mac/iOS 配套端之间的通信契约。M1 有上传接口，M2 增加状态接口与设备发现，M3 增加 1bpp 直传、设备端缩放与持久化，M4 的看板只在客户端渲染、协议不变。
+The communication contract between the device and the Mac/iOS companion. M1 has the upload endpoint; M2 adds status and discovery; M3 adds 1bpp direct frames, device-side scaling and persistence; the M4 task board is rendered on the client, so the protocol is unchanged.
 
 版本 / Version: 1
 
@@ -186,6 +186,8 @@ The companion keys its indicator off `ready`: `true` means uploads work; a faile
    `POST` to `http://<device IP>/image` with `Content-Length`; add `X-Canvas-Persist: 1` to keep the frame across reboots.
 4. 读响应正文；非 200 时把状态码和正文原样报给用户。
    Read the body; on non-200, surface the status and body to the user unchanged.
+5. 任务看板由配套端把 JSON 渲染成 684 × 1216 的 PNG 或 1bpp，再按上面的接口发送；设备不需要知道看板结构，也没有新增端点。
+   The companion renders a task-board JSON into a 684 × 1216 PNG or 1bpp frame and sends it through the endpoint above; the device does not know the board structure and there is no new endpoint.
 
 命令行 / CLI:
 

@@ -3,13 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：readpico-canvas 命令行。send 默认预抖动 1bpp 直传，`--png` 走兼容的 PNG
- * 路径，`--persist` 请求设备重启后保留；state 读设备状态，discover 用 mDNS 列设备。
+ * 路径，`--persist` 请求设备重启后保留；dashboard 把 JSON 看板渲染后推送，
+ * schedule 用 launchd 定时跑 dashboard；state 读设备状态，discover 用 mDNS 列设备。
  * 菜单栏 App 复用同一个 Kit。
  *
  * English: readpico-canvas command line. `send` uses the pre-dithered 1bpp direct
  * frame by default; `--png` keeps the compatible PNG path and `--persist` asks the
- * device to keep the frame across reboots. `state` reads device status and
- * `discover` lists devices over mDNS; the menu bar app reuses the same kit.
+ * device to keep the frame across reboots. `dashboard` renders and pushes a JSON
+ * task board, and `schedule` runs it on a launchd timer. `state` reads device
+ * status and `discover` lists devices over mDNS; the menu bar app reuses the same kit.
  *
  * 冻结：不内置设备地址或凭据。
  * Frozen: No built-in device address or credentials.
@@ -25,11 +27,20 @@ struct ReadPicoCanvasCLI {
             """
             用法 / usage:
               readpico-canvas send <设备地址或IP / host or IP> <图片 / image> [--png] [--persist]
-              readpico-canvas state <设备地址或IP / host or IP>
+              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--png] [--persist] [--preview <PNG>]
+              readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--png] [--dry-run]
+              readpico-canvas schedule status
+              readpico-canvas schedule remove
+              readpico-canvas state <设备地址或IP>
               readpico-canvas discover [秒数 / seconds]
 
             send 默认发送 1bpp 直传；--png 改用 PNG。--persist 要求设备重启后仍显示。
             send uses a 1bpp direct frame by default; --png uses PNG. --persist keeps the frame across reboots.
+
+            dashboard 默认也发 1bpp；--render 只生成本地预览，不联网。schedule 不加 --persist，避免每次刷新都写闪存。
+            dashboard also sends 1bpp by default; --render only writes a local preview and never uses the network.
+            schedule never passes --persist, so periodic refreshes do not wear the canvas partition.
 
             """.utf8
         ))
@@ -52,6 +63,10 @@ struct ReadPicoCanvasCLI {
                 }
             }
             await send(host: arguments[2], path: arguments[3], usePNG: usePNG, persist: persist)
+        case "dashboard":
+            await DashboardCommand.run(Array(arguments.dropFirst(2)))
+        case "schedule":
+            ScheduleCommand.run(Array(arguments.dropFirst(2)))
         case "state" where arguments.count == 3:
             await state(host: arguments[2])
         case "discover" where arguments.count == 2 || arguments.count == 3:

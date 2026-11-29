@@ -196,6 +196,22 @@ final class CanvasUploadModel: ObservableObject {
         }
     }
 
+    /// 读取看板 JSON，渲染成文字卡片后走同一发送流程。
+    /// Read a dashboard JSON, render its cards and lists, then reuse the normal send path.
+    func sendDashboard(at url: URL) {
+        guard !isBusy else { return }
+        do {
+            var document = try DashboardDocument.decode(Data(contentsOf: url))
+            if document.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                document.updated = DashboardDocument.timestamp()
+            }
+            let png = try DashboardRenderer().renderPNG(document)
+            send(data: png, source: "看板 \(url.lastPathComponent)")
+        } catch {
+            fail(Self.describe(error))
+        }
+    }
+
     /// 发送内存里的图片数据，拖拽入口用。/ Send in-memory image data; used by drag and drop.
     func send(data: Data, source: String) {
         guard !isBusy else { return }
@@ -294,6 +310,9 @@ final class CanvasUploadModel: ObservableObject {
     private static func describe(_ error: Error) -> String {
         if let canvas = error as? CanvasError {
             return canvas.description
+        }
+        if let dashboard = error as? DashboardError {
+            return dashboard.description
         }
         return error.localizedDescription
     }

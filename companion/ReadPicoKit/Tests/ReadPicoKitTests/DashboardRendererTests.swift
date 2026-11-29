@@ -1,0 +1,238 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：任务看板的解码与绘制测试。验证默认字段、画布尺寸、留白、像素有内容、
+ * 1bpp 确定性与长内容缩档；不联网、不读设备。
+ *
+ * English: Decoding and rendering tests for the task board: defaults, canvas
+ * size, white margins, actual ink, deterministic 1bpp output and scale-down for
+ * long content; no network and no device.
+ *
+ * 冻结：只用于测试，不访问真实设备。
+ * Frozen: Tests only; never touches a real device.
+ */
+
+import CoreGraphics
+import Foundation
+import ImageIO
+import XCTest
+
+@testable import ReadPicoKit
+
+final class DashboardRendererTests: XCTestCase {
+    private func shortDocument() -> DashboardDocument {
+        DashboardDocument(
+            title: "今日安排",
+            subtitle: "11 月 28 日 · 周五",
+            updated: "2026-11-28 09:30",
+            footer: "任务看板",
+            blocks: [
+                DashboardDocument.Block(
+                    type: "list",
+                    heading: "今天",
+                    items: [
+                        DashboardDocument.Item(text: "回复邮件", detail: "14:00 前"),
+                        DashboardDocument.Item(text: "整理书架", done: true),
+                    ]
+                ),
+                DashboardDocument.Block(
+                    type: "cards",
+                    heading: "项目",
+                    items: [
+                        DashboardDocument.Item(
+                            text: "M4 任务看板",
+                            detail: "渲染卡片与列表",
+                            status: "进行中"
+                        )
+                    ]
+                ),
+            ]
+        )
+    }
+
+    private func longDocument() -> DashboardDocument {
+        let items = (0..<40).map {
+            DashboardDocument.Item(text: "第 \($0 + 1) 项待办", detail: "说明")
+        }
+        return DashboardDocument(
+            title: "长清单",
+            updated: "2026-11-28 09:30",
+            blocks: [
+                DashboardDocument.Block(type: "list", heading: "全部", items: items)
+            ]
+        )
+    }
+
+    /// 把 PNG 解回灰度像素。/ Decode a PNG back into grayscale pixels.
+    private func decodeGray(_ data: Data) throws -> (pixels: [UInt8], width: Int, height: Int) {
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let width = image.width
+        let height = image.height
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pointer = try XCTUnwrap(context.data)
+        let buffer = pointer.bindMemory(to: UInt8.self, capacity: width * height)
+        return (Array(UnsafeBufferPointer(start: buffer, count: width * height)), width, height)
+    }
+
+    /* ---- 解码 / Decoding ---- */
+
+    func testDecodesDefaultsForOptionalFields() throws {
+        let json = """
+        {
+          "title": "看板",
+          "blocks": [
+            { "heading": "正文", "body": "内容" },
+            { "type": "list", "items": [{ "text": "一项" }] }
+          ]
+        }
+        """
+        let document = try DashboardDocument.decode(Data(json.utf8))
+        XCTAssertEqual(document.title, "看板")
+        XCTAssertNil(document.subtitle)
+        XCTAssertNil(document.updated)
+        XCTAssertNil(document.footer)
+        XCTAssertEqual(document.blocks.count, 2)
+        XCTAssertEqual(document.blocks[0].type, "text")
+        XCTAssertTrue(document.blocks[0].items.isEmpty)
+        XCTAssertEqual(document.blocks[1].items.count, 1)
+        XCTAssertFalse(document.blocks[1].items[0].done)
+        XCTAssertNil(document.blocks[1].items[0].detail)
+    }
+
+    func testRejectsMalformedJSON() {
+        XCTAssertThrowsError(try DashboardDocument.decode(Data("not json".utf8))) { error in
+            guard case DashboardError.invalidDocument = error else {
+                return XCTFail("unexpected error \(error)")
+            }
+        }
+    }
+
+    func testMissingTitleNamesTheField() {
+        do {
+            _ = try DashboardDocument.decode(Data(#"{"blocks":[]}"#.utf8))
+            XCTFail("expected a decoding error")
+        } catch let error as DashboardError {
+            XCTAssertTrue(error.description.contains("title"), "error should name the missing field")
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+
+    func testRejectsItemWithoutText() {
+        let json = """
+        { "title": "看板", "blocks": [{ "type": "list", "items": [{ "done": true }] }] }
+        """
+        XCTAssertThrowsError(try DashboardDocument.decode(Data(json.utf8)))
+    }
+
+    func testTimestampIsReadable() {
+        let label = DashboardDocument.timestamp()
+        XCTAssertEqual(label.count, "2026-11-28 09:30".count)
+        XCTAssertNotNil(label.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$"#, options: .regularExpression))
+    }
+
+    /* ---- 绘制 / Rendering ---- */
+
+    func testGrayOutputHasCanvasSizeAndWhiteMargins() throws {
+        let pixels = try DashboardRenderer().renderGray(shortDocument())
+        XCTAssertEqual(pixels.count, CanvasProtocol.width * CanvasProtocol.height)
+
+        for y in stride(from: 0, to: CanvasProtocol.height, by: 37) {
+            for x in 0..<20 {
+                XCTAssertEqual(pixels[y * CanvasProtocol.width + x], 255, "left margin must stay white")
+            }
+        }
+        for y in 0..<20 {
+            for x in stride(from: 0, to: CanvasProtocol.width, by: 41) {
+                XCTAssertEqual(pixels[y * CanvasProtocol.width + x], 255, "top margin must stay white")
+            }
+        }
+    }
+
+    func testGrayOutputContainsInk() throws {
+        let pixels = try DashboardRenderer().renderGray(shortDocument())
+        let dark = pixels.reduce(into: 0) { count, value in
+            if value < 128 { count += 1 }
+        }
+        XCTAssertGreaterThan(dark, 2_000, "header, checklist and cards should draw visible ink")
+    }
+
+    func testBitmapIsCanvasSizedAndDeterministic() throws {
+        let renderer = DashboardRenderer()
+        let first = try renderer.renderBitmap(shortDocument())
+        let second = try renderer.renderBitmap(shortDocument())
+        XCTAssertEqual(first.count, CanvasProtocol.bitmapBytes)
+        XCTAssertEqual(first, second)
+
+        var black = 0
+        var white = 0
+        for y in stride(from: 0, to: CanvasProtocol.height, by: 11) {
+            for x in stride(from: 0, to: CanvasProtocol.width, by: 11) {
+                let byte = first[y * CanvasProtocol.bitmapStride + (x >> 3)]
+                if byte & (UInt8(0x80) >> UInt8(x & 7)) != 0 {
+                    white += 1
+                } else {
+                    black += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(black, 0)
+        XCTAssertGreaterThan(white, 0)
+    }
+
+    func testPNGIsCanvasSizedAndContainsInk() throws {
+        let png = try DashboardRenderer().renderPNG(shortDocument())
+        let decoded = try decodeGray(png)
+        XCTAssertEqual(decoded.width, CanvasProtocol.width)
+        XCTAssertEqual(decoded.height, CanvasProtocol.height)
+        XCTAssertTrue(decoded.pixels.contains { $0 < 128 })
+    }
+
+    func testLongContentStepsDownInScale() throws {
+        let renderer = DashboardRenderer()
+        let shortScale = renderer.fittingScale(for: shortDocument())
+        let longScale = renderer.fittingScale(for: longDocument())
+        XCTAssertEqual(shortScale, 1, accuracy: 0.0001)
+        XCTAssertLessThan(longScale, shortScale)
+
+        // 长内容仍能画成完整画布，不会抛错或改尺寸。
+        // Long content still paints a complete canvas without throwing or resizing.
+        let pixels = try renderer.renderGray(longDocument())
+        XCTAssertEqual(pixels.count, CanvasProtocol.width * CanvasProtocol.height)
+    }
+
+    func testOverflowStaysAboveTheFooterGap() throws {
+        let pixels = try DashboardRenderer().renderGray(longDocument())
+        let width = CanvasProtocol.width
+        // 页脚线上方留 12 px 空白；内容与溢出提示都不能越过这里。
+        // Keep 12 px clear above the footer line; neither content nor the notice may cross it.
+        for y in (CanvasProtocol.height - 56)..<(CanvasProtocol.height - 47) {
+            for x in stride(from: 0, to: width, by: 13) {
+                XCTAssertEqual(pixels[y * width + x], 255, "footer gap must stay white at y=\(y)")
+            }
+        }
+    }
+
+    func testUnknownBlockTypeFallsBackToBodyText() throws {
+        let document = DashboardDocument(
+            title: "兼容",
+            updated: "2026-11-28 09:30",
+            blocks: [
+                DashboardDocument.Block(type: "unknown", body: "按正文处理")
+            ]
+        )
+        let pixels = try DashboardRenderer().renderGray(document)
+        XCTAssertTrue(pixels.contains { $0 < 128 })
+    }
+}

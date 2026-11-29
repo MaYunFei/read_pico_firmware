@@ -7,21 +7,22 @@ Conventions for the companion side (Mac, later iOS). Firmware rules live in the 
 
 | 路径 / Path | 职责 / Role |
 | --- | --- |
-| `ReadPicoKit/` | 本地 Swift Package：`ReadPicoKit` 库、`readpico-cli`、`ReadPicoKitTests` |
+| `ReadPicoKit/` | 本地 Swift Package：`ReadPicoKit` 库（协议、上传、状态、发现、图片处理、看板渲染）、`readpico-cli`、`ReadPicoKitTests` / local Swift package: `ReadPicoKit` (protocol, upload, state, discovery, image work, dashboard rendering), `readpico-cli`, `ReadPicoKitTests` |
 | `mac/` | SwiftUI 菜单栏 App：`ReadPicoApp.xcodeproj` 引用 `../ReadPicoKit`；`project.yml` 是 xcodegen 源文件，工程文件一并入库 / SwiftUI menu bar app: `ReadPicoApp.xcodeproj` references `../ReadPicoKit`; `project.yml` is the xcodegen source and the generated project is committed |
+| `examples/` | 可直接发到设备的示例内容，目前是看板 JSON / sample content that can be sent as-is, currently the dashboard JSON |
 | `ios/` | 暂不创建；未来新建工程引用同一个 Package |
 
-协议以 [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) 为准。
-The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md).
+协议以 [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) 为准；用法见 [`README.md`](README.md)。
+The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md); usage lives in [`README.md`](README.md).
 
 ## 分层 / Layers
 
-- `ReadPicoKit` 只做协议、上传、状态、发现与图像预处理；**不 import AppKit、不写界面、不读设备路径**。
-  `ReadPicoKit` owns protocol, upload, status, discovery and image preparation only; **no AppKit, no UI, no device paths**.
+- `ReadPicoKit` 只做协议、上传、状态、发现、图像预处理与看板渲染；**不 import AppKit、不写界面、不读设备路径**。
+  `ReadPicoKit` owns protocol, upload, status, discovery, image preparation and dashboard rendering only; **no AppKit, no UI, no device paths**.
 - 界面代码只放在 `mac/`（以及未来的 `ios/`）。
   UI code stays in `mac/` (and a future `ios/`).
-- 命令行不是一次性代码：它复用 `ReadPicoKit`，也是看板定时任务的入口。
-  The CLI is not throwaway: it reuses `ReadPicoKit` and is the entry point for scheduled dashboard tasks.
+- 命令行不是一次性代码：它复用 `ReadPicoKit`，也是看板定时任务的入口；launchd 调度只在 CLI 里，不进 Kit。
+  The CLI is not throwaway: it reuses `ReadPicoKit` and is the entry point for scheduled dashboard tasks; launchd scheduling stays in the CLI, not the kit.
 
 ## 构建与测试 / Build and test
 
@@ -34,6 +35,11 @@ swift run readpico-canvas send <设备IP> <图片> --persist # 重启后保留 /
 swift run readpico-canvas send <设备IP> <图片> --png     # 兼容 PNG / compatible PNG
 swift run readpico-canvas state <设备IP>
 swift run readpico-canvas discover 5
+swift run readpico-canvas dashboard <设备IP> ../examples/dashboard.json [--png] [--preview /tmp/board.png]
+swift run readpico-canvas dashboard ../examples/dashboard.json --render --preview /tmp/board.png
+swift run readpico-canvas schedule install --host <设备IP> --spec "$(pwd)/../examples/dashboard.json" --every 300
+swift run readpico-canvas schedule status
+swift run readpico-canvas schedule remove
 ```
 
 Mac 菜单栏 App / the Mac menu bar app:
@@ -70,3 +76,5 @@ xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -config
   Discovery uses mDNS (`_readpico._tcp`) and status uses `GET /state`; never hardcode a device address.
 - 不把 UI 依赖带进 `ReadPicoKit`，否则 iOS 无法复用。
   Keep UI dependencies out of `ReadPicoKit` so iOS can reuse it.
+- 看板渲染只用 CoreGraphics/CoreText；定时任务不传 `--persist`，避免每次刷新写闪存。
+  Dashboard rendering uses CoreGraphics/CoreText only; scheduled jobs never pass `--persist`, so refreshes do not write flash.

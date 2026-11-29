@@ -63,13 +63,19 @@ public struct ImagePreparer {
         guard let output = context.makeImage() else {
             throw CanvasError.imagePreparation("渲染失败 / cannot render canvas")
         }
+        return try encodePNG(output)
+    }
+
+    /// 把已经画好的画布图像编码成 PNG；看板渲染复用这一段。
+    /// Encode an already-painted canvas image as PNG; the dashboard renderer reuses this.
+    func encodePNG(_ image: CGImage) throws -> Data {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             data, UTType.png.identifier as CFString, 1, nil
         ) else {
             throw CanvasError.imagePreparation("无法创建 PNG 编码器 / cannot create PNG encoder")
         }
-        CGImageDestinationAddImage(destination, output, nil)
+        CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else {
             throw CanvasError.imagePreparation("PNG 编码失败 / PNG encoding failed")
         }
