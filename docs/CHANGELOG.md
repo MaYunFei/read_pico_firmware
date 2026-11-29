@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-29
 
+- 听书同步（M5-A）与虚拟小纸屏：设备新增「听书」页与 `read_pico_listen` 组件，支持通过 `POST /listen/chapter` 与 WebSocket `/listen` 接收章节并整句反白、自动翻页、点句回跳、KEY2 播放/暂停；修复 `book_layout` 句末跨行后整页反白的下溢问题，并支持分级章节序号。配套端新增 `readpico-canvas listen-sim` 验收命令行，Mac 菜单栏 App 集成「虚拟小纸屏」（内置 `listen_virtual_device`，开窗自启、关窗退出）及单实例保护。
+  Listen-sync (M5-A) and virtual screen: add the Listen page and `read_pico_listen` component to receive chapters via `POST /listen/chapter` and sync over WebSocket `/listen` with whole-sentence inverse highlight, auto-pagination, tap-to-seek and KEY2 play/pause; fix a `book_layout` unsigned underflow that inverted lines after a sentence end and allow hierarchical chapter indices. The companion adds `readpico-canvas listen-sim`, and the Mac menu bar app integrates the Virtual Screen (bundled `listen_virtual_device` with auto-start/stop) and single-instance protection.
+
 - 看板编辑器改为任务管理器：回车新建待办、点击勾选、拖拽排序与置顶、行内备注；已完成项自动沉底并可折叠，标题与页脚收进「看板设置」；新增小/标准/大/特大字号档位。
   The board editor becomes a task manager: Return adds a todo, click to complete, drag to order or pin, notes run inline; completed tasks sink and collapse, title and footer move into settings; add small / standard / large / xlarge font sizes.
 - 看板预览支持物理 1:1：按当前显示器的物理尺寸显示小纸 Pico 4.7 英寸屏幕（约 58.5 × 104.0 mm），保留「适应窗口」切换，并可切换预览页。

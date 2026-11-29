@@ -50,3 +50,7 @@ CONFIG_HTTPD_MAX_URI_LEN=1024
 # mDNS 不需要串口命令行；关掉后不依赖 console 组件，省 flash。
 # No mDNS console CLI is needed; disabling it drops the console dependency and saves flash.
 # CONFIG_MDNS_ENABLE_CONSOLE_CLI is not set
+
+# 听书 WebSocket；只加这一项，不改 flash/PSRAM 时序。
+# Listen WebSocket; only this option, flash/PSRAM timing is untouched.
+CONFIG_HTTPD_WS_SUPPORT=y

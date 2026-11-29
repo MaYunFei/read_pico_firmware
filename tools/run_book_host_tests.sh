@@ -18,7 +18,10 @@ build/book-tests/progress
 build/book-tests/store
 build/book-tests/policy
 gcc "${flags[@]}" -Itools/ui_gesture_stubs -Imain/ui tools/ui_gesture_host_test.c main/ui/ui_gesture.c -o build/book-tests/gesture
-gcc "${flags[@]}" -ffunction-sections -fdata-sections -Wl,--gc-sections -Itools/ui_gesture_stubs -Imain/ui tools/ui_kit_host_test.c main/ui/ui_kit.c -o build/book-tests/ui_kit
+# Apple ld 用 -dead_strip；GNU ld 用 --gc-sections。/ Apple ld uses -dead_strip; GNU ld uses --gc-sections.
+strip=(-Wl,--gc-sections)
+if [ "$(uname -s)" = Darwin ]; then strip=(-Wl,-dead_strip); fi
+gcc "${flags[@]}" -ffunction-sections -fdata-sections "${strip[@]}" -Itools/ui_gesture_stubs -Imain/ui tools/ui_kit_host_test.c main/ui/ui_kit.c -o build/book-tests/ui_kit
 build/book-tests/gesture
 build/book-tests/ui_kit
 gcc "${flags[@]}" -Itools/html_text_stubs tools/html_text_host_test.c main/book/html_text.c -o build/book-tests/html

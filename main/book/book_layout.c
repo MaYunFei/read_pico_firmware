@@ -268,12 +268,79 @@ size_t book_layout_page_for_offset(size_t off) {
     return lo;
 }
 
+// 绘图尺寸必须与建页时一致，坐标不得越界。
+// Drawing dimensions must match the built layout and coordinates must stay in range.
+static bool page_rect_ok(size_t page, EpdRect rect, int px) {
+    return page < book_layout_page_count() && px == s_px && rect.width == s_rect.width &&
+           rect.height == s_rect.height && rect.x >= 0 && rect.y >= 0 &&
+           rect.x <= INT_MAX - rect.width && rect.y <= INT_MAX - rect.height;
+}
+
+static void fill_black(uint8_t* fb, int x0, int y0, int width, int height) {
+    for (int y = y0; y < y0 + height; ++y)
+        for (int x = x0; x < x0 + width; ++x) epd_draw_pixel(x, y, 0, fb);
+}
+
+// 按行内分段画：普通段 fg=0/bg=15，反白段先压黑底再 fg=15/bg=0。
+// Draw by in-line segments: normal fg=0/bg=15; the marked span gets a black box then fg=15/bg=0.
+static void draw_line_marked(uint8_t* fb, EpdRect rect, int baseline, int line_px,
+                             size_t off, size_t mark_start, size_t mark_end) {
+    size_t line_len = strlen(s_line);
+    size_t rel_start = mark_start > off ? mark_start - off : 0;
+    // 标记结束在本行之前时不能做无符号减法；否则后面的行会整行反白。
+    // Never subtract unsigned when the mark ends before this line, or later lines reverse fully.
+    size_t rel_end = line_len;
+    if (mark_end <= off) rel_end = 0;
+    else if (mark_end - off < line_len) rel_end = mark_end - off;
+    if (rel_start > line_len) rel_start = line_len;
+    if (rel_end < rel_start) rel_end = rel_start;
+    if (rel_start >= rel_end) {
+        ttf_draw_text_px(fb, rect.x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
+        return;
+    }
+
+    char saved = s_line[rel_start];
+    s_line[rel_start] = 0;
+    int prefix_w = ttf_text_width_px(line_px, s_line);
+    s_line[rel_start] = saved;
+    if (prefix_w < 0) prefix_w = 0;
+
+    saved = s_line[rel_end];
+    s_line[rel_end] = 0;
+    int mark_w = ttf_text_width_px(line_px, s_line + rel_start);
+    s_line[rel_end] = saved;
+    if (mark_w < 0) mark_w = 0;
+
+    int x0 = rect.x + prefix_w;
+    int x1 = x0 + mark_w;
+    if (x0 < rect.x) x0 = rect.x;
+    if (x1 > rect.x + rect.width) x1 = rect.x + rect.width;
+    if (x1 > x0 && line_px > 0) fill_black(fb, x0, baseline - ttf_ascender_px(line_px), x1 - x0, line_px);
+
+    if (rel_start > 0) {
+        saved = s_line[rel_start];
+        s_line[rel_start] = 0;
+        ttf_draw_text_px(fb, rect.x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
+        s_line[rel_start] = saved;
+    }
+    saved = s_line[rel_end];
+    s_line[rel_end] = 0;
+    ttf_draw_text_px(fb, x0, baseline, line_px, s_line + rel_start, EPD_DRAW_ALIGN_LEFT, 15, 0);
+    s_line[rel_end] = saved;
+    if (rel_end < line_len)
+        ttf_draw_text_px(fb, x1, baseline, line_px, s_line + rel_end, EPD_DRAW_ALIGN_LEFT, 0, 15);
+}
+
 void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
-    if (!fb || page >= book_layout_page_count() || px != s_px || rect.width != s_rect.width ||
-        rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
-        rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return;
+    book_layout_draw_page_marked(fb, page, rect, px, 0, 0);
+}
+
+void book_layout_draw_page_marked(uint8_t* fb, size_t page, EpdRect rect, int px,
+                                  size_t mark_start, size_t mark_end) {
+    if (!fb || !page_rect_ok(page, rect, px)) return;
     size_t off = s_pages[page];
     size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
+    bool mark = mark_start < mark_end;
     int64_t used = 0;
     while (off < end) {
         size_t next;
@@ -295,13 +362,128 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
         } else if (block && block->image_src) {
             draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
         } else if (s_line[0]) {
-            ttf_draw_text_px(fb, rect.x, rect.y + (int)used + ttf_ascender_px(line_px), line_px,
-                             s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
+            int baseline = rect.y + (int)used + ttf_ascender_px(line_px);
+            if (mark) draw_line_marked(fb, rect, baseline, line_px, off, mark_start, mark_end);
+            else ttf_draw_text_px(fb, rect.x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
         }
         used += line_height;
         if (paragraph_end) used += line_height / (heading ? 2 : 3);
         off = next;
     }
+}
+
+// 把行内 (x 相对正文区左缘) 映射到该行码点起始字节；越过行尾时取最后一个码点。
+// Map an in-line x (relative to the body left edge) to a codepoint start; past the end use the last one.
+static size_t line_offset_at(int line_px, int rel) {
+    size_t line_len = strlen(s_line);
+    if (rel < 0) rel = 0;
+    size_t pos = 0, last = 0;
+    int width = 0;
+    while (pos < line_len) {
+        size_t n = codepoint_size(s_line + pos, line_len - pos);
+        if (!n) break;
+        char glyph[5];
+        memcpy(glyph, s_line + pos, n);
+        glyph[n] = 0;
+        int adv = ttf_text_width_px(line_px, glyph);
+        if (adv < 0) break;
+        last = pos;
+        if ((int64_t)rel < (int64_t)width + adv) return pos;
+        width += adv;
+        pos += n;
+    }
+    return last;
+}
+
+bool book_layout_range_area(size_t page, EpdRect rect, int px,
+                            size_t start, size_t end, EpdRect* out) {
+    if (!out || start >= end || !page_rect_ok(page, rect, px)) return false;
+    size_t off = s_pages[page];
+    size_t page_end = page + 1 < s_count ? s_pages[page + 1] : s_len;
+    int64_t used = 0;
+    int min_x = INT_MAX, min_y = INT_MAX, max_x = -1, max_y = -1;
+    while (off < page_end) {
+        size_t next;
+        bool paragraph_end, heading;
+        int line_px;
+        if (!take_line(off, &next, &paragraph_end, &line_px, &heading)) return false;
+        const blk_t* block = block_at(off);
+        int line_height = row_height(block, line_px);
+        int image_width = 0;
+        if (block && block->image) image_size(block, &image_width, &line_height);
+        if (used + line_height > rect.height) return false;
+        bool text_line = !(block && (block->image || block->image_src));
+        size_t line_len = text_line ? strlen(s_line) : 0;
+        size_t a = start > off ? start : off;
+        size_t b = end < off + line_len ? end : off + line_len;
+        if (text_line && a < b) {
+            size_t rel = a - off, rel_end = b - off;
+            char saved = s_line[rel];
+            s_line[rel] = 0;
+            int x0 = ttf_text_width_px(line_px, s_line);
+            s_line[rel] = saved;
+            saved = s_line[rel_end];
+            s_line[rel_end] = 0;
+            int x1 = x0 >= 0 ? x0 + ttf_text_width_px(line_px, s_line + rel) : -1;
+            s_line[rel_end] = saved;
+            if (x0 < 0 || x1 < 0) return false;
+            if (x0 > rect.width) x0 = rect.width;
+            if (x1 > rect.width) x1 = rect.width;
+            int top = rect.y + (int)used;
+            int bottom = top + line_px;
+            if (x1 > x0 && bottom > top) {
+                if (x0 < min_x) min_x = x0;
+                if (x1 > max_x) max_x = x1;
+                if (top < min_y) min_y = top;
+                if (bottom > max_y) max_y = bottom;
+            }
+        }
+        used += line_height;
+        if (paragraph_end) used += line_height / (heading ? 2 : 3);
+        off = next;
+    }
+    if (max_x <= min_x || max_y <= min_y) return false;
+    *out = (EpdRect){rect.x + min_x, min_y, max_x - min_x, max_y - min_y};
+    return true;
+}
+
+size_t book_layout_offset_at(size_t page, EpdRect rect, int x, int y) {
+    if (page >= book_layout_page_count() || rect.width != s_rect.width ||
+        rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
+        rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return SIZE_MAX;
+    if (x < rect.x) x = rect.x;
+    if (x >= rect.x + rect.width) x = rect.x + rect.width - 1;
+    if (y < rect.y || y >= rect.y + rect.height) return SIZE_MAX;
+
+    size_t off = s_pages[page];
+    size_t page_end = page + 1 < s_count ? s_pages[page + 1] : s_len;
+    int64_t used = 0;
+    size_t next_line = SIZE_MAX, last_offset = SIZE_MAX;
+    while (off < page_end) {
+        size_t next;
+        bool paragraph_end, heading;
+        int line_px;
+        if (!take_line(off, &next, &paragraph_end, &line_px, &heading)) return SIZE_MAX;
+        const blk_t* block = block_at(off);
+        int line_height = row_height(block, line_px);
+        int image_width = 0;
+        if (block && block->image) image_size(block, &image_width, &line_height);
+        if (used + line_height > rect.height) return SIZE_MAX;
+        bool text_line = !(block && (block->image || block->image_src)) && s_line[0];
+        if (text_line) {
+            size_t hit = off + line_offset_at(line_px, x - rect.x);
+            last_offset = hit;
+            if (y >= rect.y + used && y < rect.y + used + line_height) return hit;
+            if (next_line == SIZE_MAX && y < rect.y + used) next_line = hit;
+        }
+        used += line_height;
+        if (paragraph_end) used += line_height / (heading ? 2 : 3);
+        off = next;
+    }
+    // 点进行间距时归到下一行；点在最末行之下归到最后一个码点。
+    // Taps in a paragraph gap go to the next line; below the last line they go to the last codepoint.
+    if (next_line != SIZE_MAX) return next_line;
+    return last_offset;
 }
 size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hit) {
     if (page >= book_layout_page_count() || rect.width != s_rect.width || rect.height != s_rect.height ||

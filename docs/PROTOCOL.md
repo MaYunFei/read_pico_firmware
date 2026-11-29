@@ -5,8 +5,8 @@ SPDX-FileCopyrightText: 2026 mindreset
 SPDX-License-Identifier: Apache-2.0
 -->
 
-设备与 Mac/iOS 配套端之间的通信契约。M1 有上传接口，M2 增加状态接口与设备发现，M3 增加 1bpp 直传、设备端缩放与持久化，M4 的看板只在客户端渲染，M4.6 增加可选的多页帧与设备端翻页。
-The communication contract between the device and the Mac/iOS companion. M1 has the upload endpoint; M2 adds status and discovery; M3 adds 1bpp direct frames, device-side scaling and persistence; the M4 task board is rendered on the client; M4.6 adds optional multi-page frames and on-device paging.
+设备与 Mac/iOS 配套端之间的通信契约。M1 有上传接口，M2 增加状态接口与设备发现，M3 增加 1bpp 直传、设备端缩放与持久化，M4 的看板只在客户端渲染，M4.6 增加可选的多页帧与设备端翻页，M5 增加听书同步：设备显示播放端推送的一章文字并按句反白。
+The communication contract between the device and the Mac/iOS companion. M1 has the upload endpoint; M2 adds status and discovery; M3 adds 1bpp direct frames, device-side scaling and persistence; the M4 task board is rendered on the client; M4.6 adds optional multi-page frames and on-device paging; M5 adds listen sync, where the device shows one chapter pushed by the player and reverses the current sentence.
 
 版本 / Version: 1
 
@@ -25,8 +25,11 @@ The device prefers the saved WiFi in STA mode; the router assigns the address an
 未配置或连接失败时可回退到设备热点（AP）：热点名形如 `ReadPico-AB12`，口令 `readpico`，地址固定为 `http://192.168.4.1`。
 When unprovisioned or after a failed join the device can fall back to its hotspot (AP): the name is `ReadPico-AB12`, the passphrase is `readpico`, and the address is always `http://192.168.4.1`.
 
-服务只在「画布」页打开期间运行，离开页面即停止。
-The server runs only while the Canvas page is open and stops on exit.
+服务只在「画布」页或「听书」页打开期间运行，离开页面即停止。
+The server runs only while the Canvas or Listen page is open and stops on exit.
+
+听书页只接入已保存的 WiFi（STA），不回退热点；画布页的 AP 回退不受影响。
+The Listen page joins the saved WiFi (STA) only and never falls back to the hotspot; Canvas AP fallback is unchanged.
 
 ### mDNS / 设备发现
 
@@ -265,5 +268,185 @@ readpico-canvas dashboard board.json --render --page 2 --preview page2.png
   Responses carry `X-Canvas-Protocol: 1`; clients ignore unknown headers.
 - 新增端点、内容类型或请求头属于兼容变更；改变既有语义需要提升版本号。M3 新增 1bpp 内容类型、`X-Canvas-Persist` 和设备端缩放，PNG 仍按原语义工作。M4.6 新增可选的 `X-Canvas-Pages` / `X-Canvas-Page` 与 `/state` 的 `page_count` / `page_index`；不带页头的请求与 M3 完全相同，版本号仍为 1。
   New endpoints, content types or headers are compatible additions; changing existing semantics bumps the version. M3 adds the 1bpp content type, `X-Canvas-Persist` and device-side scaling while PNG keeps its original meaning. M4.6 adds the optional `X-Canvas-Pages` / `X-Canvas-Page` headers and `page_count` / `page_index` in `/state`; requests without page headers behave exactly as in M3, and the version stays 1.
-- 计划中 / Planned: WebSocket 增量帧、听书同步的字节偏移通道。
-  Planned: WebSocket incremental frames and the byte-offset channel for audiobook sync.
+- M5 新增听书页与 listen v1：`POST /listen/chapter`、WebSocket `/listen`、`/state` 的 `listen` 对象；画布端点与语义不变，版本号仍为 1，见第 7 节。WebSocket 增量帧仍在计划中。
+  M5 adds the Listen page and listen v1: `POST /listen/chapter`, the `/listen` WebSocket and the `listen` object in `/state`; canvas endpoints and semantics are unchanged and the version stays 1 (see section 7). WebSocket incremental frames remain planned.
+
+---
+
+## 7. 听书同步 / Listen sync
+
+墨水瓶只当显示屏：播放端（M5-A 是 `listen-sim`，M5-B 是 Mac 播放器）在本地播放音频，把当前这一章的文字与句子边界推给设备；设备排版、显示并反白当前句，用户点句子或按 KEY2 时经反向通道把序号发回播放端。设备不存书、不存音频、不写闪存。
+The e-ink device is only a display: the player (the `listen-sim` CLI in M5-A, the Mac player in M5-B) plays audio locally and pushes the current chapter's text and sentence boundaries to the device. The device lays out and shows the text, reverses the current sentence, and sends sentence numbers back when the user taps a sentence or presses KEY2. The device stores no books, no audio and writes no flash.
+
+端点只在「听书」页打开期间提供；页离开后全部停止。
+The endpoints exist only while the Listen page is open; leaving the page stops all of them.
+
+| 端点 / Endpoint | 用途 / Purpose |
+| --- | --- |
+| `POST /listen/chapter` | 上传一章文字与句子边界 / upload one chapter's text and sentence starts |
+| `GET /state` | 与画布页兼容的状态，外加 `listen` 对象 / canvas-compatible state plus the `listen` object |
+| `ws://<设备>/listen` | 状态、心跳与反向 tap/control / state, heartbeat and reverse tap/control |
+
+### 7.1 状态 / State
+
+`GET /state` 的公共字段与第 4 节相同，`page` 为 `"listen"`；`page_count` / `page_index` 表示设备端文字的排版页数与当前页（0 基），没有文字时为 1 / 0；`frames` / `failures` 表示成功/失败的章节上传数。响应头同时带 `X-Canvas-Protocol: 1` 与 `X-Listen-Protocol: 1`。
+`GET /state` keeps the fields from section 4 with `page` set to `"listen"`; `page_count` / `page_index` are the text layout page count and current page (zero-based), 1 / 0 when no text is loaded; `frames` / `failures` count accepted and rejected chapter uploads. The response carries both `X-Canvas-Protocol: 1` and `X-Listen-Protocol: 1`.
+
+`listen` 对象 / the `listen` object:
+
+| 字段 / Field | 类型 / Type | 含义 / Meaning |
+| --- | --- | --- |
+| `connected` | bool | 有 WebSocket 客户端 / a WebSocket client is attached |
+| `chapter_id` | string | 当前章节 id，没有时为空串 / current chapter id, empty when none |
+| `chapter_index`, `chapter_total` | number | 章节序号与总数 / chapter number and total |
+| `chapter_seq` | number | 组件分配的章节序号 / component-assigned chapter sequence |
+| `text_ready` | bool | 排版完成 / layout finished |
+| `sentence` | number | 当前句，0 基 / current sentence, zero-based |
+| `sentences` | number | 本章句子数 / sentences in this chapter |
+| `playing` | bool | 播放端报告正在播放 / the player reports playing |
+
+```json
+{"protocol":1,"page":"listen","mode":"sta","ready":true,"mdns":true,
+ "ssid":"Home","ip":"192.168.1.50","url":"http://192.168.1.50",
+ "width":684,"height":1216,"page_count":9,"page_index":1,
+ "frames":1,"failures":0,"last_ms":12,"last_upload_ms":123456,"uptime_ms":500000,
+ "listen":{"connected":true,"chapter_id":"ch04","chapter_index":4,"chapter_total":52,
+           "chapter_seq":3,"text_ready":true,"sentence":37,"sentences":102,"playing":true}}
+```
+
+### 7.2 `POST /listen/chapter`：上传一章
+
+- `Content-Type: application/x-readpico-listen-chapter`
+- 必须带 `Content-Length`；可带 `X-Listen-Protocol: 1`。
+- 正文是二进制小端，避免大 JSON 在设备上产生大量堆分配。章节正文永远走 HTTP，不走 WebSocket。
+
+以下整数均为小端 / all integers little-endian:
+
+| 偏移 / Offset | 长度 / Bytes | 字段 / Field | 说明 / Notes |
+| --- | --- | --- | --- |
+| 0 | 4 | `magic` | ASCII `RPL1` / `0x52 0x50 0x4C 0x31` |
+| 4 | 2 | `version` | u16，必须为 1 / must be 1 |
+| 6 | 2 | `flags` | u16，必须为 0，保留 / must be 0, reserved |
+| 8 | 2 | `chapter_index` | u16，1..9999 |
+| 10 | 2 | `chapter_total` | u16，1..9999（允许分级章节号，如 `1108` 大于 `chapter_total`） / u16, 1..9999 (hierarchical index > total allowed) | |
+| 12 | 2 | `sentence_count` | u16，1..4096 |
+| 14 | 2 | `chapter_id_len` | u16，1..32 |
+| 16 | 2 | `title_len` | u16，0..256 |
+| 18 | 2 | `book_title_len` | u16，0..256 |
+| 20 | 4 | `text_len` | u32，1..131072（128 KiB） |
+| 24 | `chapter_id_len` | `chapter_id` | UTF-8，只允许 `[A-Za-z0-9_-]` |
+| … | `title_len` | `title` | UTF-8，可空 / may be empty |
+| … | `book_title_len` | `book_title` | UTF-8，可空 / may be empty |
+| … | 4 × `sentence_count` | `sentence_starts` | 每句的 UTF-8 字节偏移 / per-sentence UTF-8 byte offset |
+| … | `text_len` | `text` | UTF-8 正文 / UTF-8 body |
+
+总长必须严格等于 `24 + chapter_id_len + title_len + book_title_len + 4 × sentence_count + text_len`，也等于 `Content-Length`；超过 256 KiB 返回 `413`。
+The total must be exactly `24 + chapter_id_len + title_len + book_title_len + 4 × sentence_count + text_len` and equal `Content-Length`; over 256 KiB returns `413`.
+
+校验 / Validation:
+
+- `sentence_starts[0] == 0`，严格递增，每个都小于 `text_len`，且落在 UTF-8 字符起始字节上（不能指向续字节）。
+  `sentence_starts[0] == 0`, strictly increasing, each below `text_len`, and each on a UTF-8 lead byte (never a continuation byte).
+- `text` 非空、合法 UTF-8、无嵌入 NUL；`title` / `book_title` 无 NUL。
+  `text` is non-empty, valid UTF-8 and NUL-free; `title` / `book_title` contain no NUL.
+- `version` / `flags` 不符、长度不符、偏移非法或字段越界 → `422`。
+  A bad `version` / `flags`, a length mismatch, an invalid offset or an out-of-range field returns `422`.
+
+成功响应 / Success response:
+
+```
+HTTP/1.1 200 OK
+X-Listen-Protocol: 1
+X-Listen-Chapter-Seq: 3
+
+ok <text_len> <sentence_count> accepted
+```
+
+`X-Listen-Chapter-Seq` 是服务启动后单调递增的章节序号。`200` 只表示已接收并复制，排版是异步的；设备排版完成后经 WebSocket 发 `ready`。
+`X-Listen-Chapter-Seq` is a chapter sequence that increases monotonically for the life of the service. A `200` means only that the body was accepted and copied; layout is asynchronous, and the device sends `ready` over the WebSocket once it finishes.
+
+| 状态 / Status | 含义 / Meaning |
+| --- | --- |
+| `400` | 请求不完整 / malformed request |
+| `408` | 接收超时或中断 / receive timeout or aborted body |
+| `411` | 缺少 Content-Length / missing Content-Length |
+| `413` | 超过 256 KiB / body too large |
+| `415` | Content-Type 不对 / wrong media type |
+| `422` | 内容不合法 / invalid payload |
+| `503` | 听书页未就绪或内存不足 / listen page not ready or out of memory |
+
+### 7.3 WebSocket `/listen`
+
+- 地址 / URL: `ws://<设备地址>/listen`
+- 同一时间只接受一个客户端；新连接替换旧连接，旧连接被关闭。
+  One client at a time; a new connection replaces and closes the old one.
+- 所有帧都是 UTF-8 JSON 文本帧，单帧上限 4 KiB；章节正文永远走 HTTP。
+  Every frame is UTF-8 JSON text and at most 4 KiB; chapter bodies always use HTTP.
+- 设备发现客户端后发送 `hello`；客户端连上后立即发一帧 `ping` 可促发它。有章节时带上章节字段。
+  The device sends `hello` once it discovers the client; an immediate `ping` after connecting prompts it. Chapter fields appear once a chapter exists.
+
+```json
+{"t":"hello","protocol":1,"text_ready":false}
+{"t":"hello","protocol":1,"chapter_id":"ch04","chapter_seq":3,"text_ready":true,"sentences":102,"sentence":37,"playing":true}
+```
+
+播放端 → 设备 / player to device:
+
+```json
+{"t":"state","chapter_id":"ch04","chapter_seq":3,"sentence":37,"playing":true,"position_ms":123456}
+{"t":"ping"}
+```
+
+- `chapter_seq` 可选；有值时须与已接收的章节匹配，缺省时按 `chapter_id` 匹配。不匹配的 `state` 忽略。
+  `chapter_seq` is optional; when present it must match the accepted chapter, otherwise `chapter_id` is used. A mismatched `state` is ignored.
+- 该章尚未排版完成时，设备保存最新的 `state`，在 `ready` 后应用。
+  If layout has not finished, the device keeps the latest `state` and applies it after `ready`.
+- 播放端应在换句、播放/暂停、seek 与换章时发送 `state`，并至少每 5 秒发一次 `ping` 或 `state` 作为心跳。
+  Send `state` on sentence changes, play/pause, seeks and chapter changes, and send a `ping` or `state` at least every 5 seconds as a heartbeat.
+
+设备 → 播放端 / device to player:
+
+```json
+{"t":"tap","chapter_id":"ch04","sentence":37}
+{"t":"control","chapter_id":"ch04","action":"toggle"}
+{"t":"ready","chapter_id":"ch04","chapter_seq":3,"sentences":102}
+{"t":"error","chapter_seq":3,"code":"layout","message":"..."}
+{"t":"pong"}
+```
+
+- `tap`：用户点了正文第 N 句；播放端应 seek 到该句并播放。
+  `tap`: the user tapped sentence N; the player seeks there and plays.
+- `control`：用户按了 KEY2 或页脚播放按钮；M5 只有 `toggle`。
+  `control`: the user pressed KEY2 or the footer play button; M5 only defines `toggle`.
+- `ready`：排版完成，可以开始发该章的 `state`。
+  `ready`: layout finished; `state` for this chapter can be sent.
+- `error`：排版失败，`code` 目前为 `layout`。
+  `error`: layout failed; `code` is currently `layout`.
+- `pong`：对 `ping` 的回应。/ `pong`: reply to `ping`.
+
+连接断了以后设备保留最后文字，页脚显示“已断开”；15 秒没收到任何消息显示“连接超时”，也不销毁文字。重连后播放端重新上传或补发状态即可追上。
+After a disconnect the device keeps the last text and shows disconnected in the footer; 15 seconds without any message shows a timeout without dropping the text. After reconnecting, the player catches up by re-uploading the chapter or resending state.
+
+### 7.4 设备端行为 / Device behaviour
+
+| 操作 / Action | 设备行为 / Device behaviour |
+| --- | --- |
+| `state` 换句 / sentence change | 旧句与新句范围用 DU 局部刷新，不整屏 GC16 / DU over the old and new sentence ranges, never a full GC16 |
+| 当前句换页 / sentence moves to another page | 自动翻到该页 / follow to that page |
+| 手动翻页（滑动或 KEY1/KEY3） | 停止跟随，页脚显示“正在读第 X 页 · 点此回去” / stop following and show “正在读第 X 页 · 点此回去” |
+| 点页脚提示 / tap the footer hint | 回到朗读页并恢复跟随 / jump back to the reading page and follow again |
+| 点正文句子 / tap a sentence | 发 `tap N`，恢复跟随；高亮等下一次 `state` / send `tap N` and follow again; the highlight moves on the next `state` |
+| KEY2 或页脚播放按钮 / KEY2 or the footer play button | 发 `control toggle` / send `control toggle` |
+| 页脚“重绘” / the footer redraw button | 整屏 GC16 / full-screen GC16 |
+
+进页只接入已保存的 WiFi；未配网或连接失败时显示前往传书页/画布页配网的引导，不回退热点（M5 决策）。停留期间不自动休眠。
+The page joins only the saved WiFi; when unprovisioned or after a failed join it points the user to the transfer or canvas page and never falls back to the hotspot (an M5 decision). Idle auto-sleep does not run while the page is current.
+
+### 7.5 命令行 / CLI
+
+```sh
+readpico-canvas listen-sim <设备地址或IP> <book.readerbook> [--chapter <id>] [--step <秒>] [--no-seek] [--dry-run]
+```
+
+默认选第一个句子数 ≥ 2 的章节；`--step` 默认 2.0 秒；`--dry-run` 只打印章节、句数与 payload 字节数，不联网；`--no-seek` 收到 `tap` 只打印，不跳转。模拟器按句发送 `state`，并响应设备的 `tap` / `control`；Ctrl-C 断开 WebSocket，设备显示“已断开”。
+Defaults to the first chapter with at least two sentences; `--step` defaults to 2.0 seconds; `--dry-run` only prints the chapter, sentence count and payload size without using the network; `--no-seek` prints `tap` without seeking. The simulator sends `state` per sentence and reacts to device `tap` / `control`; Ctrl-C closes the WebSocket and the device shows disconnected.

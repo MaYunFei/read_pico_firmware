@@ -16,10 +16,12 @@ static size_t measured_codepoints;
 static size_t measure_calls;
 static int first_draw_px, last_draw_px;
 static size_t image_pixels;
+static size_t black_pixels;
 void epd_draw_pixel(int x, int y, uint8_t color, uint8_t* fb) {
-    (void)color; (void)fb;
+    (void)fb;
     assert(x >= 0 && y >= 0);
     ++image_pixels;
+    if (color == 0) ++black_pixels;
 }
 int ttf_text_width_px(int px, const char* text) {
     int n = 0, width = 0;
@@ -200,6 +202,69 @@ int main(void) {
     drawn[0]=0;book_layout_draw_page(&fb,0,r,48);
     assert(strstr(drawn,"标题图") && !strstr(drawn,"重复") && !strstr(drawn,"第 8 节"));
     assert(book_layout_page_count()==before_pages && book_layout_page_start_offset(0)==before_offset);
+    // 反白按行内分段绘制，命中与区域几何一致；未标记时与普通绘制等价。
+    // Marked drawing splits each line; hit-test and range geometry agree; unmarked output matches plain drawing.
+    const char listen[] = "甲乙丙丁";
+    r = (EpdRect){0, 0, 100, 30};
+    assert(book_layout_build(listen, strlen(listen), r, 10));
+    assert(book_layout_page_count() == 1);
+    drawn[0] = 0; black_pixels = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 10, 3, 9);
+    assert(strcmp(drawn, listen) == 0);
+    assert(black_pixels == 20 * 10);
+    EpdRect area;
+    assert(book_layout_range_area(0, r, 10, 3, 9, &area));
+    assert(area.x == 10 && area.y == 0 && area.width == 20 && area.height == 10);
+    assert(!book_layout_range_area(0, r, 10, 9, 9, &area));
+    assert(!book_layout_range_area(1, r, 10, 0, 3, &area));
+    assert(book_layout_offset_at(0, r, 0, 0) == 0);
+    assert(book_layout_offset_at(0, r, 9, 0) == 0);
+    assert(book_layout_offset_at(0, r, 10, 0) == 3);
+    assert(book_layout_offset_at(0, r, 39, 14) == 9);
+    assert(book_layout_offset_at(0, r, 100, 0) == 9);
+    assert(book_layout_offset_at(0, r, 0, 30) == SIZE_MAX);
+    assert(book_layout_offset_at(1, r, 0, 0) == SIZE_MAX);
+    assert(book_layout_offset_at(0, (EpdRect){0,0,99,30}, 0, 0) == SIZE_MAX);
+    black_pixels = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 11, 3, 9);
+    assert(black_pixels == 0);
+
+    const char lines[] = "abcd";
+    r = (EpdRect){0, 0, 20, 30};
+    assert(book_layout_build(lines, strlen(lines), r, 10));
+    assert(book_layout_page_count() == 1);
+    assert(book_layout_offset_at(0, r, 5, 0) == 0);
+    assert(book_layout_offset_at(0, r, 15, 1) == 1);
+    assert(book_layout_offset_at(0, r, 5, 15) == 2);
+    assert(book_layout_offset_at(0, r, 5, 29) == 2);
+    // 跨行句子返回联合包围盒。/ A sentence spanning lines returns the union bounds.
+    assert(book_layout_range_area(0, r, 10, 1, 3, &area));
+    assert(area.x == 0 && area.y == 0 && area.width == 20 && area.height == 25);
+    drawn[0] = 0; black_pixels = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 10, 1, 3);
+    assert(strcmp(drawn, lines) == 0);
+    assert(black_pixels == 200);
+    // 未标记与普通绘制逐字一致，标记区间为空时不反白。
+    // Unmarked output is identical to plain drawing and an empty mark paints no background.
+    drawn[0] = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 10, 0, 0);
+    assert(strcmp(drawn, lines) == 0);
+    black_pixels = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 10, 9, 9);
+    assert(black_pixels == 0);
+    // 句子结束在行首时，后面的行不得因无符号下溢整行反白。
+    // When a sentence ends at a line start, later lines must not reverse from unsigned underflow.
+    const char three[] = "abcdef";
+    r = (EpdRect){0, 0, 20, 45};
+    assert(book_layout_build(three, strlen(three), r, 10));
+    assert(book_layout_page_count() == 1);
+    drawn[0] = 0; black_pixels = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 10, 0, 2);
+    assert(strcmp(drawn, three) == 0);
+    assert(black_pixels == 200);
+    black_pixels = 0;
+    book_layout_draw_page_marked(&fb, 0, r, 10, 0, 1);
+    assert(black_pixels == 100);
     book_layout_free();
     puts("book_layout_host_test: PASS");
 }

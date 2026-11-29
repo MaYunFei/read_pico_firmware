@@ -31,6 +31,17 @@ void book_layout_free(void);
 size_t book_layout_page_count(void);
 /// 使用建立布局时的宽高与字号绘图；不匹配或越界时不绘制。/ Draw with the built dimensions and size; mismatches or invalid pages do nothing.
 void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px);
+/// 画页并把 [mark_start, mark_end) 反白；mark_start >= mark_end 时不反白。
+/// Draw a page with [mark_start, mark_end) reversed; no mark when mark_start >= mark_end.
+void book_layout_draw_page_marked(uint8_t* fb, size_t page, EpdRect rect, int px,
+                                  size_t mark_start, size_t mark_end);
+/// 返回该页上 [start, end) 的包围盒，用于 DU 局部刷新；不在该页返回 false。
+/// Return the bounds of [start, end) on this page for partial DU refresh; false when absent.
+bool book_layout_range_area(size_t page, EpdRect rect, int px,
+                            size_t start, size_t end, EpdRect* out);
+/// 返回页面坐标 (x, y) 对应的字节偏移；无文字返回 SIZE_MAX。
+/// Return the byte offset at page coordinate (x, y); SIZE_MAX when there is no text.
+size_t book_layout_offset_at(size_t page, EpdRect rect, int x, int y);
 /// 命中本页未加载图片占位，返回块索引及可选矩形；未命中为 SIZE_MAX；与绘制使用相同锁。
 /// Hit an unloaded image placeholder, returning its block index and optional bounds; SIZE_MAX if absent; use the drawing lock.
 size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hit);

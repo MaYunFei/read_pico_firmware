@@ -3,6 +3,7 @@ set(main_requires
     read_pico_net
     read_pico_transfer
     read_pico_canvas
+    read_pico_listen
     read_pico_search
     espressif__qrcode
     continuous_du
@@ -39,6 +40,7 @@ idf_component_register(
         "apps/app_book.c"
         "apps/app_transfer.c"
         "apps/app_canvas.c"
+        "apps/app_listen.c"
         "canvas/canvas_convert.c"
         "canvas/canvas_decode.c"
         "canvas/canvas_persist.c"

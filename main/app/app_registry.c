@@ -26,6 +26,7 @@ extern const app_desc_t app_selftest;
 extern const app_desc_t app_book;
 extern const app_desc_t app_transfer;
 extern const app_desc_t app_canvas;
+extern const app_desc_t app_listen;
 
 // 一份菜单，相近的页挨着排，由 ui_menu 按页翻。/ One menu, similar pages together; ui_menu pages through it.
 static const app_desc_t* const s_apps[] = {
@@ -46,6 +47,7 @@ static const app_desc_t* const s_apps[] = {
     &app_book,
     &app_transfer,
     &app_canvas,
+    &app_listen,
 };
 
 #define APP_COUNT ((int)(sizeof(s_apps) / sizeof(s_apps[0])))
