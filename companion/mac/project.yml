@@ -55,8 +55,9 @@ targets:
         CFBundleDisplayName: Read Pico
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
-        # 只驻留菜单栏，不显示 Dock 图标。/ Menu bar only, no Dock icon.
-        LSUIElement: true
+        # 标准 Dock 窗口应用：有 Dock 图标、Cmd-Tab、全屏与顶部菜单栏。
+        # A regular Dock app: Dock icon, Cmd-Tab, full screen and the system menu bar.
+        LSUIElement: false
         LSMinimumSystemVersion: "13.0"
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: "SPDX-FileCopyrightText: 2026 mindreset · SPDX-License-Identifier: Apache-2.0"

@@ -2,10 +2,12 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：菜单栏 App 入口。这里只装配菜单栏图标和面板，上传逻辑全在 ReadPicoKit。
+ * 中文：App 入口。标准 Dock 窗口应用：主窗口装配书架与阅读器，菜单栏保留画布与
+ * 虚拟小纸屏快捷入口；上传与播放逻辑全在 ReadPicoKit 和各自的模型里。
  *
- * English: Menu bar app entry. It only wires the menu bar symbol and the panel;
- * all upload logic lives in ReadPicoKit.
+ * English: App entry. A regular Dock app: the main window wires the shelf and the
+ * reader, and the menu bar keeps canvas and virtual-screen shortcuts; upload and
+ * playback logic live in ReadPicoKit and their own models.
  *
  * 冻结：不内置凭据、不发 JPEG；发现与状态都走 ReadPicoKit。
  * Frozen: No embedded credentials and no JPEG; discovery and status go through ReadPicoKit.
@@ -18,18 +20,33 @@ import SwiftUI
 struct ReadPicoApp: App {
     @StateObject private var model = CanvasUploadModel()
     @StateObject private var editor = DashboardEditorModel()
-    @StateObject private var audiobook = AudiobookPlayerModel()
+    // 书架与播放器共享同一个进度存储，切同步目录时两边同时生效。
+    // The shelf and the player share one progress store, so a folder switch reaches both.
+    @StateObject private var library: LibraryModel
+    @StateObject private var audiobook: AudiobookPlayerModel
     // 虚拟设备进程归 App 所有，窗口关闭重开仍能接管之前的启动/停止。
     // The virtual device process belongs to the app, so reopening the window keeps track of startup/stop.
     @StateObject private var virtualDevice = VirtualScreenProcess()
 
     init() {
-        // 状态栏只留一个图标：先启动的实例让位给新实例。
-        // Keep exactly one menu bar icon: an older instance yields to the new one.
+        let library = LibraryModel()
+        _library = StateObject(wrappedValue: library)
+        _audiobook = StateObject(wrappedValue: AudiobookPlayerModel(
+            progressStore: library.progressStore
+        ))
+        // 状态栏与主窗口只留一个实例：先启动的实例让位给新实例。
+        // Keep one instance for the menu bar and main window: an older instance yields to the new one.
         SingleInstance.ensureExclusive()
     }
 
     var body: some Scene {
+        WindowGroup("小纸 Pico 阅读器", id: "main-reader") {
+            MainWindowView(library: library, player: audiobook,
+                           canvas: model, editor: editor,
+                           virtualDevice: virtualDevice)
+        }
+        .defaultSize(width: 1180, height: 820)
+
         MenuBarExtra {
             CanvasPanelView(model: model, isFloatingWindow: false)
         } label: {
@@ -50,6 +67,8 @@ struct ReadPicoApp: App {
         }
         .defaultSize(width: 1080, height: 760)
 
+        // 保留独立的专注播放窗口；播放器状态与主阅读器共享。
+        // Keep the stand-alone player window; its state is shared with the main reader.
         Window("有声书播放器", id: "audiobook-player") {
             AudiobookPlayerView(model: audiobook)
         }

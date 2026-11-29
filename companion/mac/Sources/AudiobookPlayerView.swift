@@ -42,13 +42,8 @@ struct AudiobookPlayerView: View {
         .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted) { providers in
             acceptDrop(providers)
         }
-        .onDisappear { model.shutdown() }
-        .background(
-            // SwiftUI 的 onDisappear 在关窗时并不总会触发，补一层窗口关闭通知。
-            // SwiftUI onDisappear does not always fire on window close; observe NSWindow too.
-            WindowLifecycleReader(onClose: { model.shutdown() })
-                .frame(width: 0, height: 0)
-        )
+        // 播放器归 App 所有，关掉这个辅助窗口不打断主阅读器里的播放。
+        // The player belongs to the app; closing this secondary window must not stop the main reader.
     }
 
     /* ---- 顶部 / Header ---- */

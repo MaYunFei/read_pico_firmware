@@ -1,13 +1,13 @@
 # 小纸 Pico 配套端 / Read Pico companion
 
-Mac 端（未来 iOS）的配套工具：把图片或任务看板渲染后推到设备的「画布」页。
-The Mac companion (and later iOS): render images or a task board and push them to the device's Canvas page.
+Mac 端（未来 iOS）的配套应用与工具：独立阅读/有声书阅读器、iCloud Drive 书架与进度同步、任务看板编辑，以及向设备「画布」与「听书」页投屏推图。
+The Mac companion (and later iOS): standalone ebook/audiobook reader, iCloud Drive shelf and progress sync, task board editor, and casting/pushing to the device's Canvas and Listen pages.
 
 | 路径 / Path | 内容 / Content |
 | --- | --- |
 | `ReadPicoKit/` | 本地 Swift Package：协议、上传、状态、发现、图片处理与看板渲染 / local Swift package: protocol, upload, state, discovery, image work and dashboard rendering |
 | `ReadPicoKit/Sources/readpico-cli/` | `readpico-canvas` 命令行，也是定时任务的入口 / CLI and the scheduled-task entry point |
-| `mac/` | SwiftUI 菜单栏 App 与可视化看板编辑器 / SwiftUI menu bar app and visual board editor |
+| `mac/` | SwiftUI Dock 主窗口阅读器、书架、看板编辑器、虚拟小纸屏与菜单栏快捷入口 / SwiftUI Dock reader, shelf, board editor, virtual screen and menu bar shortcuts |
 | `examples/dashboard.json` | 看板示例 / sample task board |
 
 协议契约见 [docs/PROTOCOL.md](../docs/PROTOCOL.md)。
@@ -28,9 +28,15 @@ open companion/mac/ReadPicoApp.xcodeproj
 xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -configuration Debug build
 ```
 
-## 菜单栏 App / Menu bar app
+## Mac 桌面应用 / Mac desktop app
 
-填一次设备地址（可自动发现），然后：
+主窗口「小纸 Pico 阅读器」采用标准 Dock 窗口模式，左侧导航包含：
+
+- **书架**：导入与管理 `.readerbook`（默认通过 `iCloud Drive/ReadPico/` 同步书籍与按书进度，未开 iCloud Drive 时回退到本机 `Application Support`；支持自定义同步文件夹、拖拽导入）。
+- **正在阅读**：可折叠目录、完整正文与插图排版、三套主题（纯白/暖黄/夜间）、字号与行距调节、当前朗读句柔和高亮跟随、点击正文任意句跳转播放、macOS 媒体键控制，以及右下角「投屏到小纸 Pico」按钮（可连真机或 `127.0.0.1:8080` 虚拟屏双向同步；断开不影响独立阅读）。
+- **画布传图 / 看板 / 虚拟小纸屏**：原有传图、任务管理器式看板编辑器与内置 `listen_virtual_device` 1:1 虚拟屏全部保留在侧边栏与独立窗口中。
+
+菜单栏仍保留快捷入口，方便选图、发送剪贴板或打开独立小窗：
 
 - **选择图片…**：发送任意图片。
 - **发送剪贴板**：发送剪贴板里的图片，或 Finder 里复制的图片文件。

@@ -175,7 +175,12 @@ struct VirtualScreenView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(12)
-        .frame(minWidth: 380, minHeight: 720)
+        // 最小高度必须落在主窗口能给出的内容区以内：嵌入主窗口时要求更多高度会撑出
+        // 内容区，把整个分栏连同侧边栏顶动。独立窗口仍由 defaultSize(460, 900) 决定。
+        // The minimum height must stay within the main window's content area; asking for more
+        // while embedded overflows it and shifts the whole split view, sidebar included.
+        // The stand-alone window still opens at its defaultSize(460, 900).
+        .frame(minWidth: 380, minHeight: 560)
         .task {
             // 窗口出现时托管设备；窗口关闭会取消这个任务。/ Host the device while the window is open; closing cancels it.
             await device.ensureStarted()

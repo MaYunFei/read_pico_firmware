@@ -50,7 +50,9 @@ struct DashboardEditorView: View {
             Divider()
             bottomBar
         }
-        .frame(minWidth: 980, minHeight: 640)
+        // 最小宽度取两栏之和（390 + 360 + 分隔）留一点余量；主窗口默认 1180 减去侧边栏后仍够放。
+        // The minimum is the two panes (390 + 360 + divider) plus a little slack, so the default 1180 main window still fits it beside the sidebar.
+        .frame(minWidth: 760, minHeight: 560)
         .onDisappear { editor.saveNow() }
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.willTerminateNotification

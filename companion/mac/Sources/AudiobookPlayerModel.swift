@@ -4,12 +4,15 @@
  *
  * 中文：有声书播放器状态机。负责打开 .readerbook、提取章节音频、用 AVPlayer 播放、
  * 按 sync 时间戳计算当前句、把 state 同步给听书页，并处理设备的 tap/control；
- * 另含章节连播、断点持久化、播放期间阻止 Mac 空闲休眠。
+ * 另含章节连播、断点持久化、播放期间阻止 Mac 空闲休眠，以及系统媒体键
+ * （MPNowPlayingInfoCenter / MPRemoteCommandCenter）和阅读器所需的段落模型。
  *
  * English: Audiobook player state machine. Opens .readerbook packages, extracts
  * chapter audio, plays it with AVPlayer, derives the current sentence from sync
  * timestamps, syncs state to the Listen page and handles device tap/control; it
- * also covers chapter auto-advance, progress persistence and idle-sleep blocking.
+ * also covers chapter auto-advance, progress persistence, idle-sleep blocking,
+ * system media keys (MPNowPlayingInfoCenter / MPRemoteCommandCenter) and the
+ * paragraph model the reader renders.
  *
  * 冻结：协议与音频解包只在 ReadPicoKit；本文件不拼字节、不改书籍。暂停或关闭时
  * 必须释放休眠断言。
@@ -21,6 +24,7 @@ import AVFoundation
 import AppKit
 import Combine
 import IOKit.pwr_mgt
+import MediaPlayer
 import ReadPicoKit
 
 @MainActor
@@ -69,6 +73,9 @@ final class AudiobookPlayerModel: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var bookURL: URL?
     @Published private(set) var recentBookURL: URL?
+    /// 当前章的阅读器段落模型；未打开或加载失败时为 nil。
+    /// The current chapter's reader paragraph model; nil when closed or failed.
+    @Published private(set) var chapterViewModel: ReaderbookChapterViewModel?
 
     /// 播放倍速，改动立即生效并持久化。/ Playback rate, applied at once and persisted.
     @Published var rate: Double = 1.0 {
@@ -133,6 +140,12 @@ final class AudiobookPlayerModel: ObservableObject {
 
     private let sleepAssertion = SleepAssertionBox()
 
+    /* ---- 系统媒体控制 / System media controls ---- */
+
+    /// 远程命令注册结果，退出时移除。/ Remote-command registrations, removed on teardown.
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+
     init(audioCache: ReaderbookAudioCache = ReaderbookAudioCache(),
          progressStore: ListenProgressStore = ListenProgressStore()) {
         self.audioCache = audioCache
@@ -141,6 +154,7 @@ final class AudiobookPlayerModel: ObservableObject {
         if let path = progressStore.lastBookPath(), !path.isEmpty {
             self.recentBookURL = URL(fileURLWithPath: path)
         }
+        configureRemoteCommands()
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
@@ -153,6 +167,9 @@ final class AudiobookPlayerModel: ObservableObject {
     deinit {
         if sleepAssertion.active {
             IOPMAssertionRelease(sleepAssertion.id)
+        }
+        for (command, target) in remoteTargets {
+            command.removeTarget(target)
         }
     }
 
@@ -168,6 +185,7 @@ final class AudiobookPlayerModel: ObservableObject {
         loadState = .loading
         lastError = nil
         coverImage = nil
+        nowPlayingArtwork = nil
         bookTitle = ""
         author = ""
         chapters = []
@@ -178,6 +196,7 @@ final class AudiobookPlayerModel: ObservableObject {
         currentInfo = nil
         builtChapter = nil
         syncIndex = nil
+        chapterViewModel = nil
         sentenceTexts = []
         sentenceCount = 0
         currentSentence = 0
@@ -205,6 +224,9 @@ final class AudiobookPlayerModel: ObservableObject {
             if let coverName = manifest.coverImage, !coverName.isEmpty,
                let data = try? opened.data(for: coverName) {
                 coverImage = NSImage(data: data)
+                if let image = coverImage {
+                    nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                }
             }
 
             let bookmark = progressStore.bookmark(forBookID: manifest.bookID)
@@ -238,12 +260,17 @@ final class AudiobookPlayerModel: ObservableObject {
         do {
             let chapter = try package.chapter(info)
             let built = try ListenChapterBuilder.build(meta: meta, chapterInfo: info, chapter: chapter)
-            let indexValue = ListenSyncIndex(syncEntries: try package.sync(info), chapter: built)
+            let syncEntries = try package.sync(info)
+            let indexValue = ListenSyncIndex(syncEntries: syncEntries, chapter: built)
             let audioURL = try audioCache.extract(bookID: meta.bookID, chapter: info, from: package)
 
             currentInfo = info
             builtChapter = built
             syncIndex = indexValue
+            chapterViewModel = ReaderbookChapterViewModel(
+                chapter: chapter, built: built, syncEntries: syncEntries,
+                imageData: { try? package.data(for: $0) }
+            )
             sentenceTexts = Self.sentenceTexts(of: built)
             sentenceCount = indexValue.count
             currentChapterIndex = index
@@ -264,6 +291,7 @@ final class AudiobookPlayerModel: ObservableObject {
 
             preparePlayer(url: audioURL, positionMs: start, autoplay: autoplay)
             saveProgress()
+            updateNowPlaying()
 
             // 章换了就重传给设备；未连接时等下次 connected 再传。
             // A chapter change re-uploads when connected; otherwise the next connected event does it.
@@ -313,6 +341,7 @@ final class AudiobookPlayerModel: ObservableObject {
         isPlaying = true
         acquireSleepAssertion()
         sendState(force: true)
+        updateNowPlaying()
     }
 
     func pause() {
@@ -321,6 +350,7 @@ final class AudiobookPlayerModel: ObservableObject {
         releaseSleepAssertion()
         sendState(force: true)
         saveProgress()
+        updateNowPlaying()
     }
 
     /// 跳到指定毫秒；`autoplay` 为 nil 时沿用当前播放状态。
@@ -347,6 +377,7 @@ final class AudiobookPlayerModel: ObservableObject {
             }
         }
         saveProgress()
+        updateNowPlaying()
     }
 
     /// 设备点击或按钮跳到第 index 句。/ Jump to device sentence index (device tap or buttons).
@@ -370,6 +401,87 @@ final class AudiobookPlayerModel: ObservableObject {
 
     func setRate(_ value: Double) {
         rate = ListenProgressStore.normalizedRate(value)
+    }
+
+    /* ---- 系统媒体键 / System media keys ---- */
+
+    /// 注册锁屏、控制中心与键盘媒体键；重复调用只在首次生效。
+    /// Register lock screen, Control Center and keyboard media keys; only the first call binds.
+    private func configureRemoteCommands() {
+        guard remoteTargets.isEmpty else { return }
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+
+        remoteTargets.append((center.playCommand, center.playCommand.addTarget { [weak self] _ in
+            guard let self else { return .noSuchContent }
+            Task { @MainActor in self.play() }
+            return .success
+        }))
+        remoteTargets.append((center.pauseCommand, center.pauseCommand.addTarget { [weak self] _ in
+            guard let self else { return .noSuchContent }
+            Task { @MainActor in self.pause() }
+            return .success
+        }))
+        remoteTargets.append((center.togglePlayPauseCommand,
+                              center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            guard let self else { return .noSuchContent }
+            Task { @MainActor in self.togglePlay() }
+            return .success
+        }))
+        remoteTargets.append((center.nextTrackCommand, center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self else { return .noSuchContent }
+            Task { @MainActor in self.nextSentence() }
+            return .success
+        }))
+        remoteTargets.append((center.previousTrackCommand,
+                              center.previousTrackCommand.addTarget { [weak self] _ in
+            guard let self else { return .noSuchContent }
+            Task { @MainActor in self.previousSentence() }
+            return .success
+        }))
+        remoteTargets.append((center.changePlaybackPositionCommand,
+                              center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let self else { return .noSuchContent }
+            guard let position = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let milliseconds = Int((position.positionTime * 1000).rounded())
+            Task { @MainActor in self.seek(toMs: milliseconds) }
+            return .success
+        }))
+    }
+
+    /// 把当前章、时长与播放状态推给系统媒体中心；标题栏、控制中心都读这里。
+    /// Push the current chapter, duration and transport state to Now Playing.
+    private func updateNowPlaying(force: Bool = false) {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let meta, currentInfo != nil, loadState == .ready else {
+            if force {
+                center.nowPlayingInfo = nil
+                center.playbackState = .stopped
+            }
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: currentChapterTitle.isEmpty ? meta.title : currentChapterTitle,
+            MPMediaItemPropertyArtist: meta.author,
+            MPMediaItemPropertyAlbumTitle: meta.title,
+            MPMediaItemPropertyPlaybackDuration: Double(durationMs) / 1000,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(currentTimeMs) / 1000,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: rate,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+        ]
+        if let nowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = nowPlayingArtwork
+        }
+        center.nowPlayingInfo = info
+        center.playbackState = isPlaying ? .playing : .paused
     }
 
     /* ---- 设备连接 / Device connection ---- */
@@ -586,6 +698,7 @@ final class AudiobookPlayerModel: ObservableObject {
             releaseSleepAssertion()
         }
         sendState(force: true)
+        updateNowPlaying()
         if !playing { saveProgress() }
     }
 
@@ -606,6 +719,7 @@ final class AudiobookPlayerModel: ObservableObject {
         guard index != currentSentence else { return }
         currentSentence = index
         currentSentenceText = sentenceTexts.indices.contains(index) ? sentenceTexts[index] : ""
+        updateNowPlaying()
     }
 
     private func chapterDidFinish() {
@@ -622,6 +736,7 @@ final class AudiobookPlayerModel: ObservableObject {
             ? sentenceTexts[currentSentence] : ""
         sendState(force: true)
         saveProgress()
+        updateNowPlaying()
     }
 
     private func applyRate() {
@@ -631,6 +746,7 @@ final class AudiobookPlayerModel: ObservableObject {
             player.playImmediately(atRate: Float(rate))
         }
         saveProgress()
+        updateNowPlaying()
     }
 
     /* ---- 设备事件 / Device events ---- */
