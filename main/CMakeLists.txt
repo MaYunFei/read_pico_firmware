@@ -40,7 +40,6 @@ idf_component_register(
         "apps/app_book.c"
         "apps/app_transfer.c"
         "apps/app_canvas.c"
-        "apps/app_listen.c"
         "canvas/canvas_convert.c"
         "canvas/canvas_decode.c"
         "canvas/canvas_persist.c"

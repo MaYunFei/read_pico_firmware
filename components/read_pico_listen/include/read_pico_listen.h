@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "esp_http_server.h"
 #include "listen_payload.h"
 #include "read_pico_net.h"
 
@@ -110,6 +111,21 @@ typedef struct {
 esp_err_t read_pico_listen_start(const read_pico_listen_cfg_t* cfg);
 /// 先关 HTTP/WS 再断网；可重复调用。/ Stop HTTP/WS then the network; repeatable.
 void read_pico_listen_stop(void);
+
+/// 挂到宿主已启动的 HTTP 实例上（与画布共用 80 端口）。只注册 /listen/chapter
+/// 与 WS /listen，不起网络、不建新 server；/state 由宿主的统一处理器汇总。
+/// Attach to a host's running HTTP instance (shared port 80). Registers only
+/// /listen/chapter and WS /listen; it starts no network and no new server, and the
+/// host's unified handler owns /state.
+esp_err_t read_pico_listen_attach_http(httpd_handle_t server, const read_pico_listen_cfg_t* cfg);
+/// 宿主停掉 HTTP 之后解绑：注销路由并释放听书侧状态，不碰网络。
+/// Detach after the host stopped HTTP: unregister routes and release listen state,
+/// leaving the network alone.
+void read_pico_listen_detach_http(void);
+/// 作为宿主的 close_fn 委托：维护 WebSocket 连接状态并关闭 socket。
+/// Use as the host's close_fn delegate: track the WebSocket client and close the socket.
+void read_pico_listen_http_close(httpd_handle_t hd, int sockfd);
+
 /// 驱动受限重连并发现 WebSocket 客户端；页面每秒调用一次。
 /// Drive bounded reconnects and discover WebSocket clients; the page calls it once per second.
 void read_pico_listen_service_poll(void);

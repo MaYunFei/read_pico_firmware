@@ -25,11 +25,11 @@ The device prefers the saved WiFi in STA mode; the router assigns the address an
 未配置或连接失败时可回退到设备热点（AP）：热点名形如 `ReadPico-AB12`，口令 `readpico`，地址固定为 `http://192.168.4.1`。
 When unprovisioned or after a failed join the device can fall back to its hotspot (AP): the name is `ReadPico-AB12`, the passphrase is `readpico`, and the address is always `http://192.168.4.1`.
 
-服务只在「画布」页或「听书」页打开期间运行，离开页面即停止。
-The server runs only while the Canvas or Listen page is open and stops on exit.
+服务只在「无线屏幕」页打开期间运行，离开页面即停止。该页同时提供画布与听书端点。
+The server runs only while the Wireless screen page is open and stops on exit. That page serves both the canvas and listen endpoints.
 
-听书页只接入已保存的 WiFi（STA），不回退热点；画布页的 AP 回退不受影响。
-The Listen page joins the saved WiFi (STA) only and never falls back to the hotspot; Canvas AP fallback is unchanged.
+「无线屏幕」页优先加入已保存的 WiFi（STA），未配网时回退设备热点（AP）；画布与听书都走同一套网络与端口，不再有单独的听书页。
+The Wireless screen page prefers the saved WiFi (STA) and falls back to the device hotspot (AP) when unprovisioned; canvas and listen share one network and port, with no separate Listen page.
 
 ### mDNS / 设备发现
 
@@ -187,12 +187,14 @@ GET /state
 ```
 
 无请求正文。响应为 `application/json`，带 `X-Canvas-Protocol: 1` 与 `Cache-Control: no-store`。
+二合一无线屏幕下响应头同时带 `X-Canvas-Protocol: 1` 与 `X-Listen-Protocol: 1`，`page` 按当前活跃显示模式返回 `canvas` 或 `listen`，且始终包含 `listen` 对象（见 7.1）。
 No request body. The response is `application/json` with `X-Canvas-Protocol: 1` and `Cache-Control: no-store`.
+On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and `X-Listen-Protocol: 1`, `page` follows the active display mode (`canvas` or `listen`), and a `listen` object is always present (see 7.1).
 
 | 字段 / Field | 类型 / Type | 含义 / Meaning |
 | --- | --- | --- |
 | `protocol` | number | 协议版本，当前 1 / protocol version, currently 1 |
-| `page` | string | 当前页面，画布为 `canvas` / current page, `canvas` |
+| `page` | string | 当前活跃模式，画布为 `canvas`，听书为 `listen` / active mode, `canvas` or `listen` |
 | `mode` | string | `sta` 或 `ap` / `sta` or `ap` |
 | `ready` | bool | 网络可用 / network usable |
 | `mdns` | bool | mDNS 已注册 / mDNS registered |
@@ -278,8 +280,8 @@ readpico-canvas dashboard board.json --render --page 2 --preview page2.png
 墨水瓶只当显示屏：播放端（M5-A 是 `listen-sim`，M5-B 是 Mac 播放器）在本地播放音频，把当前这一章的文字与句子边界推给设备；设备排版、显示并反白当前句，用户点句子或按 KEY2 时经反向通道把序号发回播放端。设备不存书、不存音频、不写闪存。
 The e-ink device is only a display: the player (the `listen-sim` CLI in M5-A, the Mac player in M5-B) plays audio locally and pushes the current chapter's text and sentence boundaries to the device. The device lays out and shows the text, reverses the current sentence, and sends sentence numbers back when the user taps a sentence or presses KEY2. The device stores no books, no audio and writes no flash.
 
-端点只在「听书」页打开期间提供；页离开后全部停止。
-The endpoints exist only while the Listen page is open; leaving the page stops all of them.
+端点只在「无线屏幕」页打开期间提供；页离开后全部停止。
+The endpoints exist only while the Wireless screen page is open; leaving the page stops all of them.
 
 | 端点 / Endpoint | 用途 / Purpose |
 | --- | --- |
@@ -291,6 +293,9 @@ The endpoints exist only while the Listen page is open; leaving the page stops a
 
 `GET /state` 的公共字段与第 4 节相同，`page` 为 `"listen"`；`page_count` / `page_index` 表示设备端文字的排版页数与当前页（0 基），没有文字时为 1 / 0；`frames` / `failures` 表示成功/失败的章节上传数。响应头同时带 `X-Canvas-Protocol: 1` 与 `X-Listen-Protocol: 1`。
 `GET /state` keeps the fields from section 4 with `page` set to `"listen"`; `page_count` / `page_index` are the text layout page count and current page (zero-based), 1 / 0 when no text is loaded; `frames` / `failures` count accepted and rejected chapter uploads. The response carries both `X-Canvas-Protocol: 1` and `X-Listen-Protocol: 1`.
+
+二合一无线屏幕下同一地址同时承载两种模式：收到图片并显示时 `page` 为 `"canvas"`，显示已排版的章节时为 `"listen"`；`listen` 对象无论当前显示哪种模式都完整输出，便于播放端随时读取连接与章节状态。`page_count` / `page_index` 与 `frames` / `failures` 跟随当前活跃模式（画布报画布页与帧数，听书报正文排版页与章节数）。
+On the merged Wireless screen one address serves both modes: `page` is `"canvas"` while an image is shown and `"listen"` while a laid-out chapter is shown. The `listen` object is complete in both modes so the player can always read connection and chapter state. `page_count` / `page_index` and `frames` / `failures` follow the active mode (canvas pages and frames, or text layout pages and chapter counts).
 
 `listen` 对象 / the `listen` object:
 
@@ -373,7 +378,7 @@ ok <text_len> <sentence_count> accepted
 | `413` | 超过 256 KiB / body too large |
 | `415` | Content-Type 不对 / wrong media type |
 | `422` | 内容不合法 / invalid payload |
-| `503` | 听书页未就绪或内存不足 / listen page not ready or out of memory |
+| `503` | 无线屏幕未就绪或内存不足 / wireless screen not ready or out of memory |
 
 ### 7.3 WebSocket `/listen`
 
@@ -439,8 +444,8 @@ After a disconnect the device keeps the last text and shows disconnected in the 
 | KEY2 或页脚播放按钮 / KEY2 or the footer play button | 发 `control toggle` / send `control toggle` |
 | 页脚“重绘” / the footer redraw button | 整屏 GC16 / full-screen GC16 |
 
-进页只接入已保存的 WiFi；未配网或连接失败时显示前往传书页/画布页配网的引导，不回退热点（M5 决策）。停留期间不自动休眠。
-The page joins only the saved WiFi; when unprovisioned or after a failed join it points the user to the transfer or canvas page and never falls back to the hotspot (an M5 decision). Idle auto-sleep does not run while the page is current.
+进页沿用「无线屏幕」的网络策略：已保存 WiFi 优先，未配网回退设备热点并支持页内配网。停留期间不自动休眠。
+The page follows the Wireless screen's network policy: saved WiFi first, hotspot fallback when unprovisioned, with in-page provisioning. Idle auto-sleep does not run while the page is current.
 
 ### 7.5 命令行 / CLI
 

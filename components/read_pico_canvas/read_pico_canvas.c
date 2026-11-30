@@ -2,12 +2,14 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：画布传输实现。经 read_pico_net 建立 AP 或 STA，开 HTTP 提供 POST /image
- * 与 GET /state，把正文交给 sink。mDNS 由网络组件注册。
+ * 中文：画布传输实现。经 read_pico_net 建立 AP 或 STA，开唯一的 HTTP 服务，
+ * 提供 POST /image 与统一 GET /state，并把听书组件的章节与 WebSocket 路由
+ * 挂到同一实例。图片正文交给 sink。mDNS 由网络组件注册。
  *
- * English: Canvas transport implementation. Uses read_pico_net for AP or STA, serves
- * POST /image and GET /state over HTTP and hands bodies to the sink. mDNS is
- * registered by the networking component.
+ * English: Canvas transport implementation. Uses read_pico_net for AP or STA, opens
+ * the single HTTP server that serves POST /image and the unified GET /state, and
+ * hosts the listen component's chapter and WebSocket routes on the same instance.
+ * Image bodies go to the sink. mDNS is registered by the networking component.
  *
  * 冻结：不写 NVS 凭据；不访问文件系统或显示；单次正文不超过 2 MiB。
  * Frozen: Never writes credentials; no file system or display access; bodies stay <= 2 MiB.
@@ -25,6 +27,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "read_pico_listen.h"
 
 static const char* TAG = "canvas";
 
@@ -129,10 +132,37 @@ static bool read_uint_header(
 static esp_err_t state_handler(httpd_req_t* req) {
     read_pico_canvas_status_t status;
     read_pico_canvas_get_status(&status);
+
+    // 页面决定当前活跃子模式；听书模式改用听书的计数与排版页。
+    // The page picks the active sub-mode; listen mode reports listen counters and layout pages.
+    const char* label = s_cfg.state_page ? s_cfg.state_page(s_cfg.sink_ctx) : NULL;
+    bool listen_page = label && strcmp(label, "listen") == 0;
+
+    unsigned page_count = status.page_count;
+    unsigned page_index = status.page_index;
+    unsigned frames = status.frames;
+    unsigned failures = status.failures;
+    double last_ms = (double)status.last_ms;
+    double last_upload_ms = (double)status.last_upload_ms;
+
+    read_pico_listen_status_t listen;
+    read_pico_listen_get_status(&listen);
+
+    if (listen_page) {
+        // 听书页数不受画布页上限约束。/ Listen pages are not capped by the canvas page limit.
+        if (s_cfg.page_state) s_cfg.page_state(&page_index, &page_count, s_cfg.sink_ctx);
+        if (page_count < 1) page_count = 1;
+        if (page_index >= page_count) page_index = 0;
+        frames = listen.chapters;
+        failures = listen.failures;
+        last_ms = (double)listen.last_ms;
+        last_upload_ms = (double)listen.last_upload_ms;
+    }
+
     cJSON* json = cJSON_CreateObject();
     if (!json) return ESP_ERR_NO_MEM;
     cJSON_AddNumberToObject(json, "protocol", 1);
-    cJSON_AddStringToObject(json, "page", "canvas");
+    cJSON_AddStringToObject(json, "page", listen_page ? "listen" : "canvas");
     cJSON_AddStringToObject(json, "mode", status.mode == READ_PICO_NET_MODE_AP ? "ap" : "sta");
     cJSON_AddBoolToObject(json, "ready", status.network_ready);
     cJSON_AddBoolToObject(json, "mdns", status.mdns_started);
@@ -141,18 +171,35 @@ static esp_err_t state_handler(httpd_req_t* req) {
     cJSON_AddStringToObject(json, "url", status.url);
     cJSON_AddNumberToObject(json, "width", READ_PICO_CANVAS_WIDTH);
     cJSON_AddNumberToObject(json, "height", READ_PICO_CANVAS_HEIGHT);
-    cJSON_AddNumberToObject(json, "page_count", status.page_count);
-    cJSON_AddNumberToObject(json, "page_index", status.page_index);
-    cJSON_AddNumberToObject(json, "frames", status.frames);
-    cJSON_AddNumberToObject(json, "failures", status.failures);
-    cJSON_AddNumberToObject(json, "last_ms", (double)status.last_ms);
-    cJSON_AddNumberToObject(json, "last_upload_ms", (double)status.last_upload_ms);
+    cJSON_AddNumberToObject(json, "page_count", page_count);
+    cJSON_AddNumberToObject(json, "page_index", page_index);
+    cJSON_AddNumberToObject(json, "frames", frames);
+    cJSON_AddNumberToObject(json, "failures", failures);
+    cJSON_AddNumberToObject(json, "last_ms", last_ms);
+    cJSON_AddNumberToObject(json, "last_upload_ms", last_upload_ms);
     cJSON_AddNumberToObject(json, "uptime_ms", (double)(esp_timer_get_time() / 1000));
+
+    // 无论当前显示图片还是正文，listen 对象都完整输出，播放端随时可读。
+    // The listen object is always complete so the player can read it while an image is shown.
+    cJSON* listen_json = cJSON_AddObjectToObject(json, "listen");
+    if (listen_json) {
+        cJSON_AddBoolToObject(listen_json, "connected", listen.connected);
+        cJSON_AddStringToObject(listen_json, "chapter_id", listen.chapter_id);
+        cJSON_AddNumberToObject(listen_json, "chapter_index", listen.chapter_index);
+        cJSON_AddNumberToObject(listen_json, "chapter_total", listen.chapter_total);
+        cJSON_AddNumberToObject(listen_json, "chapter_seq", listen.chapter_seq);
+        cJSON_AddBoolToObject(listen_json, "text_ready", listen.text_ready);
+        cJSON_AddNumberToObject(listen_json, "sentence", listen.sentence);
+        cJSON_AddNumberToObject(listen_json, "sentences", listen.sentences);
+        cJSON_AddBoolToObject(listen_json, "playing", listen.playing);
+    }
+
     char* body = cJSON_PrintUnformatted(json);
     cJSON_Delete(json);
     if (!body) return ESP_ERR_NO_MEM;
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "X-Canvas-Protocol", "1");
+    httpd_resp_set_hdr(req, "X-Listen-Protocol", "1");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = httpd_resp_sendstr(req, body);
     cJSON_free(body);
@@ -280,6 +327,8 @@ void read_pico_canvas_stop(void) {
         httpd_stop(s_http);
         s_http = NULL;
     }
+    // HTTP 已停，挂在上面的听书路由可以安全解绑。/ HTTP is down, so attached listen routes can detach safely.
+    read_pico_listen_detach_http();
     if (s_net_started) {
         read_pico_net_stop();
         s_net_started = false;
@@ -288,6 +337,10 @@ void read_pico_canvas_stop(void) {
     memset(&s_state, 0, sizeof(s_state));
     portEXIT_CRITICAL(&s_lock);
     memset(&s_cfg, 0, sizeof(s_cfg));
+}
+
+httpd_handle_t read_pico_canvas_http(void) {
+    return s_http;
 }
 
 esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
@@ -311,9 +364,12 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
     httpd_config_t http = HTTPD_DEFAULT_CONFIG();
     http.stack_size = CANVAS_HTTP_STACK;
     http.server_port = READ_PICO_CANVAS_PORT;
-    http.max_uri_handlers = 4;
+    // /image、/state 与听书挂载的 /listen/chapter、WS /listen 共用一个 server。
+    // /image, /state and the listen routes /listen/chapter and WS /listen share one server.
+    http.max_uri_handlers = 8;
     http.recv_wait_timeout = 5;
     http.lru_purge_enable = true;
+    http.close_fn = read_pico_listen_http_close;
     err = httpd_start(&s_http, &http);
     if (err != ESP_OK) goto fail;
     const httpd_uri_t routes[] = {

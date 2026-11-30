@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-30
 
+- 无线屏幕二合一（M8）：设备端将「画布」与「听书」合并为统一页面「无线屏幕」（菜单保留 1 项，移除独立 `app_listen` 入口）。单一 80 端口 HTTP/WS 服务同时监听 `POST /image`、`POST /listen/chapter`、`WS /listen` 与统一 `GET /state`（双协议头且始终含 `listen` 对象）；推图/看板自动切画布模式，投屏听书自动切全屏沉浸跟读模式，并共用页内扫描配网、AP 热点回退与防空闲休眠。
+  Wireless Screen 2-in-1 (M8): merge the device Canvas and Listen pages into one unified “Wireless Screen” entry (removing the separate `app_listen` menu item). One HTTP/WS server on port 80 handles `POST /image`, `POST /listen/chapter`, `WS /listen` and a unified `GET /state` (carrying both protocol headers and always including the `listen` object); pushing an image/board switches to Canvas mode and casting a chapter switches to full-screen Listen mode, sharing in-place WiFi provisioning, AP fallback and idle-sleep prevention.
+
 - iOS 配套端、Mac/iOS 代码共用与看板 iCloud 同步（M7）：`ReadPicoKit` 支持 iOS 16+ 并新增 `DashboardSyncStore`（与 Mac 看板双向同步 `Dashboard/dashboard.json`）；抽取 `companion/Shared/` 供 Mac 与 iOS 共用书架、阅读器、播放器与上传模型；新增 `companion/ios/`（`ReadPicoIOS.xcodeproj`）四 Tab 应用（书架 / 阅读 / 任务 / 传图），支持免费签名下关联 iCloud Drive 同步文件夹、后台音频与锁屏控制、任务增删改与一键发送、以及优化后的异步相册选图。
   iOS companion, shared Mac/iOS core and iCloud board sync (M7): `ReadPicoKit` adds iOS 16+ support and `DashboardSyncStore` for two-way `Dashboard/dashboard.json` sync with the Mac editor; `companion/Shared/` extracts the shared shelf, reader, player and upload models/views; `companion/ios/` (`ReadPicoIOS.xcodeproj`) adds the four-tab iOS app (Shelf / Reading / Tasks / Canvas) with security-scoped iCloud Drive folder linking, background audio and lock-screen controls, task editing/sending, and non-blocking photo picking.
 

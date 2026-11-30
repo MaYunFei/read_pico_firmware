@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "esp_http_server.h"
 #include "read_pico_net.h"
 
 #ifdef __cplusplus
@@ -77,6 +78,9 @@ typedef struct {
     /// 可选：返回本地当前页（0 基）与页数，供 GET /state 使用；为空时按 1 页。
     /// Optional: return the local current page (zero-based) and page count for GET /state; 1 page when absent.
     void (*page_state)(unsigned* page_index, unsigned* page_count, void* ctx);
+    /// 可选：返回当前显示子模式 `"canvas"` 或 `"listen"`，供统一 GET /state 的 page 字段。
+    /// Optional: return the active sub-mode `"canvas"` or `"listen"` for the unified GET /state page field.
+    const char* (*state_page)(void* ctx);
 } read_pico_canvas_cfg_t;
 
 typedef struct {
@@ -107,6 +111,9 @@ void read_pico_canvas_stop(void);
 void read_pico_canvas_service_poll(void);
 /// 跨任务复制一致状态快照。/ Copy a consistent status snapshot across tasks.
 void read_pico_canvas_get_status(read_pico_canvas_status_t* out);
+/// 运行中的 HTTP 实例；未启动时为 NULL。同端口组件用它挂载额外路由。
+/// Running HTTP instance; NULL when stopped. Same-port components attach extra routes to it.
+httpd_handle_t read_pico_canvas_http(void);
 
 #ifdef __cplusplus
 }

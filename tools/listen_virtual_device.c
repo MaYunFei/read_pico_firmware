@@ -688,8 +688,8 @@ static void draw_toolbar(uint8_t* fb) {
         ui_draw_button(fb, tool_rect(i), tool_label(i), false);
 }
 
-// 与 app_listen.c 的 render() 同序：整页重绘，调用方决定推哪块。
-// Same order as app_listen.c's render(): repaint the page; the caller picks what to push.
+// 与 app_canvas.c 的 listen_render() 同序：整页重绘，调用方决定推哪块。
+// Same order as app_canvas.c's listen_render(): repaint the page; the caller picks what to push.
 static void render_locked(void) {
     ui_clear_page(s_fb);
     if (reading_mode()) {
@@ -1066,8 +1066,8 @@ static bool tap_body(int x, int y) {
     return !was_follow;
 }
 
-// 触摸命中顺序与 app_listen.c 的 gesture_event() 一致。
-// Touch hit order matches app_listen.c's gesture_event().
+// 触摸命中顺序与 app_canvas.c 的 listen_gesture() 一致。
+// Touch hit order matches app_canvas.c's listen_gesture().
 static void handle_tap(int x, int y) {
     char control[160] = {0};
     bool repaint = true;

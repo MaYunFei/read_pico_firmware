@@ -2,16 +2,21 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：听书传输实现。read_pico_net 建立 STA，esp_http_server 提供章节上传、
- * 状态与小消息 WebSocket。章节正文走 HTTP 二进制正文并交给 sink；WebSocket
- * 只承载 state/ping/tap/control/ready/error/pong。反向发送经 httpd_queue_work
- * 回到 httpd 线程，避免跨任务写 socket。
+ * 中文：听书传输实现。可独立启动网络与 HTTP，也可挂到宿主已有的 HTTP 实例
+ * （二合一无线屏幕与画布共用 80 端口）。esp_http_server 提供章节上传与一个小
+ * 消息 WebSocket；挂载模式只注册 /listen/chapter 与 WS /listen，/state 由宿主
+ * 统一输出。章节正文走 HTTP 二进制正文并交给 sink；WebSocket 只承载
+ * state/ping/tap/control/ready/error/pong。反向发送经 httpd_queue_work 回到
+ * httpd 线程，避免跨任务写 socket。
  *
- * English: Listen transport implementation. read_pico_net brings up STA and
- * esp_http_server serves chapter upload, state and a small-message WebSocket.
- * Chapter text travels as an HTTP binary body into the sink; the WebSocket only
- * carries state/ping/tap/control/ready/error/pong. Reverse sends go through
- * httpd_queue_work so socket writes stay on the httpd thread.
+ * English: Listen transport implementation. It can bring up networking and HTTP on
+ * its own, or attach to a host's running HTTP instance (the merged wireless screen
+ * shares port 80 with canvas). esp_http_server serves chapter upload and a
+ * small-message WebSocket; attach mode registers only /listen/chapter and WS
+ * /listen, while the host serves /state. Chapter text travels as an HTTP binary
+ * body into the sink; the WebSocket only carries state/ping/tap/control/ready/
+ * error/pong. Reverse sends go through httpd_queue_work so socket writes stay on
+ * the httpd thread.
  *
  * 冻结：不排版、不绘制、不读写文件或凭据；单章正文不超过 256 KiB。
  * Frozen: No layout, drawing, files or credentials; bodies stay <= 256 KiB.
@@ -50,6 +55,7 @@ typedef struct send_work_s {
 static read_pico_listen_cfg_t s_cfg;
 static httpd_handle_t s_http;
 static bool s_net_started;
+static bool s_attached;
 static SemaphoreHandle_t s_mutex;
 static send_work_t* s_work_head;
 
@@ -464,7 +470,7 @@ static esp_err_t ws_handler(httpd_req_t* req) {
     return ESP_OK;
 }
 
-static void listen_close_fn(httpd_handle_t hd, int sockfd) {
+void read_pico_listen_http_close(httpd_handle_t hd, int sockfd) {
     (void)hd;
     lock_state();
     if (s_state.ws_fd == sockfd) {
@@ -727,8 +733,9 @@ static void queue_hello(int fd, unsigned gen) {
 }
 
 void read_pico_listen_service_poll(void) {
-    if (!s_net_started) return;
-    read_pico_net_service_poll();
+    // 独立运行时由本组件驱动重连；挂到宿主时网络归宿主，这里只做 WS 发现。
+    // Standalone drives reconnects; when attached the host owns networking, so only discover the WS client.
+    if (s_net_started) read_pico_net_service_poll();
     if (!s_http) return;
 
     int fds[8];
@@ -768,16 +775,9 @@ void read_pico_listen_service_poll(void) {
     if (hello) queue_hello(fd, gen);
 }
 
-void read_pico_listen_stop(void) {
-    if (s_http) {
-        httpd_stop(s_http);
-        s_http = NULL;
-    }
-    if (s_net_started) {
-        read_pico_net_stop();
-        s_net_started = false;
-    }
-
+// 释放状态、待发 JSON 与互斥量。调用前必须确认没有 httpd 任务还会回调。
+// Release state, queued JSON and the mutex. The caller must ensure no httpd callback can still run.
+static void release_state(void) {
     send_work_t* pending = NULL;
     if (s_mutex) {
         lock_state();
@@ -793,13 +793,81 @@ void read_pico_listen_stop(void) {
         }
         vSemaphoreDelete(s_mutex);
         s_mutex = NULL;
+    } else {
+        memset(&s_state, 0, sizeof(s_state));
     }
     memset(&s_cfg, 0, sizeof(s_cfg));
 }
 
+void read_pico_listen_detach_http(void) {
+    if (!s_attached) return;
+    // 宿主已经停掉 HTTP；不在这里碰它的句柄或网络。
+    // The host already stopped HTTP; never touch its handle or network here.
+    s_http = NULL;
+    s_net_started = false;
+    s_attached = false;
+    release_state();
+}
+
+void read_pico_listen_stop(void) {
+    if (s_attached) {
+        // 宿主拥有 HTTP 与网络，只解绑听书侧。/ The host owns HTTP and networking; detach only.
+        read_pico_listen_detach_http();
+        return;
+    }
+    if (s_http) {
+        httpd_stop(s_http);
+        s_http = NULL;
+    }
+    if (s_net_started) {
+        read_pico_net_stop();
+        s_net_started = false;
+    }
+    release_state();
+}
+
+esp_err_t read_pico_listen_attach_http(httpd_handle_t server, const read_pico_listen_cfg_t* cfg) {
+    if (!server || !cfg || !cfg->chapter_sink) return ESP_ERR_INVALID_ARG;
+    if (s_http || s_attached) return ESP_ERR_INVALID_STATE;
+    if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
+    if (!s_mutex) return ESP_ERR_NO_MEM;
+
+    memset(&s_state, 0, sizeof(s_state));
+    s_state.last_error = ESP_OK;
+    s_cfg = *cfg;
+    s_http = server;
+    s_attached = true;
+    s_net_started = false;
+
+    // 只挂听书路由；/state 由宿主统一处理器输出。
+    // Register listen routes only; the host's unified handler serves /state.
+    const httpd_uri_t routes[] = {
+        { .uri = "/listen/chapter", .method = HTTP_POST, .handler = chapter_handler },
+        { .uri = "/listen", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true },
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); i++) {
+        esp_err_t err = httpd_register_uri_handler(s_http, &routes[i]);
+        if (err != ESP_OK) {
+            // 宿主还在跑，不能释放状态：已注册的路由会以空 sink 回 503。
+            // The host is still running, so keep state: a registered route answers 503 with a null sink.
+            ESP_LOGW(TAG, "attach %s failed: %s", routes[i].uri, esp_err_to_name(err));
+            lock_state();
+            s_state.last_error = err;
+            unlock_state();
+            return err;
+        }
+    }
+
+    lock_state();
+    s_state.started = true;
+    unlock_state();
+    ESP_LOGI(TAG, "attached mode=%s", cfg->mode == READ_PICO_NET_MODE_AP ? "ap" : "sta");
+    return ESP_OK;
+}
+
 esp_err_t read_pico_listen_start(const read_pico_listen_cfg_t* cfg) {
     if (!cfg || !cfg->chapter_sink) return ESP_ERR_INVALID_ARG;
-    if (s_http || s_net_started) return ESP_ERR_INVALID_STATE;
+    if (s_http || s_net_started || s_attached) return ESP_ERR_INVALID_STATE;
     if (!s_mutex) s_mutex = xSemaphoreCreateMutex();
     if (!s_mutex) return ESP_ERR_NO_MEM;
 
@@ -824,7 +892,7 @@ esp_err_t read_pico_listen_start(const read_pico_listen_cfg_t* cfg) {
     http.max_uri_handlers = 4;
     http.recv_wait_timeout = 5;
     http.lru_purge_enable = true;
-    http.close_fn = listen_close_fn;
+    http.close_fn = read_pico_listen_http_close;
     err = httpd_start(&s_http, &http);
     if (err != ESP_OK) goto fail;
 
