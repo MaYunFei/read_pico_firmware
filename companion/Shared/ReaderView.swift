@@ -570,8 +570,9 @@ struct ReaderView: View {
         return paragraph.sentences.first { $0.deviceIndex == player.currentSentence }?.id
     }
 
-    private func scrollToParagraph(_ proxy: ScrollViewProxy, animated: Bool) {
-        guard followEnabled,
+    private func scrollToParagraph(_ proxy: ScrollViewProxy, animated: Bool,
+                                   force: Bool = false) {
+        guard force || followEnabled,
               let model = player.chapterViewModel,
               let id = currentParagraphID(model) else { return }
         let action = { proxy.scrollTo(id, anchor: .center) }
@@ -864,8 +865,13 @@ struct ReaderView: View {
 
     private func scrollToCurrent(_ proxy: ScrollViewProxy, animated: Bool,
                                  force: Bool = false) {
-        guard force || followEnabled,
-              let model = player.chapterViewModel,
+        guard force || followEnabled else { return }
+        #if os(iOS)
+        // iOS 的 LazyVStack 只给段落设 id，句子 id 不能作滚动目标；滚到当前句所在段落。
+        // The iOS LazyVStack ids paragraphs only, so a sentence id is not a scroll target; scroll to its paragraph.
+        scrollToParagraph(proxy, animated: animated, force: force)
+        #else
+        guard let model = player.chapterViewModel,
               let sentence = model.sentences.first(where: {
                   $0.deviceIndex == player.currentSentence
               }) else { return }
@@ -875,6 +881,7 @@ struct ReaderView: View {
         } else {
             action()
         }
+        #endif
     }
 
     /// 虚拟小纸屏只在 Mac 上存在；iOS 返回空动作。
