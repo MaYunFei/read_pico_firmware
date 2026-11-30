@@ -45,6 +45,9 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      # Mac 与 iOS 共用的模型与视图；平台差异用条件编译隔离。
+      # Models and views shared with iOS; platform gaps are isolated with conditional compilation.
+      - path: ../Shared
     dependencies:
       - package: ReadPicoKit
         product: ReadPicoKit

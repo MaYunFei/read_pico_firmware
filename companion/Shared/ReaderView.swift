@@ -2,23 +2,26 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：沉浸式阅读器。左侧可折叠目录，中间按主题排版整章正文（段落内逐句点击、
- * 当前朗读句整句高亮、自动跟随滚动），底部迷你播放条带倍速、进度与「投屏到小纸
- * Pico」设备面板。主题、字号、行距与目录状态都持久化。
+ * 中文：沉浸式阅读器。Mac 左侧可折叠目录，iOS 用目录 sheet；中间按主题排版整章
+ * 正文（段落内逐句点击、当前朗读句整句高亮、自动跟随滚动），底部迷你播放条带倍速、
+ * 进度与「投屏到小纸 Pico」设备面板。主题、字号、行距与目录状态都持久化。
  *
- * English: The immersive reader: a collapsible table of contents on the left, the
- * whole chapter typeset by theme in the middle (per-sentence tap, the spoken
- * sentence highlighted, auto-follow scrolling), and a mini player bar with rate,
- * progress and a cast panel for the device. Theme, size, line spacing and the TOC
- * state persist.
+ * English: The immersive reader: a collapsible table of contents on the Mac and a
+ * TOC sheet on iOS; the whole chapter typeset by theme in the middle (per-sentence
+ * tap, the spoken sentence highlighted, auto-follow scrolling), and a mini player
+ * bar with rate, progress and a cast panel for the device. Theme, size, line
+ * spacing and the TOC state persist.
  *
  * 冻结：视图不解析 .readerbook、不算句号；排版与朗读位置只读模型。
  * Frozen: The view neither parses packages nor computes sentence indices; layout and playback position read model state only.
  */
 
-import AppKit
 import ReadPicoKit
 import SwiftUI
+
+#if os(macOS)
+import AppKit
+#endif
 
 /* ---- 主题 / Themes ---- */
 
@@ -93,7 +96,9 @@ struct ReaderView: View {
     @ObservedObject var player: AudiobookPlayerModel
     @ObservedObject var library: LibraryModel
     @ObservedObject var canvas: CanvasUploadModel
+    #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    #endif
 
     @AppStorage("reader.theme") private var themeRaw = ReaderTheme.paper.rawValue
     @AppStorage("reader.fontSize") private var fontSize = 19.0
@@ -101,6 +106,8 @@ struct ReaderView: View {
     @AppStorage("reader.tocExpanded") private var tocExpanded = true
 
     @State private var followEnabled = true
+    /// iOS 的目录 sheet；Mac 用左侧栏。/ the iOS TOC sheet; the Mac uses the left column.
+    @State private var showsTableOfContents = false
     @StateObject private var wheel = ReaderScrollWheelMonitor()
 
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
@@ -110,6 +117,7 @@ struct ReaderView: View {
             topBar
             Divider().overlay(theme.divider)
             HStack(spacing: 0) {
+                #if os(macOS)
                 if tocExpanded, player.chapterViewModel != nil {
                     ReaderTableOfContents(player: player, theme: theme) { index in
                         followEnabled = true
@@ -118,6 +126,7 @@ struct ReaderView: View {
                     .frame(width: 250)
                     Divider().overlay(theme.divider)
                 }
+                #endif
                 readerBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -126,11 +135,19 @@ struct ReaderView: View {
                 player: player,
                 canvas: canvas,
                 theme: theme,
-                openVirtualScreen: { openVirtualScreenWindow() }
+                openVirtualScreen: openVirtualScreenAction
             )
         }
         .background(theme.background)
         .environment(\.colorScheme, theme.colorScheme)
+        .sheet(isPresented: $showsTableOfContents) {
+            ReaderTableOfContents(player: player, theme: theme) { index in
+                followEnabled = true
+                player.selectChapter(index: index, autoplay: player.isPlaying)
+                showsTableOfContents = false
+            }
+            .frame(minWidth: 260, minHeight: 420)
+        }
         .onAppear { wheel.start() }
         .onDisappear { wheel.stop() }
         .onChange(of: wheel.userScrolled) { _ in
@@ -144,77 +161,114 @@ struct ReaderView: View {
     /* ---- 顶栏 / Top bar ---- */
 
     private var topBar: some View {
-        HStack(spacing: 14) {
-            Button {
-                tocExpanded.toggle()
-            } label: {
-                Image(systemName: "sidebar.left")
+        Group {
+            #if os(macOS)
+            HStack(spacing: 14) {
+                tocButton
+                titleBlock
+                Spacer(minLength: 12)
+                themePicker
+                    .frame(width: 190)
+                fontControls
+                lineSpacingMenu
             }
-            .buttonStyle(.borderless)
-            .help(tocExpanded ? "收起目录" : "展开目录")
-            .disabled(player.chapterViewModel == nil)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(player.bookTitle.isEmpty ? "未打开书籍" : player.bookTitle)
-                    .font(.headline)
-                    .foregroundStyle(theme.foreground)
-                    .lineLimit(1)
-                if !player.currentChapterTitle.isEmpty {
-                    Text(player.currentChapterTitle)
-                        .font(.caption)
-                        .foregroundStyle(theme.secondary)
-                        .lineLimit(1)
+            #else
+            VStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    tocButton
+                    titleBlock
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 12) {
+                    themePicker
+                    Spacer(minLength: 0)
+                    fontControls
+                    lineSpacingMenu
                 }
             }
-            Spacer(minLength: 12)
-
-            Picker("主题", selection: $themeRaw) {
-                ForEach(ReaderTheme.allCases) { theme in
-                    Text(theme.title).tag(theme.rawValue)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 190)
-            .help("阅读主题")
-
-            HStack(spacing: 4) {
-                Button {
-                    fontSize = max(14, fontSize - 1)
-                } label: {
-                    Image(systemName: "textformat.size.smaller")
-                }
-                .buttonStyle(.borderless)
-                .help("缩小字号")
-                Text("\(Int(fontSize))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(theme.secondary)
-                    .frame(width: 22)
-                Button {
-                    fontSize = min(32, fontSize + 1)
-                } label: {
-                    Image(systemName: "textformat.size.larger")
-                }
-                .buttonStyle(.borderless)
-                .help("放大字号")
-            }
-            .disabled(player.chapterViewModel == nil)
-
-            Menu {
-                Button("紧凑") { lineSpacing = 2 }
-                Button("标准") { lineSpacing = 7 }
-                Button("宽松") { lineSpacing = 13 }
-            } label: {
-                Label("行距", systemImage: "text.alignleft")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("行距")
-            .disabled(player.chapterViewModel == nil)
+            #endif
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(theme.card)
+    }
+
+    private var tocButton: some View {
+        Button {
+            #if os(macOS)
+            tocExpanded.toggle()
+            #else
+            showsTableOfContents = true
+            #endif
+        } label: {
+            Image(systemName: "sidebar.left")
+        }
+        .buttonStyle(.borderless)
+        .platformHelp(tocExpanded ? "收起目录" : "展开目录")
+        .disabled(player.chapterViewModel == nil)
+    }
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(player.bookTitle.isEmpty ? "未打开书籍" : player.bookTitle)
+                .font(.headline)
+                .foregroundStyle(theme.foreground)
+                .lineLimit(1)
+            if !player.currentChapterTitle.isEmpty {
+                Text(player.currentChapterTitle)
+                    .font(.caption)
+                    .foregroundStyle(theme.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var themePicker: some View {
+        Picker("主题", selection: $themeRaw) {
+            ForEach(ReaderTheme.allCases) { theme in
+                Text(theme.title).tag(theme.rawValue)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .platformHelp("阅读主题")
+    }
+
+    private var fontControls: some View {
+        HStack(spacing: 4) {
+            Button {
+                fontSize = max(14, fontSize - 1)
+            } label: {
+                Image(systemName: "textformat.size.smaller")
+            }
+            .buttonStyle(.borderless)
+            .platformHelp("缩小字号")
+            Text("\(Int(fontSize))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+                .frame(width: 22)
+            Button {
+                fontSize = min(32, fontSize + 1)
+            } label: {
+                Image(systemName: "textformat.size.larger")
+            }
+            .buttonStyle(.borderless)
+            .platformHelp("放大字号")
+        }
+        .disabled(player.chapterViewModel == nil)
+    }
+
+    private var lineSpacingMenu: some View {
+        Menu {
+            Button("紧凑") { lineSpacing = 2 }
+            Button("标准") { lineSpacing = 7 }
+            Button("宽松") { lineSpacing = 13 }
+        } label: {
+            Label("行距", systemImage: "text.alignleft")
+        }
+        .platformBorderlessMenu()
+        .platformHelp("行距")
+        .disabled(player.chapterViewModel == nil)
     }
 
     /* ---- 正文 / Body ---- */
@@ -300,8 +354,8 @@ struct ReaderView: View {
                 }
             }
         case .image(let image):
-            if let data = image.data, let picture = NSImage(data: data) {
-                Image(nsImage: picture)
+            if let data = image.data, let picture = PlatformImage(data: data) {
+                Image(platformImage: picture)
                     .resizable()
                     .interpolation(.high)
                     .scaledToFit()
@@ -354,7 +408,7 @@ struct ReaderView: View {
                 .overlay(Capsule().stroke(theme.divider))
         }
         .buttonStyle(.plain)
-        .help("继续跟随朗读自动滚动")
+        .platformHelp("继续跟随朗读自动滚动")
     }
 
     private var emptyState: some View {
@@ -404,9 +458,17 @@ struct ReaderView: View {
         }
     }
 
-    private func openVirtualScreenWindow() {
-        openWindow(id: "virtual-screen")
-        NSApp.activate(ignoringOtherApps: true)
+    /// 虚拟小纸屏只在 Mac 上存在；iOS 返回空动作。
+    /// The virtual screen only exists on the Mac; iOS gets an empty action.
+    private var openVirtualScreenAction: () -> Void {
+        #if os(macOS)
+        return {
+            openWindow(id: "virtual-screen")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        #else
+        return {}
+        #endif
     }
 
     /* ---- 文本 / Text ---- */
@@ -616,14 +678,29 @@ private struct ReaderMiniPlayerBar: View {
     @State private var showCast = false
 
     var body: some View {
-        HStack(spacing: 18) {
-            info
-                .frame(width: 280, alignment: .leading)
-            transport
-                .frame(maxWidth: 560)
-            Spacer(minLength: 0)
-            rateMenu
-            castButton
+        Group {
+            #if os(macOS)
+            HStack(spacing: 18) {
+                info
+                    .frame(width: 280, alignment: .leading)
+                transport
+                    .frame(maxWidth: 560)
+                Spacer(minLength: 0)
+                rateMenu
+                castButton
+            }
+            #else
+            VStack(spacing: 6) {
+                info
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                transport
+                HStack(spacing: 16) {
+                    rateMenu
+                    Spacer(minLength: 0)
+                    castButton
+                }
+            }
+            #endif
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -656,18 +733,18 @@ private struct ReaderMiniPlayerBar: View {
                 Button { player.previousSentence() } label: {
                     Image(systemName: "backward.frame.fill")
                 }
-                .help("上一句")
+                .platformHelp("上一句")
                 Button { player.togglePlay() } label: {
                     Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 32))
                 }
                 .buttonStyle(.plain)
-                .help(player.isPlaying ? "暂停" : "播放")
+                .platformHelp(player.isPlaying ? "暂停" : "播放")
                 .disabled(player.loadState != .ready)
                 Button { player.nextSentence() } label: {
                     Image(systemName: "forward.frame.fill")
                 }
-                .help("下一句")
+                .platformHelp("下一句")
             }
             .buttonStyle(.borderless)
             .disabled(player.loadState != .ready)
@@ -709,9 +786,8 @@ private struct ReaderMiniPlayerBar: View {
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(theme.foreground)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("播放倍速")
+        .platformBorderlessMenu()
+        .platformHelp("播放倍速")
         .disabled(player.loadState != .ready)
     }
 
@@ -736,11 +812,13 @@ private struct ReaderMiniPlayerBar: View {
             )
         }
         .buttonStyle(.plain)
-        .help("投屏到小纸 Pico")
-        .popover(isPresented: $showCast, arrowEdge: .bottom) {
-            ReaderCastPanel(player: player, canvas: canvas,
-                            openVirtualScreen: openVirtualScreen)
-        }
+        .platformHelp("投屏到小纸 Pico")
+        .modifier(ReaderCastPresentation(
+            isPresented: $showCast,
+            player: player,
+            canvas: canvas,
+            openVirtualScreen: openVirtualScreen
+        ))
     }
 
     private var castLabel: String {
@@ -768,6 +846,30 @@ private struct ReaderMiniPlayerBar: View {
 }
 
 /* ---- 投屏面板 / Cast panel ---- */
+
+/// Mac 用 popover，iOS 用带 detent 的 sheet 承载同一个投屏面板。
+/// Mac shows a popover; iOS shows the same cast panel in a sheet with detents.
+private struct ReaderCastPresentation: ViewModifier {
+    @Binding var isPresented: Bool
+    @ObservedObject var player: AudiobookPlayerModel
+    @ObservedObject var canvas: CanvasUploadModel
+    let openVirtualScreen: () -> Void
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            ReaderCastPanel(player: player, canvas: canvas,
+                            openVirtualScreen: openVirtualScreen)
+        }
+        #else
+        content.sheet(isPresented: $isPresented) {
+            ReaderCastPanel(player: player, canvas: canvas,
+                            openVirtualScreen: openVirtualScreen)
+                .presentationDetents([.medium, .large])
+        }
+        #endif
+    }
+}
 
 private struct ReaderCastPanel: View {
     @ObservedObject var player: AudiobookPlayerModel
@@ -817,7 +919,7 @@ private struct ReaderCastPanel: View {
             Divider()
 
             HStack(spacing: 8) {
-                TextField("设备 IP 或 127.0.0.1:8080", text: $manualHost)
+                TextField(hostPlaceholder, text: $manualHost)
                     .textFieldStyle(.roundedBorder)
                     .onAppear { manualHost = player.host }
                 Button("连接") { connect(to: manualHost) }
@@ -825,6 +927,7 @@ private struct ReaderCastPanel: View {
             }
 
             HStack(spacing: 8) {
+                #if os(macOS)
                 Button("本地虚拟屏") {
                     player.useVirtualScreenHost()
                     player.connectDevice()
@@ -833,6 +936,7 @@ private struct ReaderCastPanel: View {
                     openVirtualScreen()
                     dismiss()
                 }
+                #endif
                 Spacer()
                 if player.isConnected {
                     Button("断开") { player.disconnectDevice() }
@@ -852,7 +956,16 @@ private struct ReaderCastPanel: View {
             }
         }
         .padding(16)
-        .frame(width: 380)
+        .modifier(ReaderCastWidth())
+    }
+
+    /// Mac popover 用固定宽度；iOS sheet 跟随屏宽。/ fixed width in the Mac popover; full width in the iOS sheet.
+    private var hostPlaceholder: String {
+        #if os(macOS)
+        return "设备 IP 或 127.0.0.1:8080"
+        #else
+        return "设备 IP，如 192.168.1.50"
+        #endif
     }
 
     private func connect(to host: String) {
@@ -867,41 +980,63 @@ private struct ReaderCastPanel: View {
     }
 }
 
+/// Mac popover 固定宽度；iOS sheet 跟随屏宽。/ fixed width in the Mac popover; full width in the iOS sheet.
+private struct ReaderCastWidth: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.frame(width: 380)
+        #else
+        content.frame(maxWidth: .infinity)
+        #endif
+    }
+}
+
 /* ---- 滚轮监测 / Scroll-wheel monitor ---- */
 
-/// 本窗口内用户一滚动就记一次时间，用来暂停自动跟随。
-/// Stamp every user scroll so auto-follow can pause.
+/// 本窗口内用户一滚动就记一次时间，用来暂停自动跟随；iOS 没有滚轮，保持空实现。
+/// Stamp every user scroll so auto-follow can pause; iOS has no wheel, so it stays idle.
 @MainActor
 final class ReaderScrollWheelMonitor: ObservableObject {
     @Published private(set) var userScrolled = Date.distantPast
+
+    #if os(macOS)
     private var monitor: Any?
     private var lastStamp = Date.distantPast
+    #endif
 
     func start() {
+        #if os(macOS)
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
             self?.stamp()
             return event
         }
+        #endif
     }
 
     func stop() {
+        #if os(macOS)
         if let monitor {
             NSEvent.removeMonitor(monitor)
         }
         monitor = nil
+        #endif
     }
 
     deinit {
+        #if os(macOS)
         if let monitor {
             NSEvent.removeMonitor(monitor)
         }
+        #endif
     }
 
+    #if os(macOS)
     private func stamp() {
         let now = Date()
         guard now.timeIntervalSince(lastStamp) > 0.12 else { return }
         lastStamp = now
         userScrolled = now
     }
+    #endif
 }

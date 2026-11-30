@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 mindreset
+# SPDX-License-Identifier: Apache-2.0
+#
+# 中文：iOS 配套端的 xcodegen 描述。改完这里运行 `xcodegen generate` 重新生成
+# ReadPicoIOS.xcodeproj；工程只用临时签名即可在模拟器运行，真机由用户在 Xcode
+# 里选择个人账号。界面与模型来自 ../Sources 与 ../Shared，协议来自 ../ReadPicoKit。
+#
+# English: xcodegen spec for the iOS companion. After editing, run
+# `xcodegen generate` to rebuild ReadPicoIOS.xcodeproj; ad-hoc signing is enough for
+# the simulator, and the user picks a personal team in Xcode for a device. UI and
+# models come from ../Sources and ../Shared; the protocol comes from ../ReadPicoKit.
+#
+# 冻结：不复制 ReadPicoKit 源码，只作为包依赖引用。
+# Frozen: ReadPicoKit sources are never copied here; the package is referenced as a dependency.
+
+name: ReadPicoIOS
+
+options:
+  bundleIdPrefix: com.mayunfei
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "27.0"
+  minimumXcodeGenVersion: "2.38"
+
+packages:
+  ReadPicoKit:
+    path: ../ReadPicoKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  ReadPicoIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+      # 与 Mac 共用的模型与视图；平台差异在 Shared 里用条件编译隔离。
+      # Models and views shared with the Mac; platform gaps live behind conditionals in Shared.
+      - path: ../Shared
+    dependencies:
+      - package: ReadPicoKit
+        product: ReadPicoKit
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleName: ReadPicoIOS
+        CFBundleDisplayName: 小纸 Pico
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # 锁屏与控制中心继续播放有声书。/ Keep audiobook playback alive on the lock screen.
+        UIBackgroundModes:
+          - audio
+        # 设备在局域网内用明文 HTTP。/ The device speaks plain HTTP on the LAN.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSBonjourServices:
+          - _readpico._tcp
+        NSLocalNetworkUsageDescription: 用于发现同一 Wi-Fi 下的小纸 Pico，并发送图片、任务看板与听书进度。
+        NSPhotoLibraryUsageDescription: 用于从相册选择图片并发送到小纸 Pico 画布。
+        # 允许从「文件」App 直接打开 .readerbook。/ Open .readerbook from the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.mayunfei.readerbook
+            UTTypeDescription: Read Pico audiobook
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - readerbook
+    settings:
+      base:
+        PRODUCT_NAME: ReadPicoIOS
+        PRODUCT_BUNDLE_IDENTIFIER: com.mayunfei.ReadPicoIOS
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # 模拟器不需要 Team；真机在 Xcode 里选个人账号即可。
+        # No team is needed for the simulator; pick a personal team in Xcode for a device.
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+
+schemes:
+  ReadPicoIOS:
+    build:
+      targets:
+        ReadPicoIOS: all
+    run:
+      config: Debug
+    archive:
+      config: Release

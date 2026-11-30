@@ -3,6 +3,11 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-11-30
+
+- iOS 配套端、Mac/iOS 代码共用与看板 iCloud 同步（M7）：`ReadPicoKit` 支持 iOS 16+ 并新增 `DashboardSyncStore`（与 Mac 看板双向同步 `Dashboard/dashboard.json`）；抽取 `companion/Shared/` 供 Mac 与 iOS 共用书架、阅读器、播放器与上传模型；新增 `companion/ios/`（`ReadPicoIOS.xcodeproj`）四 Tab 应用（书架 / 阅读 / 任务 / 传图），支持免费签名下关联 iCloud Drive 同步文件夹、后台音频与锁屏控制、任务增删改与一键发送、以及优化后的异步相册选图。
+  iOS companion, shared Mac/iOS core and iCloud board sync (M7): `ReadPicoKit` adds iOS 16+ support and `DashboardSyncStore` for two-way `Dashboard/dashboard.json` sync with the Mac editor; `companion/Shared/` extracts the shared shelf, reader, player and upload models/views; `companion/ios/` (`ReadPicoIOS.xcodeproj`) adds the four-tab iOS app (Shelf / Reading / Tasks / Canvas) with security-scoped iCloud Drive folder linking, background audio and lock-screen controls, task editing/sending, and non-blocking photo picking.
+
 ## 2026-11-29
 
 - 独立阅读器、iCloud 同步与听书沉浸模式（M6）：Mac 配套端升级为标准 Dock 窗口应用（「小纸 Pico 阅读器」），新增书架（默认通过 iCloud Drive 同步书籍与按书分文件进度）、三段式沉浸阅读器（可折叠目录、完整正文与插图、纯白/暖黄/夜间主题、字号行距调节、当前句柔和高亮跟随、点句跳转播放、macOS 媒体键控制）及 AirPlay 风格「投屏到小纸 Pico」控制，同时保留画布传图、看板编辑器与虚拟小纸屏；设备端「听书」页（及虚拟小纸屏）收到章节后自动切换全屏沉浸布局，隐藏顶部大标题与底部大按钮，长按正文或点击状态栏呼出浮层工具条（播放/暂停、重绘、字号 −/+）。

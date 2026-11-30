@@ -104,6 +104,48 @@ final class CanvasStateTests: XCTestCase {
         XCTAssertEqual(state.pageIndex, 1)
     }
 
+    /// 仅开机毫秒数变化时，可见状态对比应视为相同，且整体 Equatable 仍不同。
+    /// An uptime-only change compares as the same visible state while `Equatable` still differs.
+    func testSameVisibleStateIgnoresUptimeOnlyChange() async throws {
+        let first = try await fetch(Self.stateJSON)
+        let later = try await fetch(Self.stateJSON.replacingOccurrences(
+            of: "\"uptime_ms\": 500000",
+            with: "\"uptime_ms\": 900000"
+        ))
+
+        XCTAssertNotEqual(first, later)
+        XCTAssertTrue(first.sameVisibleState(as: later))
+        XCTAssertTrue(later.sameVisibleState(as: first))
+    }
+
+    /// 任意可见字段变化都必须被识别 / any visible field change must be detected.
+    func testSameVisibleStateDetectsVisibleChanges() async throws {
+        let first = try await fetch(Self.stateJSON)
+
+        let frameChange = try await fetch(Self.stateJSON.replacingOccurrences(
+            of: "\"frames\": 3",
+            with: "\"frames\": 4"
+        ))
+        XCTAssertFalse(first.sameVisibleState(as: frameChange))
+
+        let pageChange = try await fetch(Self.stateJSON.replacingOccurrences(
+            of: "\"uptime_ms\": 500000",
+            with: "\"uptime_ms\": 500000, \"page_count\": 3, \"page_index\": 1"
+        ))
+        XCTAssertFalse(first.sameVisibleState(as: pageChange))
+
+        let lastUploadChange = try await fetch(Self.stateJSON.replacingOccurrences(
+            of: "\"last_upload_ms\": 120000",
+            with: "\"last_upload_ms\": 222000"
+        ))
+        XCTAssertFalse(first.sameVisibleState(as: lastUploadChange))
+    }
+
+    private func fetch(_ body: String) async throws -> CanvasState {
+        StubURLProtocol.handler = { _ in (200, [:], Data(body.utf8)) }
+        return try await StateClient(session: session).fetch(from: "host")
+    }
+
     func testBadStatusSurfacesBody() async {
         StubURLProtocol.handler = { _ in (503, [:], Data("503 Service Unavailable".utf8)) }
         do {

@@ -52,6 +52,37 @@ public struct CanvasState: Codable, Equatable, Sendable {
 
     public var isHotspot: Bool { mode == "ap" }
 
+    /// 除设备开机毫秒数外是否与另一状态一致；轮询用它避免每两秒的无意义刷新。
+    /// Whether every field except device uptime matches; polling uses it to skip a redraw every two seconds.
+    public func sameVisibleState(as other: CanvasState) -> Bool {
+        withUptime(0) == other.withUptime(0)
+    }
+
+    /// 换一个开机毫秒数后比较；新增字段时成员初始化器会强制同步这里。
+    /// Compare with uptime replaced; a new stored field forces this memberwise init to be updated.
+    private func withUptime(_ uptimeMs: Int64) -> CanvasState {
+        CanvasState(
+            protocolVersion: protocolVersion,
+            page: page,
+            mode: mode,
+            ready: ready,
+            mdns: mdns,
+            ssid: ssid,
+            ip: ip,
+            url: url,
+            width: width,
+            height: height,
+            pageCount: pageCount,
+            pageIndex: pageIndex,
+            frames: frames,
+            failures: failures,
+            lastMs: lastMs,
+            lastUploadMs: lastUploadMs,
+            uptimeMs: uptimeMs,
+            listen: listen
+        )
+    }
+
     enum CodingKeys: String, CodingKey {
         case protocolVersion = "protocol"
         case page, mode, ready, mdns, ssid, ip, url, width, height, frames, failures

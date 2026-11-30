@@ -3,12 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：看板编辑器状态。持有可编辑的 DashboardDocument，自动保存到
- * ~/Library/Application Support/ReadPico/dashboard-editor.json，并生成
- * 684×1216 实时预览。预览在后台渲染，连续输入只渲染最后一次。
+ * ~/Library/Application Support/ReadPico/dashboard-editor.json，并双写同步目录的
+ * Dashboard/dashboard.json；同时生成 684×1216 实时预览。预览在后台渲染，连续输入
+ * 只渲染最后一次。Mac 编辑器与 iOS 任务页共用。
  *
- * English: Dashboard editor state. It owns the editable DashboardDocument,
- * autosaves it under Application Support, and renders a live 684x1216 preview.
- * Rendering happens off the main thread and coalesces bursts of typing.
+ * English: Dashboard editor state. It owns the editable DashboardDocument, autosaves
+ * it under Application Support, mirrors it into the sync folder's
+ * Dashboard/dashboard.json, and renders a live 684x1216 preview. Rendering happens
+ * off the main thread and coalesces bursts of typing. Shared by the Mac editor and
+ * the iOS tasks tab.
  *
  * 冻结：不碰网络，发送交给 CanvasUploadModel；预览与发送共用 DashboardRenderer，
  * 1bpp 预览直接展开直传帧，保证和屏幕一致。
@@ -17,9 +20,15 @@
  * it matches the panel.
  */
 
-import AppKit
+import Combine
 import Foundation
 import ReadPicoKit
+
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 /// 预览缩放方式 / how the canvas is scaled in the pane.
 enum DashboardPreviewScale: String, CaseIterable, Identifiable {
@@ -40,11 +49,11 @@ enum DashboardPreviewScale: String, CaseIterable, Identifiable {
 final class DashboardEditorModel: ObservableObject {
     private static let monoKey = "dashboard.editor.mono1bpp"
     private static let scaleKey = "dashboard.editor.previewScale"
-    private static let storeName = "dashboard-editor.json"
 
     /// 当前编辑内容 / the document being edited.
     @Published var document: DashboardDocument {
         didSet {
+            hasStoredDocument = true
             scheduleSave()
             schedulePreview()
         }
@@ -67,7 +76,7 @@ final class DashboardEditorModel: ObservableObject {
     /// 当前排版的总页数 / total pages at the current type scale.
     @Published private(set) var pageCount = 1
     /// 最新预览图 / latest preview image.
-    @Published private(set) var previewImage: NSImage?
+    @Published private(set) var previewImage: PlatformImage?
     /// 预览失败原因 / why the preview failed.
     @Published private(set) var previewError: String?
     /// 后台是否正在渲染预览 / whether a preview render is in flight.
@@ -78,29 +87,97 @@ final class DashboardEditorModel: ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private let storeURL: URL
+    /// 本地 + 同步目录双写；看板任务的跨设备通道。/ local + shared double-write; the cross-device channel.
+    private let syncStore: DashboardSyncStore
+    private var syncObserver: NSObjectProtocol?
+    /// 是否已有真实存档；只有示例文档时不往新目录写示例。
+    /// Whether a real archive exists; a sample-only board is not written to a newly linked folder.
+    private var hasStoredDocument = false
 
-    init(storeURL: URL? = nil) {
-        self.storeURL = storeURL ?? Self.defaultStoreURL()
+    /// `syncDirectory` 通常是 ReaderbookLibraryStore 的同步根目录；为空时只写本地。
+    /// `syncDirectory` is normally the ReaderbookLibraryStore sync root; nil keeps only the local file.
+    init(storeURL: URL? = nil, syncDirectory: URL? = nil) {
+        let syncStore = DashboardSyncStore(
+            localURL: storeURL ?? DashboardSyncStore.defaultLocalURL,
+            syncDirectory: syncDirectory
+        )
+        self.syncStore = syncStore
+        self.storeURL = syncStore.localURL
         useMono1bpp = UserDefaults.standard.bool(forKey: Self.monoKey)
         previewScale = UserDefaults.standard.string(forKey: Self.scaleKey)
             .flatMap(DashboardPreviewScale.init(rawValue:)) ?? .fit
-        document = Self.load(from: self.storeURL) ?? Self.sampleDocument()
+        // 先读合并结果：云端更新时直接采用，避免启动后用旧本地覆盖对端任务。
+        // Load the merged result first, so a newer shared board is adopted instead of overwritten.
+        if var loaded = syncStore.loadSnapshot()?.document {
+            Self.normalize(&loaded)
+            document = loaded
+        } else {
+            document = Self.sampleDocument()
+        }
+        syncObserver = NotificationCenter.default.addObserver(
+            forName: .readPicoSyncDirectoryChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let url = note.object as? URL else { return }
+            Task { @MainActor [weak self] in self?.syncDirectoryDidChange(url) }
+        }
         schedulePreview()
     }
 
     deinit {
         saveTask?.cancel()
         previewTask?.cancel()
+        if let syncObserver {
+            NotificationCenter.default.removeObserver(syncObserver)
+        }
     }
 
     /// 本地存档路径，显示在编辑器底栏 / local archive path shown in the editor footer.
     var storePath: String { storeURL.path }
 
     /// 立即写盘；窗口关闭或退出时调用，避免丢掉防抖窗口里的最后几个按键。
+    /// 同时写同步目录，另一台设备下次读取即可看到。
     /// Write immediately; called on window close or quit so the debounce window cannot lose the last keys.
+    /// The shared copy is written too, so the other device sees it on its next read.
     func saveNow() {
         saveTask?.cancel()
-        try? Self.write(document, to: storeURL)
+        syncStore.save(document)
+    }
+
+    /// 切换同步目录；iOS 关联文件夹或 Mac 换目录时调用。
+    /// 采纳新目录里较新的一份后立刻回写，保证本地较新时也会落到新目录。
+    /// Switch the sync folder when iOS links one or the Mac changes it.
+    /// Adopt the newer side, then write back so a newer local board also lands in the new folder.
+    func setSyncDirectory(_ url: URL?) {
+        let changed = syncStore.syncDirectory != url?.standardizedFileURL
+        syncStore.setSyncDirectory(url)
+        refreshFromSync()
+        if changed, hasStoredDocument { syncStore.save(document) }
+    }
+
+    /// 采纳同步目录里较新的看板；任务页「刷新同步」与回到前台时调用。
+    /// Adopt a newer board from the sync folder; used by the tasks tab's refresh and on return to foreground.
+    @discardableResult
+    func refreshFromSync() -> Bool {
+        guard let snapshot = syncStore.loadSnapshot(),
+              snapshot.source == .shared else {
+            return false
+        }
+        var loaded = snapshot.document
+        Self.normalize(&loaded)
+        guard loaded != document else { return false }
+        document = loaded
+        notice = "已从同步文件夹更新 / synced from the shared folder"
+        return true
+    }
+
+    /// 目录变化通知落在主线程后统一处理。/ handle the folder-change notice on the main thread.
+    private func syncDirectoryDidChange(_ url: URL) {
+        let changed = syncStore.syncDirectory != url.standardizedFileURL
+        syncStore.setSyncDirectory(url)
+        refreshFromSync()
+        if changed, hasStoredDocument { syncStore.save(document) }
     }
 
     /* ---- 预览 / Preview ---- */
@@ -132,10 +209,7 @@ final class DashboardEditorModel: ObservableObject {
             case .success(let rendered):
                 self?.pageCount = rendered.count
                 self?.previewPage = rendered.page
-                self?.previewImage = NSImage(
-                    cgImage: rendered.image,
-                    size: NSSize(width: rendered.image.width, height: rendered.image.height)
-                )
+                self?.previewImage = PlatformImage.platformImage(cgImage: rendered.image)
                 self?.previewError = nil
             case .failure(let error):
                 self?.previewImage = nil
@@ -369,16 +443,16 @@ final class DashboardEditorModel: ObservableObject {
 
     /* ---- 存档 / Archive ---- */
 
-    /// 300 ms 防抖保存，避免每个按键都写盘。
-    /// Debounce saves by 300 ms so typing does not hit the disk on every key.
+    /// 300 ms 防抖保存，避免每个按键都写盘；本地与同步目录一起写。
+    /// Debounce saves by 300 ms so typing does not hit the disk on every key; local and shared are both written.
     private func scheduleSave() {
         saveTask?.cancel()
         let snapshot = document
-        let url = storeURL
+        let store = syncStore
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled else { return }
-            try? Self.write(snapshot, to: url)
+            store.save(snapshot)
         }
     }
 
@@ -391,15 +465,6 @@ final class DashboardEditorModel: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(document)
         try data.write(to: url, options: .atomic)
-    }
-
-    private static func load(from url: URL) -> DashboardDocument? {
-        guard let data = try? Data(contentsOf: url),
-              var document = try? DashboardDocument.decode(data) else {
-            return nil
-        }
-        normalize(&document)
-        return document
     }
 
     /// 把未知或单数类型统一成编辑器能显示的三类，并让已完成项沉底。
@@ -419,15 +484,6 @@ final class DashboardEditorModel: ObservableObject {
                 document.blocks[index].items = items.filter { !$0.done } + items.filter { $0.done }
             }
         }
-    }
-
-    private static func defaultStoreURL() -> URL {
-        let base = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("ReadPico/\(storeName)")
     }
 
     /// 第一次打开时的示例，直接可编辑 / the first-run sample, ready to edit.

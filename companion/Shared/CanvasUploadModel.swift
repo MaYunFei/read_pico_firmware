@@ -3,18 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布上传状态机。把图片准备、发送和错误整理成面板可直接展示的状态，
- * 并记住设备地址与“重启后保留”开关。网络与图像处理都走 ReadPicoKit。
+ * 并记住设备地址与“重启后保留”开关。网络与图像处理都走 ReadPicoKit；Mac 与
+ * iOS 共用，iOS 相册/文件选出的图直接以平台图片或 PNG 数据送入。
  *
  * English: Canvas upload state machine. It turns image preparation, sending and
  * errors into states the panel can show directly, and remembers the device
  * address and the keep-across-reboots switch. Networking and image work go
- * through ReadPicoKit.
+ * through ReadPicoKit; shared by Mac and iOS, which hand in platform images or
+ * PNG data from Photos and Files.
  *
  * 冻结：不自己拼请求；协议细节只在 ReadPicoKit。不在代码里写死地址或凭据。
  * Frozen: It never builds requests itself; protocol details stay in ReadPicoKit.
  * No hardcoded addresses or credentials.
  */
 
+import Combine
 import Foundation
 import ReadPicoKit
 
@@ -115,6 +118,8 @@ final class CanvasUploadModel: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
     private var discovery: DeviceDiscovery?
+    /// 系统选择器打开时暂停定时轮询 / scheduled polling is paused while a system picker is open.
+    private var pollingPaused = false
 
     init(client: CanvasClient = CanvasClient(), stateClient: StateClient = StateClient()) {
         self.client = client
@@ -140,7 +145,7 @@ final class CanvasUploadModel: ObservableObject {
     /// 立刻刷新一次设备状态，发送成功后也调用。/ Refresh device status now; also runs after a send.
     func refreshState() {
         probeTask?.cancel()
-        probeTask = Task { await probe() }
+        probeTask = Task { await probe(showProgress: true) }
     }
 
     private func startDiscovery() {
@@ -156,36 +161,65 @@ final class CanvasUploadModel: ObservableObject {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.probe()
+                if self?.pollingPaused == false {
+                    await self?.probeDuringPolling()
+                }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }
 
-    private func probe() async {
+    /// 暂停或恢复后台轮询；系统相册/文件选择器打开期间暂停，避免状态写入带动视图重刷。
+    /// Pause or resume background polling; it stops while a system photo/file picker is open so state writes do not redraw the view.
+    func setPollingPaused(_ paused: Bool) {
+        pollingPaused = paused
+    }
+
+    /// 轮询探测：已有状态或错误时静默进行，不在每轮切换 `isProbing`。
+    /// Polling probe: silent once a state or error is known, so `isProbing` does not toggle every round.
+    private func probeDuringPolling() async {
+        guard !pollingPaused else { return }
+        await probe(showProgress: deviceState == nil && stateError == nil)
+    }
+
+    /// 请求一次状态。`showProgress` 只在首轮或显式刷新时为真，避免无谓重绘。
+    /// Fetch the device state once. `showProgress` is true only on the first round or an explicit refresh, avoiding needless redraws.
+    private func probe(showProgress: Bool) async {
         let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else {
-            deviceState = nil
-            stateError = nil
+            if deviceState != nil { deviceState = nil }
+            if stateError != nil { stateError = nil }
             return
         }
-        isProbing = true
-        defer { isProbing = false }
+        if showProgress { isProbing = true }
+        defer { if showProgress { isProbing = false } }
         do {
             let next = try await stateClient.fetch(from: target)
             guard target == host.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-            deviceState = next
-            stateError = nil
+            // 只用可见字段判断：设备每两秒递增 uptimeMs，仅它变化时不写入，避免无意义重绘。
+            // Compare visible fields only: uptime advances every poll, and an uptime-only change must not redraw the view.
+            if deviceState?.sameVisibleState(as: next) == true {
+                // 保持原值 / keep the previous value.
+            } else {
+                deviceState = next
+            }
+            if stateError != nil { stateError = nil }
         } catch {
             guard !Task.isCancelled else { return }
-            deviceState = nil
-            stateError = Self.describe(error)
+            if deviceState != nil { deviceState = nil }
+            let message = Self.describe(error)
+            if stateError != message { stateError = message }
         }
     }
 
     var isBusy: Bool {
         if case .busy = phase { return true }
         return false
+    }
+
+    /// 由视图上报一次可读失败（选图失败等）。/ let a view report a readable failure (e.g. image picking).
+    func reportFailure(_ message: String) {
+        fail(message)
     }
 
     /// 发送本地图片文件。/ Send a local image file.
@@ -200,6 +234,16 @@ final class CanvasUploadModel: ObservableObject {
         send(data: data, source: url.lastPathComponent)
     }
 
+    /// 发送已解码的平台图片（iOS 相册/文件入口）。/ Send an already-decoded platform image (iOS Photos/Files entry).
+    func send(platformImage: PlatformImage, source: String) {
+        guard let data = platformImage.platformPNGData else {
+            fail("读不到这张图片 / cannot read this image")
+            return
+        }
+        send(data: data, source: source)
+    }
+
+    #if os(macOS)
     /// 发送剪贴板里的图片，或 Finder 里复制的图片文件。
     /// Send the clipboard image, or an image file copied in Finder.
     func sendClipboard() {
@@ -212,6 +256,7 @@ final class CanvasUploadModel: ObservableObject {
             fail("剪贴板里没有图片")
         }
     }
+    #endif
 
     /// 读取看板 JSON，渲染成 16 级灰阶 PNG 后发送；与编辑器共用渲染路径。
     /// Read a dashboard JSON, render it as a 16-level grayscale PNG, and send it; shares the editor path.
@@ -266,27 +311,65 @@ final class CanvasUploadModel: ObservableObject {
     func send(data: Data, source: String) {
         let fastMono = self.fastMono
         upload(source: source) {
-            if fastMono {
-                // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
-                // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
-                return PreparedUpload(
-                    pages: [PreparedPage(
-                        payload: try ImagePreparer().prepareBitmap(data: data),
-                        isBitmap: true
-                    )],
-                    fallbackPNG: { [try ImagePreparer().prepare(data: data)] }
-                )
+            try Self.imageUpload(data: data, fastMono: fastMono)
+        }
+    }
+
+    /// 先进入 busy 再异步读图，读完后走标准发送流程；iOS 相册入口用。
+    /// Enter busy, read the image asynchronously, then run the standard send flow; used by the iOS Photos entry.
+    /// - Parameters:
+    ///   - source: 图片来源名，用于状态与结果展示 / image source name shown in the status and result.
+    ///   - load: 在主线程之外读取图片数据 / reads the image data off the main thread.
+    func sendAsync(source: String, load: @escaping @Sendable () async throws -> Data) {
+        guard !isBusy else { return }
+        let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            fail("先填写设备 IP，在设备「画布」页可以看到")
+            return
+        }
+
+        let fastMono = self.fastMono
+        phase = .busy("正在读取\(source)…")
+        setIcon(.busy)
+        sendTask = Task { [weak self] in
+            do {
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try await load()
+                }.value
+                guard !Task.isCancelled else { return }
+                self?.startUpload(target: target, source: source) {
+                    try Self.imageUpload(data: data, fastMono: fastMono)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.fail(Self.describe(error))
             }
-            // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
-            // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
+        }
+    }
+
+    /// 单张内存图片的准备负载：1bpp 直传或 16 级灰阶 PNG。
+    /// Prepared payload for one in-memory image: a 1bpp direct frame or a 16-level grayscale PNG.
+    nonisolated private static func imageUpload(data: Data, fastMono: Bool) throws -> PreparedUpload {
+        if fastMono {
+            // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
+            // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
             return PreparedUpload(
                 pages: [PreparedPage(
-                    payload: try ImagePreparer().prepare(data: data),
-                    isBitmap: false
+                    payload: try ImagePreparer().prepareBitmap(data: data),
+                    isBitmap: true
                 )],
-                fallbackPNG: nil
+                fallbackPNG: { [try ImagePreparer().prepare(data: data)] }
             )
         }
+        // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
+        // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
+        return PreparedUpload(
+            pages: [PreparedPage(
+                payload: try ImagePreparer().prepare(data: data),
+                isBitmap: false
+            )],
+            fallbackPNG: nil
+        )
     }
 
     /// 一次发送的公共流程：准备、逐页上传、415 回退、结果与图标。
@@ -302,6 +385,15 @@ final class CanvasUploadModel: ObservableObject {
             return
         }
 
+        startUpload(target: target, source: source, prepare: prepare)
+    }
+
+    /// 已通过忙碌检查的发送流程 / the send flow once the busy check has passed.
+    private func startUpload(
+        target: String,
+        source: String,
+        prepare: @escaping @Sendable () throws -> PreparedUpload
+    ) {
         phase = .busy("正在准备 \(source)…")
         setIcon(.busy)
         let client = self.client

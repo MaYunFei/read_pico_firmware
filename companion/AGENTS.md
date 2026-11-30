@@ -1,7 +1,7 @@
 # companion/AGENTS.md
 
-配套端（Mac，未来 iOS）的约定。固件的规则在仓库根 `AGENTS.md`，两者互不覆盖。
-Conventions for the companion side (Mac, later iOS). Firmware rules live in the root `AGENTS.md`; neither overrides the other.
+配套端（Mac 与 iOS）的约定。固件的规则在仓库根 `AGENTS.md`，两者互不覆盖。
+Conventions for the companion side (Mac and iOS). Firmware rules live in the root `AGENTS.md`; neither overrides the other.
 
 ## 目录 / Layout
 
@@ -10,7 +10,8 @@ Conventions for the companion side (Mac, later iOS). Firmware rules live in the 
 | `ReadPicoKit/` | 本地 Swift Package：`ReadPicoKit` 库（协议、上传、状态、发现、图片处理、看板渲染）、`readpico-cli`、`ReadPicoKitTests` / local Swift package: `ReadPicoKit` (protocol, upload, state, discovery, image work, dashboard rendering), `readpico-cli`, `ReadPicoKitTests` |
 | `mac/` | SwiftUI 菜单栏 App：`ReadPicoApp.xcodeproj` 引用 `../ReadPicoKit`；含可视化看板编辑器与 684×1216 实时预览。`project.yml` 是 xcodegen 源文件，工程文件一并入库 / SwiftUI menu bar app with a visual board editor and live 684x1216 preview: `ReadPicoApp.xcodeproj` references `../ReadPicoKit`; `project.yml` is the xcodegen source and the generated project is committed |
 | `examples/` | 可直接发到设备的示例内容，目前是看板 JSON / sample content that can be sent as-is, currently the dashboard JSON |
-| `ios/` | 暂不创建；未来新建工程引用同一个 Package |
+| `Shared/` | Mac 与 iOS 共用的 SwiftUI 模型、平台图片适配、书架与阅读器视图 / SwiftUI models, platform image support, shelf and reader views shared by Mac and iOS |
+| `ios/` | iOS 配套端（`ReadPicoIOS.xcodeproj`）：四 Tab（书架 / 阅读 / 任务 / 传图）、Security-Scoped iCloud 文件夹关联与后台音频；`project.yml` 是 xcodegen 源文件 / iOS companion (`ReadPicoIOS.xcodeproj`): four tabs (Shelf / Reading / Tasks / Canvas), security-scoped iCloud folder linking and background audio; `project.yml` is the xcodegen source |
 
 协议以 [`docs/PROTOCOL.md`](../docs/PROTOCOL.md) 为准；用法见 [`README.md`](README.md)。
 The protocol contract is [`docs/PROTOCOL.md`](../docs/PROTOCOL.md); usage lives in [`README.md`](README.md).

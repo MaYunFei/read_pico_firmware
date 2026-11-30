@@ -19,7 +19,9 @@ import SwiftUI
 @main
 struct ReadPicoApp: App {
     @StateObject private var model = CanvasUploadModel()
-    @StateObject private var editor = DashboardEditorModel()
+    // 看板同步目录跟着书架；书架换目录时编辑器的通知会再同步一次。
+    // Dashboard sync follows the shelf; a later folder change arrives through the editor's notification.
+    @StateObject private var editor: DashboardEditorModel
     // 书架与播放器共享同一个进度存储，切同步目录时两边同时生效。
     // The shelf and the player share one progress store, so a folder switch reaches both.
     @StateObject private var library: LibraryModel
@@ -31,6 +33,9 @@ struct ReadPicoApp: App {
     init() {
         let library = LibraryModel()
         _library = StateObject(wrappedValue: library)
+        _editor = StateObject(wrappedValue: DashboardEditorModel(
+            syncDirectory: library.syncDirectory
+        ))
         _audiobook = StateObject(wrappedValue: AudiobookPlayerModel(
             progressStore: library.progressStore
         ))

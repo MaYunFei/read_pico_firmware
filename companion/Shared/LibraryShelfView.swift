@@ -3,22 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：书架页。网格展示 LibraryModel 里的书（封面、书名、作者、进度），支持拖拽
- * 导入、面板导入、在访达中显示、右键删除，以及同步文件夹的查看与切换。所有文件
- * 操作都经 LibraryModel 与 ReadPicoKit。
+ * 导入、文件选择导入、在访达中显示（仅 Mac）、长按/右键删除，以及同步文件夹的
+ * 关联与切换；iOS 用系统文件选择器关联 iCloud 文件夹。所有文件操作都经
+ * LibraryModel 与 ReadPicoKit。
  *
  * English: Shelf page. A grid of LibraryModel books (cover, title, author, progress)
- * with drag-and-drop import, a file panel, Reveal in Finder, context-menu removal,
- * and viewing or switching the sync folder. All file work goes through LibraryModel
- * and ReadPicoKit.
+ * with drag-and-drop import, a file picker, Reveal in Finder (Mac only), long-press
+ * or context-menu removal, and linking or switching the sync folder; iOS uses the
+ * system document picker to link an iCloud folder. All file work goes through
+ * LibraryModel and ReadPicoKit.
  *
  * 冻结：视图不复制、不解析 .readerbook；导入与删除只调用模型。
  * Frozen: The view never copies or parses .readerbook files; import and removal only call the model.
  */
 
-import AppKit
 import ReadPicoKit
 import SwiftUI
 import UniformTypeIdentifiers
+
+#if os(macOS)
+import AppKit
+#endif
 
 struct LibraryShelfView: View {
     @ObservedObject var library: LibraryModel
@@ -28,6 +33,10 @@ struct LibraryShelfView: View {
 
     @State private var isDropTargeted = false
     @State private var pendingDeletion: LibraryBookItem?
+    /// iOS 的书籍与文件夹选择器；macOS 上由 NSOpenPanel 承担。
+    /// iOS book and folder pickers; NSOpenPanel handles macOS.
+    @State private var isImportingBooks = false
+    @State private var isLinkingFolder = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,11 +44,16 @@ struct LibraryShelfView: View {
             Divider()
             content
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.platformWindowBackground)
         .overlay(dropOverlay)
         .onDrop(of: [UTType.fileURL.identifier], isTargeted: $isDropTargeted) { providers in
             acceptDrop(providers)
         }
+        .modifier(ShelfFileImporters(
+            isImportingBooks: $isImportingBooks,
+            isLinkingFolder: $isLinkingFolder,
+            library: library
+        ))
         .confirmationDialog(
             "从书架删除《\(pendingDeletion?.title ?? "")》？",
             isPresented: Binding(
@@ -76,7 +90,11 @@ struct LibraryShelfView: View {
                 Button {
                     chooseBooks()
                 } label: {
+                    #if os(macOS)
                     Label("导入书籍…", systemImage: "plus")
+                    #else
+                    Label("导入", systemImage: "plus")
+                    #endif
                 }
                 .disabled(library.isImporting)
                 syncMenu
@@ -91,11 +109,30 @@ struct LibraryShelfView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                 Spacer()
+                #if os(macOS)
                 Button("在访达中打开") {
                     NSWorkspace.shared.activateFileViewerSelecting([library.syncDirectory])
                 }
                 .font(.caption)
+                #endif
             }
+            #if os(iOS)
+            if !library.isUsingICloudDrive {
+                HStack(spacing: 8) {
+                    Image(systemName: "icloud")
+                        .foregroundStyle(.secondary)
+                    Text("关联 iCloud 文件夹，书籍、进度与任务就能和 Mac 共用。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("关联") { isLinkingFolder = true }
+                        .font(.caption)
+                }
+                .padding(8)
+                .background(Color.accentColor.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 8))
+            }
+            #endif
             if let error = library.lastError {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -118,18 +155,28 @@ struct LibraryShelfView: View {
     private var syncMenu: some View {
         Menu {
             Section("同步文件夹") {
+                #if os(macOS)
                 Button("在访达中打开") {
                     NSWorkspace.shared.activateFileViewerSelecting([library.syncDirectory])
                 }
                 Button("选择自定义文件夹…") { chooseSyncDirectory() }
                 Divider()
                 Button("恢复默认（优先 iCloud Drive）") { library.setSyncDirectory(nil) }
+                #else
+                Button("关联 iCloud 同步文件夹…") { isLinkingFolder = true }
+                Divider()
+                Button("使用本机文件夹") { library.setSyncDirectory(nil) }
+                #endif
             }
         } label: {
+            #if os(macOS)
             Label("同步文件夹…", systemImage: "folder.badge.gearshape")
+            #else
+            Label("同步", systemImage: "folder.badge.gearshape")
+            #endif
         }
         .fixedSize()
-        .help("书与进度保存在这个目录；默认在 iCloud Drive 的 ReadPico/ 下。")
+        .platformHelp("书与进度保存在这个目录；默认在 iCloud Drive 的 ReadPico/ 下。")
     }
 
     /* ---- 内容 / Content ---- */
@@ -149,9 +196,7 @@ struct LibraryShelfView: View {
                             book: book,
                             isCurrent: isCurrent(book),
                             open: { openBook(book) },
-                            reveal: {
-                                NSWorkspace.shared.activateFileViewerSelecting([book.fileURL])
-                            },
+                            reveal: revealAction(for: book),
                             remove: { pendingDeletion = book }
                         )
                     }
@@ -168,7 +213,7 @@ struct LibraryShelfView: View {
                 .foregroundStyle(.secondary)
             Text("书架还是空的")
                 .font(.title3.weight(.medium))
-            Text("把 .readerbook 拖到这里，或点右上角「导入书籍…」。\n书与进度会存进同步文件夹。")
+            Text(emptyHint)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -176,6 +221,24 @@ struct LibraryShelfView: View {
                 .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 空书架提示按平台给出不同入口。/ the empty-shelf hint differs by platform.
+    private var emptyHint: String {
+        #if os(macOS)
+        return "把 .readerbook 拖到这里，或点右上角「导入书籍…」。\n书与进度会存进同步文件夹。"
+        #else
+        return "点「导入书籍…」从「文件」选择 .readerbook。\n书与进度会存进同步文件夹，也可以在「同步文件夹…」里关联 iCloud 文件夹。"
+        #endif
+    }
+
+    /// 「在访达中显示」只在 Mac 上存在。/ Reveal in Finder only exists on the Mac.
+    private func revealAction(for book: LibraryBookItem) -> (() -> Void)? {
+        #if os(macOS)
+        return { NSWorkspace.shared.activateFileViewerSelecting([book.fileURL]) }
+        #else
+        return nil
+        #endif
     }
 
     private func isCurrent(_ book: LibraryBookItem) -> Bool {
@@ -226,6 +289,7 @@ struct LibraryShelfView: View {
     /* ---- 面板 / Panels ---- */
 
     private func chooseBooks() {
+        #if os(macOS)
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "readerbook") ?? .data]
@@ -235,9 +299,13 @@ struct LibraryShelfView: View {
         panel.prompt = "导入"
         guard panel.runModal() == .OK else { return }
         library.importBooks(from: panel.urls)
+        #else
+        isImportingBooks = true
+        #endif
     }
 
     private func chooseSyncDirectory() {
+        #if os(macOS)
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -248,6 +316,58 @@ struct LibraryShelfView: View {
         panel.prompt = "使用此文件夹"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         library.setSyncDirectory(url)
+        #else
+        isLinkingFolder = true
+        #endif
+    }
+}
+
+/* ---- iOS 文件选择 / iOS file pickers ---- */
+
+/// iOS 用系统文件选择器导入书籍与关联 iCloud 文件夹；macOS 上是空修饰器。
+/// iOS imports books and links an iCloud folder through the document picker; a no-op on macOS.
+private struct ShelfFileImporters: ViewModifier {
+    @Binding var isImportingBooks: Bool
+    @Binding var isLinkingFolder: Bool
+    let library: LibraryModel
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .fileImporter(
+                isPresented: $isImportingBooks,
+                allowedContentTypes: [Self.readerbookType],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    library.importBooks(from: urls)
+                case .failure(let error):
+                    library.reportError("选择文件失败 / file picker failed: \(error.localizedDescription)")
+                }
+            }
+            .fileImporter(
+                isPresented: $isLinkingFolder,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    library.setSyncDirectory(url)
+                case .failure(let error):
+                    library.reportError("选择文件夹失败 / folder picker failed: \(error.localizedDescription)")
+                }
+            }
+        #else
+        content
+        #endif
+    }
+
+    /// 自定的 .readerbook 类型优先，系统未注册时退回按扩展名识别。
+    /// Prefer the declared .readerbook type, falling back to the extension when unregistered.
+    private static var readerbookType: UTType {
+        UTType(filenameExtension: "readerbook") ?? UTType(importedAs: "com.mayunfei.readerbook")
     }
 }
 
@@ -257,7 +377,8 @@ private struct BookCard: View {
     let book: LibraryBookItem
     let isCurrent: Bool
     let open: () -> Void
-    let reveal: () -> Void
+    /// 仅 macOS 传入；iOS 为 nil。/ passed on macOS only; nil on iOS.
+    let reveal: (() -> Void)?
     let remove: () -> Void
 
     @State private var hovering = false
@@ -280,7 +401,7 @@ private struct BookCard: View {
             .padding(10)
             .background(
                 RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .fill(Color.platformControlBackground)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
@@ -292,21 +413,23 @@ private struct BookCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .platformHover { hovering = $0 }
         .contextMenu {
             Button("打开") { open() }
-            Button("在访达中显示") { reveal() }
+            if let reveal {
+                Button("在访达中显示") { reveal() }
+            }
             Divider()
             Button("从书架删除…", role: .destructive) { remove() }
         }
-        .help(book.fileURL.lastPathComponent)
+        .platformHelp(book.fileURL.lastPathComponent)
     }
 
     @ViewBuilder
     private var cover: some View {
         ZStack {
-            if let data = book.coverData, let image = NSImage(data: data) {
-                Image(nsImage: image)
+            if let data = book.coverData, let image = PlatformImage(data: data) {
+                Image(platformImage: image)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)

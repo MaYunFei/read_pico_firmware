@@ -133,7 +133,7 @@ public final class ReaderbookLibraryStore {
     /// iCloud Drive 根目录；未登录或未开启时为 nil。/ iCloud Drive root; nil when signed out or off.
     public static func iCloudDriveRoot(homeDirectory: URL? = nil,
                                        fileManager: FileManager = .default) -> URL? {
-        let home = homeDirectory ?? fileManager.homeDirectoryForCurrentUser
+        let home = homeDirectory ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         let root = home.appendingPathComponent(
             "Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true
         )
@@ -152,7 +152,7 @@ public final class ReaderbookLibraryStore {
             base = homeDirectory.appendingPathComponent("Library/Application Support", isDirectory: true)
         } else {
             base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? fileManager.homeDirectoryForCurrentUser
+                ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                     .appendingPathComponent("Library/Application Support", isDirectory: true)
         }
         return base.appendingPathComponent("ReadPico/Library", isDirectory: true)
@@ -176,12 +176,16 @@ public final class ReaderbookLibraryStore {
     }
 
     /// 切换同步目录；nil 表示恢复默认，自定义路径会持久化。
+    /// `persistPath` 为假时只在本进程生效，iOS 用 Security-Scoped Bookmark 自己保存授权。
     /// Switch the sync directory; nil restores the default and a custom path is persisted.
-    public func setSyncDirectory(_ url: URL?) {
-        if let url {
-            userDefaults.set(url.path, forKey: Self.customDirectoryKey)
-        } else {
-            userDefaults.removeObject(forKey: Self.customDirectoryKey)
+    /// With `persistPath` false it only applies to this process, so iOS can keep a security-scoped bookmark instead.
+    public func setSyncDirectory(_ url: URL?, persistPath: Bool = true) {
+        if persistPath {
+            if let url {
+                userDefaults.set(url.path, forKey: Self.customDirectoryKey)
+            } else {
+                userDefaults.removeObject(forKey: Self.customDirectoryKey)
+            }
         }
         let resolved = (url ?? Self.defaultSyncDirectory(fileManager: fileManager)).standardizedFileURL
         syncDirectory = resolved

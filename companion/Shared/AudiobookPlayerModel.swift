@@ -4,28 +4,36 @@
  *
  * 中文：有声书播放器状态机。负责打开 .readerbook、提取章节音频、用 AVPlayer 播放、
  * 按 sync 时间戳计算当前句、把 state 同步给听书页，并处理设备的 tap/control；
- * 另含章节连播、断点持久化、播放期间阻止 Mac 空闲休眠，以及系统媒体键
- * （MPNowPlayingInfoCenter / MPRemoteCommandCenter）和阅读器所需的段落模型。
+ * 另含章节连播、断点持久化、系统媒体键（MPNowPlayingInfoCenter /
+ * MPRemoteCommandCenter）和阅读器所需的段落模型。Mac 上播放期间阻止空闲休眠；
+ * iOS 上用 AVAudioSession(.playback/.spokenAudio) 支持锁屏与后台播放。
  *
  * English: Audiobook player state machine. Opens .readerbook packages, extracts
  * chapter audio, plays it with AVPlayer, derives the current sentence from sync
  * timestamps, syncs state to the Listen page and handles device tap/control; it
- * also covers chapter auto-advance, progress persistence, idle-sleep blocking,
- * system media keys (MPNowPlayingInfoCenter / MPRemoteCommandCenter) and the
- * paragraph model the reader renders.
+ * also covers chapter auto-advance, progress persistence, system media keys
+ * (MPNowPlayingInfoCenter / MPRemoteCommandCenter) and the paragraph model the
+ * reader renders. The Mac blocks idle sleep while playing; iOS uses
+ * AVAudioSession(.playback/.spokenAudio) for lock-screen and background playback.
  *
  * 冻结：协议与音频解包只在 ReadPicoKit；本文件不拼字节、不改书籍。暂停或关闭时
- * 必须释放休眠断言。
+ * 必须释放休眠断言或停用音频会话。
  * Frozen: Protocol and audio extraction live in ReadPicoKit; this file builds no
- * wire bytes and edits no books. Pausing or closing must release the sleep assertion.
+ * wire bytes and edits no books. Pausing or closing must release the sleep
+ * assertion or deactivate the audio session.
  */
 
 import AVFoundation
-import AppKit
 import Combine
-import IOKit.pwr_mgt
 import MediaPlayer
 import ReadPicoKit
+
+#if os(macOS)
+import AppKit
+import IOKit.pwr_mgt
+#elseif os(iOS)
+import UIKit
+#endif
 
 @MainActor
 final class AudiobookPlayerModel: ObservableObject {
@@ -59,7 +67,7 @@ final class AudiobookPlayerModel: ObservableObject {
     @Published private(set) var loadState: LoadState = .empty
     @Published private(set) var bookTitle = ""
     @Published private(set) var author = ""
-    @Published private(set) var coverImage: NSImage?
+    @Published private(set) var coverImage: PlatformImage?
     @Published private(set) var chapters: [ChapterRow] = []
     @Published private(set) var currentChapterIndex = 0
     @Published private(set) var currentChapterTitle = ""
@@ -131,6 +139,7 @@ final class AudiobookPlayerModel: ObservableObject {
 
     /* ---- 休眠断言 / Sleep assertion ---- */
 
+    #if os(macOS)
     /// 断言句柄放在可跨隔离读取的小盒子里，deinit 才能安全释放。
     /// The assertion handle lives in a small box readable across isolation so deinit can release it.
     private final class SleepAssertionBox: @unchecked Sendable {
@@ -139,6 +148,7 @@ final class AudiobookPlayerModel: ObservableObject {
     }
 
     private let sleepAssertion = SleepAssertionBox()
+    #endif
 
     /* ---- 系统媒体控制 / System media controls ---- */
 
@@ -155,6 +165,7 @@ final class AudiobookPlayerModel: ObservableObject {
             self.recentBookURL = URL(fileURLWithPath: path)
         }
         configureRemoteCommands()
+        #if os(macOS)
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
@@ -162,12 +173,24 @@ final class AudiobookPlayerModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.shutdown() }
         }
+        #elseif os(iOS)
+        configureAudioSession()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.saveProgress() }
+        }
+        #endif
     }
 
     deinit {
+        #if os(macOS)
         if sleepAssertion.active {
             IOPMAssertionRelease(sleepAssertion.id)
         }
+        #endif
         for (command, target) in remoteTargets {
             command.removeTarget(target)
         }
@@ -223,7 +246,7 @@ final class AudiobookPlayerModel: ObservableObject {
             }
             if let coverName = manifest.coverImage, !coverName.isEmpty,
                let data = try? opened.data(for: coverName) {
-                coverImage = NSImage(data: data)
+                coverImage = PlatformImage(data: data)
                 if let image = coverImage {
                     nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 }
@@ -337,6 +360,7 @@ final class AudiobookPlayerModel: ObservableObject {
 
     func play() {
         guard let player else { return }
+        activateAudioSession()
         player.playImmediately(atRate: Float(rate))
         isPlaying = true
         acquireSleepAssertion()
@@ -558,10 +582,13 @@ final class AudiobookPlayerModel: ObservableObject {
         }
     }
 
-    /// 填入本地虚拟小纸屏地址。/ Fill in the local virtual screen address.
+    /// 填入本地虚拟小纸屏地址；虚拟屏只在 Mac 上存在。
+    /// Fill in the local virtual screen address; the virtual screen only exists on the Mac.
+    #if os(macOS)
     func useVirtualScreenHost() {
         host = "127.0.0.1:8080"
     }
+    #endif
 
     /// 窗口关闭或退出时收尾：保存进度、暂停并释放休眠断言，断开设备。
     /// 播放器本身保留，重新打开窗口后可直接继续。
@@ -572,6 +599,7 @@ final class AudiobookPlayerModel: ObservableObject {
         saveProgress()
         pause()
         disconnectDevice()
+        deactivateAudioSession()
     }
 
     /* ---- 状态文本 / Status text ---- */
@@ -876,6 +904,7 @@ final class AudiobookPlayerModel: ObservableObject {
     /* ---- 休眠断言 / Sleep assertion ---- */
 
     private func acquireSleepAssertion() {
+        #if os(macOS)
         guard !sleepAssertion.active else { return }
         var identifier: IOPMAssertionID = 0
         let result = IOPMAssertionCreateWithName(
@@ -888,14 +917,46 @@ final class AudiobookPlayerModel: ObservableObject {
             sleepAssertion.id = identifier
             sleepAssertion.active = true
         }
+        #endif
     }
 
     private func releaseSleepAssertion() {
+        #if os(macOS)
         guard sleepAssertion.active else { return }
         IOPMAssertionRelease(sleepAssertion.id)
         sleepAssertion.id = 0
         sleepAssertion.active = false
+        #endif
     }
+
+    /* ---- 音频会话 / Audio session ---- */
+
+    #if os(iOS)
+    /// 声明后台播放类别；激活留到真正开始播放，避免启动时抢走别的 App 的音频。
+    /// Declare the background-playback category here; activation waits until playback starts so launch does not steal audio.
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [])
+    }
+
+    /// 开始播放或恢复时确保会话可用。/ Make sure the session is active when playback starts or resumes.
+    private func activateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    /// 关闭播放器时停用会话，让别的 App 拿回音频。
+    /// Deactivate the session on shutdown so other apps get audio back.
+    private func deactivateAudioSession() {
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: .notifyOthersOnDeactivation
+        )
+    }
+    #else
+    private func configureAudioSession() {}
+    private func activateAudioSession() {}
+    private func deactivateAudioSession() {}
+    #endif
 
     /* ---- 纯函数 / Helpers ---- */
 
@@ -920,6 +981,11 @@ final class AudiobookPlayerModel: ObservableObject {
            !canvas.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return canvas
         }
+        // iOS 没有本地虚拟屏，默认留空等用户发现或手填。/ iOS has no local virtual screen, so start empty.
+        #if os(macOS)
         return "127.0.0.1:8080"
+        #else
+        return ""
+        #endif
     }
 }

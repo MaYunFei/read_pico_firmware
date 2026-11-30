@@ -1,0 +1,391 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0F8DD8A0782E9F3B3FC3E645 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CD85E43D2E643E5293FFA37 /* ReaderView.swift */; };
+		1C379B02A0034DBC0A3AD2C6 /* LibraryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 633F7780EF3ECFE468F26694 /* LibraryModel.swift */; };
+		27A152DF119306441635B60A /* CanvasTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 283E74014CB345D6B4F38078 /* CanvasTabView.swift */; };
+		4FCD07770A4FEFCE775214DD /* TasksTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF89A81E55E28CEF77726989 /* TasksTabView.swift */; };
+		5416C360F39C9FEA0A98234B /* ReadPicoKit in Frameworks */ = {isa = PBXBuildFile; productRef = EE8A964C4511E5CCAEDE7286 /* ReadPicoKit */; };
+		5D5CA391E18136E9F4D3E891 /* LibraryShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */; };
+		6E2F65242E78EFB1CDA097E5 /* ReadPicoIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */; };
+		CFD2DEC2BC2DBF19BC7333A4 /* AudiobookPlayerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFECBA7AC4336223B26F9595 /* AudiobookPlayerModel.swift */; };
+		E8E32F008587CF8A9CC92082 /* PlatformSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2912543F6E3EC1CAFA85A3D5 /* PlatformSupport.swift */; };
+		F32C0C6A815B41FA0C4EADFC /* CanvasUploadModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82514B668A746CC20FF3345A /* CanvasUploadModel.swift */; };
+		F40391A7D918DB7F969A824C /* DashboardEditorModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37D104BB94463D7C16BB29AD /* DashboardEditorModel.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1D21E42D44B549E2A6E52A48 /* ReadPicoIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ReadPicoIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		283E74014CB345D6B4F38078 /* CanvasTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasTabView.swift; sourceTree = "<group>"; };
+		2912543F6E3EC1CAFA85A3D5 /* PlatformSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformSupport.swift; sourceTree = "<group>"; };
+		2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryShelfView.swift; sourceTree = "<group>"; };
+		2F373BBF60B188F66443D291 /* ReadPicoKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ReadPicoKit; path = ../ReadPicoKit; sourceTree = SOURCE_ROOT; };
+		37D104BB94463D7C16BB29AD /* DashboardEditorModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardEditorModel.swift; sourceTree = "<group>"; };
+		5CD85E43D2E643E5293FFA37 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
+		633F7780EF3ECFE468F26694 /* LibraryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModel.swift; sourceTree = "<group>"; };
+		82514B668A746CC20FF3345A /* CanvasUploadModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasUploadModel.swift; sourceTree = "<group>"; };
+		BF89A81E55E28CEF77726989 /* TasksTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TasksTabView.swift; sourceTree = "<group>"; };
+		BFECBA7AC4336223B26F9595 /* AudiobookPlayerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookPlayerModel.swift; sourceTree = "<group>"; };
+		C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadPicoIOSApp.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		391F0ABAE59206B9B56F02B5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5416C360F39C9FEA0A98234B /* ReadPicoKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		4B860E4DA442F5C468A9A0F0 = {
+			isa = PBXGroup;
+			children = (
+				69A5DA18D26D2EB6C44E5E97 /* companion */,
+				E7ACB45B860FC39A8EEA044B /* Packages */,
+				625D11FCCDCDCFBCBD675611 /* Sources */,
+				AA55AC734847CF68A90090A7 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		625D11FCCDCDCFBCBD675611 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				283E74014CB345D6B4F38078 /* CanvasTabView.swift */,
+				C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */,
+				BF89A81E55E28CEF77726989 /* TasksTabView.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		69A5DA18D26D2EB6C44E5E97 /* companion */ = {
+			isa = PBXGroup;
+			children = (
+				EAEF79D29858DFDBCBF1DA52 /* Shared */,
+			);
+			name = companion;
+			path = ..;
+			sourceTree = "<group>";
+		};
+		AA55AC734847CF68A90090A7 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1D21E42D44B549E2A6E52A48 /* ReadPicoIOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E7ACB45B860FC39A8EEA044B /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				2F373BBF60B188F66443D291 /* ReadPicoKit */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		EAEF79D29858DFDBCBF1DA52 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				BFECBA7AC4336223B26F9595 /* AudiobookPlayerModel.swift */,
+				82514B668A746CC20FF3345A /* CanvasUploadModel.swift */,
+				37D104BB94463D7C16BB29AD /* DashboardEditorModel.swift */,
+				633F7780EF3ECFE468F26694 /* LibraryModel.swift */,
+				2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */,
+				2912543F6E3EC1CAFA85A3D5 /* PlatformSupport.swift */,
+				5CD85E43D2E643E5293FFA37 /* ReaderView.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AC8D2525D1E0F1C54EB4C270 /* ReadPicoIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4C313739355D7571541F45FA /* Build configuration list for PBXNativeTarget "ReadPicoIOS" */;
+			buildPhases = (
+				B6A62EC2BBBDF2A44BC7F64C /* Sources */,
+				391F0ABAE59206B9B56F02B5 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ReadPicoIOS;
+			packageProductDependencies = (
+				EE8A964C4511E5CCAEDE7286 /* ReadPicoKit */,
+			);
+			productName = ReadPicoIOS;
+			productReference = 1D21E42D44B549E2A6E52A48 /* ReadPicoIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B68C37E419AD5438B50A7708 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					AC8D2525D1E0F1C54EB4C270 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 11420AF37C8C61500213FDCE /* Build configuration list for PBXProject "ReadPicoIOS" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 4B860E4DA442F5C468A9A0F0;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				4D5533BEAD6584B3E6DCCD80 /* XCLocalSwiftPackageReference "../ReadPicoKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = AA55AC734847CF68A90090A7 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AC8D2525D1E0F1C54EB4C270 /* ReadPicoIOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B6A62EC2BBBDF2A44BC7F64C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CFD2DEC2BC2DBF19BC7333A4 /* AudiobookPlayerModel.swift in Sources */,
+				27A152DF119306441635B60A /* CanvasTabView.swift in Sources */,
+				F32C0C6A815B41FA0C4EADFC /* CanvasUploadModel.swift in Sources */,
+				F40391A7D918DB7F969A824C /* DashboardEditorModel.swift in Sources */,
+				1C379B02A0034DBC0A3AD2C6 /* LibraryModel.swift in Sources */,
+				5D5CA391E18136E9F4D3E891 /* LibraryShelfView.swift in Sources */,
+				E8E32F008587CF8A9CC92082 /* PlatformSupport.swift in Sources */,
+				6E2F65242E78EFB1CDA097E5 /* ReadPicoIOSApp.swift in Sources */,
+				0F8DD8A0782E9F3B3FC3E645 /* ReaderView.swift in Sources */,
+				4FCD07770A4FEFCE775214DD /* TasksTabView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		094E03C2CF2EE5BE7106A4CE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = J9UA5QS4A6;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Support/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.mayunfei.ReadPicoIOS;
+				PRODUCT_NAME = ReadPicoIOS;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		59581D567794DF3794299CFC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		797BB2307ABE1E2AE12255EF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = minimal;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		F0DBA9A19E4B9E3A392D680E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = J9UA5QS4A6;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Support/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.mayunfei.ReadPicoIOS;
+				PRODUCT_NAME = ReadPicoIOS;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		11420AF37C8C61500213FDCE /* Build configuration list for PBXProject "ReadPicoIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				797BB2307ABE1E2AE12255EF /* Debug */,
+				59581D567794DF3794299CFC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		4C313739355D7571541F45FA /* Build configuration list for PBXNativeTarget "ReadPicoIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F0DBA9A19E4B9E3A392D680E /* Debug */,
+				094E03C2CF2EE5BE7106A4CE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		4D5533BEAD6584B3E6DCCD80 /* XCLocalSwiftPackageReference "../ReadPicoKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../ReadPicoKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		EE8A964C4511E5CCAEDE7286 /* ReadPicoKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ReadPicoKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = B68C37E419AD5438B50A7708 /* Project object */;
+}
