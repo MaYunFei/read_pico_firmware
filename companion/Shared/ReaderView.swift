@@ -21,6 +21,8 @@ import SwiftUI
 
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
 #endif
 
 /* ---- 主题 / Themes ---- */
@@ -110,14 +112,34 @@ struct ReaderView: View {
     @State private var showsTableOfContents = false
     @StateObject private var wheel = ReaderScrollWheelMonitor()
 
+    #if os(iOS)
+    /// iOS 沉浸态：正文常驻，工具栏按需呼出。
+    /// iOS immersive state: the body stays visible and the toolbar appears on demand.
+    @State private var showsToolbar = false
+    @State private var activeSheet: ReaderIOSSheet?
+    @State private var scrubSeconds: Double?
+    #endif
+
+    @Environment(\.dismiss) private var dismiss
+
     private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
 
     var body: some View {
+        #if os(macOS)
+        macBody
+        #else
+        iOSBody
+        #endif
+    }
+
+    /* ---- Mac 布局 / Mac layout ---- */
+
+    #if os(macOS)
+    private var macBody: some View {
         VStack(spacing: 0) {
             topBar
             Divider().overlay(theme.divider)
             HStack(spacing: 0) {
-                #if os(macOS)
                 if tocExpanded, player.chapterViewModel != nil {
                     ReaderTableOfContents(player: player, theme: theme) { index in
                         followEnabled = true
@@ -126,7 +148,6 @@ struct ReaderView: View {
                     .frame(width: 250)
                     Divider().overlay(theme.divider)
                 }
-                #endif
                 readerBody
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -157,48 +178,483 @@ struct ReaderView: View {
         }
         .onChange(of: player.bookURL) { _ in followEnabled = true }
     }
+    #endif
 
-    /* ---- 顶栏 / Top bar ---- */
+    /* ---- iOS 布局 / iOS layout ---- */
 
+    #if os(iOS)
+    /// 沉浸阅读：顶部一行眉题 + 连续正文 + 悬浮迷你胶囊；轻点空白呼出工具栏。
+    /// Immersive reading: a one-line eyebrow, continuous body and a floating mini capsule; tapping blank space opens the toolbar.
+    private var iOSBody: some View {
+        VStack(spacing: 0) {
+            if showsToolbar {
+                iOSTopBar
+                Divider().overlay(theme.divider)
+            } else {
+                iOSEyebrow
+            }
+            iOSReader
+            if showsToolbar {
+                iOSToolbar
+            }
+        }
+        .background(theme.background)
+        .environment(\.colorScheme, theme.colorScheme)
+        .overlay(alignment: .bottom) {
+            if !showsToolbar, player.chapterViewModel != nil {
+                miniCapsule
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
+        .sheet(item: $activeSheet) { sheet in
+            iosSheetContent(sheet)
+        }
+        .onChange(of: player.bookURL) { _ in followEnabled = true }
+    }
+
+    @ViewBuilder
+    private func iosSheetContent(_ sheet: ReaderIOSSheet) -> some View {
+        switch sheet {
+        case .toc:
+            ReaderTableOfContents(player: player, theme: theme) { index in
+                followEnabled = true
+                player.selectChapter(index: index, autoplay: player.isPlaying)
+                activeSheet = nil
+            }
+            .frame(minWidth: 260, minHeight: 420)
+            .presentationDetents([.medium, .large])
+        case .typeSettings:
+            ReaderTypeSettingsPanel(
+                themeRaw: $themeRaw,
+                fontSize: $fontSize,
+                lineSpacing: $lineSpacing
+            )
+            .presentationDetents([.height(340)])
+            .presentationDragIndicator(.visible)
+        case .cast:
+            ReaderCastPanel(
+                player: player,
+                canvas: canvas,
+                openVirtualScreen: openVirtualScreenAction
+            )
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    /// 极轻的眉题：左章名，右本章进度；整行轻点也能呼出工具栏。
+    /// The light eyebrow: chapter on the left, chapter progress on the right; tapping the line opens the toolbar too.
+    private var iOSEyebrow: some View {
+        HStack(spacing: 10) {
+            Text(iOSEyebrowTitle)
+                .font(.caption2)
+                .foregroundStyle(theme.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(iOSProgressPercentText)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 7)
+        .background(theme.background)
+        .contentShape(Rectangle())
+        .onTapGesture { toggleToolbar() }
+    }
+
+    private var iOSEyebrowTitle: String {
+        if !player.currentChapterTitle.isEmpty { return player.currentChapterTitle }
+        return player.bookTitle.isEmpty ? "未打开书籍" : player.bookTitle
+    }
+
+    private var iOSProgressPercentText: String {
+        guard player.durationMs > 0 else { return "0%" }
+        let fraction = min(max(Double(player.currentTimeMs) / Double(player.durationMs), 0), 1)
+        return "\(Int((fraction * 100).rounded()))%"
+    }
+
+    /// 工具栏顶栏：返回书架、书名与投屏状态。
+    /// Toolbar top bar: back to the shelf, the book title and the cast state.
+    private var iOSTopBar: some View {
+        ZStack {
+            Text(player.bookTitle.isEmpty ? "未打开书籍" : player.bookTitle)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(theme.foreground)
+                .lineLimit(1)
+                .padding(.horizontal, 96)
+            HStack(spacing: 12) {
+                Button {
+                    dismiss()
+                } label: {
+                    Label("书架", systemImage: "chevron.left")
+                        .font(.callout)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(theme.foreground)
+                Spacer(minLength: 0)
+                Button {
+                    activeSheet = .cast
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: player.isConnected
+                              ? "airplayaudio.circle.fill" : "airplayaudio")
+                        Text(player.isConnected ? "已投屏" : "投屏")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(theme.foreground)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule().fill(player.isConnected
+                                       ? Color.accentColor.opacity(0.16)
+                                       : Color.primary.opacity(0.06))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(theme.card)
+    }
+
+    /// 工具栏底栏：传输控制、进度条与五个快捷入口。
+    /// Toolbar bottom bar: transport, progress and five shortcuts.
+    private var iOSToolbar: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 26) {
+                Button { player.previousSentence() } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.system(size: 20))
+                }
+                Button { player.togglePlay() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 58, height: 58)
+                        .background(Circle().fill(Color.accentColor))
+                }
+                Button { player.nextSentence() } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 20))
+                }
+                Spacer(minLength: 8)
+                rateCapsule
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(theme.foreground)
+            .disabled(player.loadState != .ready)
+
+            iOSToolbarSlider
+
+            HStack(spacing: 6) {
+                quickButton("目录", systemImage: "list.bullet") {
+                    activeSheet = .toc
+                }
+                quickButton("Aa 排版", systemImage: "textformat.size") {
+                    activeSheet = .typeSettings
+                }
+                quickRateMenu
+                quickButton("投屏", systemImage: "airplayaudio") {
+                    activeSheet = .cast
+                }
+                quickButton("收起", systemImage: "chevron.down") {
+                    withAnimation(.easeInOut(duration: 0.2)) { showsToolbar = false }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .background(theme.card)
+        .overlay(alignment: .top) { Divider().overlay(theme.divider) }
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// 显眼的倍速胶囊；播放中随时可调。
+    /// A prominent rate capsule; adjustable while playing.
+    private var rateCapsule: some View {
+        Menu {
+            ForEach(AudiobookPlayerModel.rates, id: \.self) { value in
+                Button(ReaderView.rateText(value)) { player.setRate(value) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "speedometer")
+                    .font(.caption2)
+                Text("\(ReaderView.rateText(player.rate)) 倍速")
+                    .font(.footnote.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color.accentColor))
+        }
+        .platformHelp("播放倍速")
+        .disabled(player.loadState != .ready)
+    }
+
+    private var iOSToolbarSlider: some View {
+        HStack(spacing: 8) {
+            Text(ReaderView.durationText(iOSElapsedMs))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+                .frame(width: 44, alignment: .trailing)
+            Slider(
+                value: Binding(
+                    get: { scrubSeconds ?? Double(player.currentTimeMs) / 1000 },
+                    set: { scrubSeconds = $0 }
+                ),
+                in: 0...max(1, Double(player.durationMs) / 1000),
+                onEditingChanged: { editing in
+                    if !editing, let value = scrubSeconds {
+                        player.seek(toMs: Int((value * 1000).rounded()))
+                        scrubSeconds = nil
+                    }
+                }
+            )
+            .tint(Color.accentColor)
+            .disabled(player.durationMs <= 0)
+            Text(ReaderView.durationText(player.durationMs))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+                .frame(width: 44, alignment: .leading)
+        }
+    }
+
+    private var iOSElapsedMs: Int {
+        Int(((scrubSeconds ?? Double(player.currentTimeMs) / 1000) * 1000).rounded())
+    }
+
+    private func quickButton(_ title: String, systemImage: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17))
+                Text(title)
+                    .font(.caption2)
+            }
+            .foregroundStyle(theme.foreground)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var quickRateMenu: some View {
+        Menu {
+            ForEach(AudiobookPlayerModel.rates, id: \.self) { value in
+                Button(ReaderView.rateText(value)) { player.setRate(value) }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: "speedometer")
+                    .font(.system(size: 17))
+                Text("倍速 \(ReaderView.rateText(player.rate))")
+                    .font(.caption2)
+            }
+            .foregroundStyle(theme.foreground)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .disabled(player.loadState != .ready)
+    }
+
+    /// 沉浸态的迷你胶囊：显示播放状态与倍速，轻点呼出工具栏。
+    /// The immersive mini capsule: play state and rate; tapping it opens the toolbar.
+    private var miniCapsule: some View {
+        Button { toggleToolbar() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
+                    .font(.caption2)
+                Text(player.isPlaying ? "朗读中" : "已暂停")
+                Text("· \(ReaderView.rateText(player.rate))")
+                    .monospacedDigit()
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(theme.foreground)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(theme.divider))
+        }
+        .buttonStyle(.plain)
+        .platformHelp("呼出阅读工具栏")
+    }
+
+    private func toggleToolbar() {
+        withAnimation(.easeInOut(duration: 0.2)) { showsToolbar.toggle() }
+    }
+
+    /// 连续正文：段落为子视图，自动跟随按段落定位。
+    /// Continuous body: paragraphs are the subviews, and auto-follow targets paragraphs.
+    @ViewBuilder
+    private var iOSReader: some View {
+        if let model = player.chapterViewModel {
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottomTrailing) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            chapterHeader(model)
+                                .id("chapter-top")
+                            ForEach(model.blocks) { block in
+                                iOSBlockView(block, model: model)
+                                    .id(block.id)
+                            }
+                            Text("本章完")
+                                .font(.caption)
+                                .foregroundStyle(theme.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 24)
+                                .padding(.bottom, 12)
+                        }
+                        .frame(maxWidth: 680, alignment: .leading)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 10)
+                        .padding(.bottom, 96)
+                        .frame(maxWidth: .infinity)
+                        .background(blankTapLayer)
+                    }
+                    .simultaneousGesture(
+                        // 手指一滚就暂停自动跟随；点句、切章或点提示再恢复。
+                        // A drag pauses auto-follow; tapping a sentence, changing chapter or the hint resumes it.
+                        DragGesture(minimumDistance: 12).onChanged { _ in
+                            if player.isPlaying { followEnabled = false }
+                        }
+                    )
+                    .onChange(of: player.currentSentence) { _ in
+                        scrollToParagraph(proxy, animated: true)
+                    }
+                    .onChange(of: player.currentChapterIndex) { _ in
+                        followEnabled = true
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo("chapter-top", anchor: .top)
+                        }
+                    }
+                    .onAppear { scrollToParagraph(proxy, animated: false) }
+
+                    if !followEnabled, player.isPlaying {
+                        followPill(proxy)
+                            .padding(.trailing, 20)
+                            .padding(.bottom, 76)
+                            .transition(.opacity)
+                    }
+                }
+            }
+            .background(theme.background)
+        } else {
+            emptyState
+        }
+    }
+
+    /// 轻点正文空白处切换「沉浸态 / 工具栏态」；正文文字自己消费点句手势。
+    /// Tapping blank body space toggles immersive/toolbar; sentence text consumes its own tap.
+    private var blankTapLayer: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { toggleToolbar() }
+    }
+
+    @ViewBuilder
+    private func iOSBlockView(_ block: ReaderbookChapterBlock,
+                              model: ReaderbookChapterViewModel) -> some View {
+        switch block {
+        case .paragraph(let paragraph):
+            if paragraph.isHeading {
+                Text(paragraph.sentences.map(\.text).joined())
+                    .font(.system(size: fontSize + 3, weight: .semibold))
+                    .foregroundStyle(theme.foreground)
+                    .padding(.top, 4)
+                    .onTapGesture { toggleToolbar() }
+            } else {
+                ReaderParagraphTextView(
+                    paragraph: paragraph,
+                    fontSize: CGFloat(fontSize),
+                    lineSpacing: CGFloat(lineSpacing),
+                    foreground: theme.foreground,
+                    highlight: theme.highlight,
+                    currentSentenceID: highlightedSentenceID(in: paragraph, model: model),
+                    tapSentence: { seek(to: $0) },
+                    tapBlank: { toggleToolbar() }
+                )
+            }
+        case .image(let image):
+            if let data = image.data, let picture = PlatformImage(data: data) {
+                Image(platformImage: picture)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(theme.divider)
+                    )
+                    .padding(.vertical, 6)
+                    .onTapGesture { toggleToolbar() }
+            }
+        }
+    }
+
+    private func highlightedSentenceID(in paragraph: ReaderbookParagraphView,
+                                       model: ReaderbookChapterViewModel) -> String? {
+        guard model.chapterID == player.chapterViewModel?.chapterID else { return nil }
+        return paragraph.sentences.first { $0.deviceIndex == player.currentSentence }?.id
+    }
+
+    private func scrollToParagraph(_ proxy: ScrollViewProxy, animated: Bool) {
+        guard followEnabled,
+              let model = player.chapterViewModel,
+              let id = currentParagraphID(model) else { return }
+        let action = { proxy.scrollTo(id, anchor: .center) }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.35), action)
+        } else {
+            action()
+        }
+    }
+
+    private func currentParagraphID(_ model: ReaderbookChapterViewModel) -> String? {
+        for block in model.blocks {
+            if case .paragraph(let paragraph) = block,
+               paragraph.sentences.contains(where: { $0.deviceIndex == player.currentSentence }) {
+                return block.id
+            }
+        }
+        return nil
+    }
+    #endif
+
+    /* ---- Mac 顶栏 / Mac top bar ---- */
+
+    #if os(macOS)
     private var topBar: some View {
-        Group {
-            #if os(macOS)
-            HStack(spacing: 14) {
-                tocButton
-                titleBlock
-                Spacer(minLength: 12)
-                themePicker
-                    .frame(width: 190)
-                fontControls
-                lineSpacingMenu
-            }
-            #else
-            VStack(spacing: 8) {
-                HStack(spacing: 12) {
-                    tocButton
-                    titleBlock
-                    Spacer(minLength: 0)
-                }
-                HStack(spacing: 12) {
-                    themePicker
-                    Spacer(minLength: 0)
-                    fontControls
-                    lineSpacingMenu
-                }
-            }
-            #endif
+        HStack(spacing: 14) {
+            tocButton
+            titleBlock
+            Spacer(minLength: 12)
+            themePicker
+                .frame(width: 190)
+            fontControls
+            lineSpacingMenu
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(theme.card)
     }
+    #endif
 
     private var tocButton: some View {
         Button {
             #if os(macOS)
             tocExpanded.toggle()
             #else
-            showsTableOfContents = true
+            activeSheet = .toc
             #endif
         } label: {
             Image(systemName: "sidebar.left")
@@ -515,7 +971,8 @@ struct ReaderView: View {
         return result
     }
 
-    private static func needsSpace(_ previous: String?, _ next: String) -> Bool {
+    /// iOS 连续段落共用同一套拼接规则。/ The iOS continuous paragraph shares this joining rule.
+    static func needsSpace(_ previous: String?, _ next: String) -> Bool {
         guard let last = previous?.last, let first = next.first else { return false }
         guard !last.isWhitespace, !first.isWhitespace else { return false }
         return asciiAlphanumeric(last) && asciiAlphanumeric(first)
@@ -523,6 +980,13 @@ struct ReaderView: View {
 
     private static func asciiAlphanumeric(_ character: Character) -> Bool {
         character.isASCII && (character.isLetter || character.isNumber)
+    }
+
+    static func rateText(_ value: Double) -> String {
+        if abs(value.rounded() - value) < 0.001 {
+            return String(format: "%.0f×", value)
+        }
+        return String(format: "%.2f×", value)
     }
 
     static func durationText(_ milliseconds: Int) -> String {
@@ -597,6 +1061,310 @@ struct ReaderSentenceFlowLayout: Layout {
         }
     }
 }
+
+#if os(iOS)
+/* ---- iOS 弹层 / iOS sheets ---- */
+
+/// 阅读器在 iOS 上一次只开一个弹层：目录、排版或投屏。
+/// The iOS reader opens one sheet at a time: contents, type settings or casting.
+enum ReaderIOSSheet: String, Identifiable {
+    case toc
+    case typeSettings
+    case cast
+
+    var id: String { rawValue }
+}
+
+/* ---- iOS 排版面板 / iOS type panel ---- */
+
+/// Aa 排版：主题、字号与行距，改动立即作用到正文。
+/// Aa type settings: theme, size and line spacing, applied to the body at once.
+private struct ReaderTypeSettingsPanel: View {
+    @Binding var themeRaw: String
+    @Binding var fontSize: Double
+    @Binding var lineSpacing: Double
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var theme: ReaderTheme { ReaderTheme(rawValue: themeRaw) ?? .paper }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Text("排版")
+                    .font(.headline)
+                    .foregroundStyle(theme.foreground)
+                Spacer()
+                Button("完成") { dismiss() }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("主题")
+                    .font(.caption)
+                    .foregroundStyle(theme.secondary)
+                Picker("主题", selection: $themeRaw) {
+                    ForEach(ReaderTheme.allCases) { item in
+                        Text(item.title).tag(item.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            HStack {
+                Text("字号")
+                    .font(.caption)
+                    .foregroundStyle(theme.secondary)
+                Spacer()
+                HStack(spacing: 14) {
+                    Button {
+                        fontSize = max(14, fontSize - 1)
+                    } label: {
+                        Text("A-").font(.system(size: 15, weight: .semibold))
+                    }
+                    Text("\(Int(fontSize))")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(theme.foreground)
+                        .frame(width: 30)
+                    Button {
+                        fontSize = min(32, fontSize + 1)
+                    } label: {
+                        Text("A+").font(.system(size: 19, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.bordered)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("行距")
+                    .font(.caption)
+                    .foregroundStyle(theme.secondary)
+                Picker("行距", selection: $lineSpacing) {
+                    Text("紧凑").tag(2.0)
+                    Text("适中").tag(7.0)
+                    Text("松").tag(13.0)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .background(theme.background)
+        .environment(\.colorScheme, theme.colorScheme)
+    }
+}
+
+/* ---- iOS 连续段落 / iOS continuous paragraph ---- */
+
+/// 一个段落连续排版：句间不断开，首行缩进两字，两端对齐，当前句整句高亮，点句跳转。
+/// One continuous paragraph: sentences join without breaks, a two-character first-line
+/// indent, justified text, the spoken sentence highlighted and tap-to-seek.
+private struct ReaderParagraphTextView: UIViewRepresentable {
+    let paragraph: ReaderbookParagraphView
+    let fontSize: CGFloat
+    let lineSpacing: CGFloat
+    let foreground: Color
+    let highlight: Color
+    let currentSentenceID: String?
+    let tapSentence: (ReaderbookSentenceView) -> Void
+    let tapBlank: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isScrollEnabled = false
+        view.isEditable = false
+        view.isSelectable = true
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.adjustsFontForContentSizeCategory = false
+        view.dataDetectorTypes = []
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleTap(_:))
+        )
+        // 选择文本仍可用；点句与滚动手势不互相吞掉。
+        // Text selection still works; tap-to-seek and scrolling do not swallow each other.
+        tap.cancelsTouchesInView = false
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.parent = self
+        let config = Coordinator.Config(
+            paragraphID: paragraph.id,
+            fontSize: fontSize,
+            lineSpacing: lineSpacing,
+            foreground: UIColor(foreground),
+            highlight: UIColor(highlight),
+            texts: paragraph.sentences.map(\.text),
+            spans: paragraph.sentences.map(\.spans)
+        )
+        if context.coordinator.config != config {
+            context.coordinator.config = config
+            let built = Self.build(paragraph: paragraph,
+                                   fontSize: fontSize,
+                                   lineSpacing: lineSpacing,
+                                   foreground: UIColor(foreground))
+            view.attributedText = built.attributed
+            view.tintColor = UIColor(foreground)
+            context.coordinator.ranges = built.ranges
+            context.coordinator.highlighted = nil
+        }
+        applyHighlight(view, coordinator: context.coordinator)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView,
+                      context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let fitting = uiView.sizeThatFits(
+            CGSize(width: width, height: .greatestFiniteMagnitude)
+        )
+        return CGSize(width: width, height: ceil(fitting.height))
+    }
+
+    /// 只改高亮属性，避免整段重建；切句用交叉淡入。
+    /// Change only the highlight attribute instead of rebuilding the paragraph; sentence changes cross-fade.
+    private func applyHighlight(_ view: UITextView, coordinator: Coordinator) {
+        let target = currentSentenceID.flatMap { id in
+            coordinator.ranges.first { $0.sentence.id == id }?.range
+        }
+        guard target != coordinator.highlighted else { return }
+        coordinator.highlighted = target
+        let storage = view.textStorage
+        let full = NSRange(location: 0, length: storage.length)
+        UIView.transition(with: view, duration: 0.16,
+                          options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            storage.beginEditing()
+            storage.removeAttribute(.backgroundColor, range: full)
+            if let target, target.length > 0 {
+                storage.addAttribute(.backgroundColor,
+                                     value: UIColor(highlight), range: target)
+            }
+            storage.endEditing()
+        }
+    }
+
+    final class Coordinator: NSObject {
+        struct Config: Equatable {
+            let paragraphID: String
+            let fontSize: CGFloat
+            let lineSpacing: CGFloat
+            let foreground: UIColor
+            let highlight: UIColor
+            let texts: [String]
+            let spans: [[ReaderbookSpan]]
+        }
+
+        var parent: ReaderParagraphTextView
+        var config: Config?
+        var ranges: [(range: NSRange, sentence: ReaderbookSentenceView)] = []
+        var highlighted: NSRange?
+
+        init(parent: ReaderParagraphTextView) {
+            self.parent = parent
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            guard let view = gesture.view as? UITextView else { return }
+            let point = gesture.location(in: view)
+            // 用 UITextInput 的命中接口，避开已弃用的 TextKit 1 layoutManager。
+            // Hit-test through UITextInput so the deprecated TextKit 1 layoutManager is not needed.
+            guard let position = view.closestPosition(to: point) else {
+                parent.tapBlank()
+                return
+            }
+            let offset = view.offset(from: view.beginningOfDocument, to: position)
+            if let hit = ranges.first(where: { NSLocationInRange(offset, $0.range) }) {
+                parent.tapSentence(hit.sentence)
+            } else {
+                parent.tapBlank()
+            }
+        }
+    }
+}
+
+private extension ReaderParagraphTextView {
+    /// 句子拼成一段；样式区间按码点偏移落到对应的 UTF-16 区间。
+    /// Join sentences into one paragraph; span offsets are code points and map to UTF-16 ranges.
+    static func build(paragraph: ReaderbookParagraphView,
+                      fontSize: CGFloat,
+                      lineSpacing: CGFloat,
+                      foreground: UIColor) -> (attributed: NSAttributedString,
+                                               ranges: [(range: NSRange,
+                                                         sentence: ReaderbookSentenceView)]) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .justified
+        style.lineSpacing = lineSpacing
+        style.firstLineHeadIndent = fontSize * 2
+        style.headIndent = 0
+        style.paragraphSpacing = 0
+        let baseFont = UIFont.systemFont(ofSize: fontSize)
+        let base: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: foreground,
+            .paragraphStyle: style
+        ]
+        let string = NSMutableAttributedString()
+        var ranges: [(range: NSRange, sentence: ReaderbookSentenceView)] = []
+        var previous: ReaderbookSentenceView?
+        for sentence in paragraph.sentences {
+            if ReaderView.needsSpace(previous?.text, sentence.text) {
+                string.append(NSAttributedString(string: " ", attributes: base))
+            }
+            let start = string.length
+            string.append(NSAttributedString(string: sentence.text, attributes: base))
+            apply(spans: sentence.spans, of: sentence.text, at: start,
+                  fontSize: fontSize, baseFont: baseFont, to: string)
+            ranges.append((NSRange(location: start,
+                                   length: (sentence.text as NSString).length),
+                           sentence))
+            previous = sentence
+        }
+        return (string, ranges)
+    }
+
+    static func apply(spans: [ReaderbookSpan], of text: String, at offset: Int,
+                      fontSize: CGFloat, baseFont: UIFont,
+                      to string: NSMutableAttributedString) {
+        guard !spans.isEmpty else { return }
+        let scalars = text.unicodeScalars
+        let total = scalars.count
+        for span in spans.sorted(by: { $0.start < $1.start }) {
+            let start = min(max(span.start, 0), total)
+            let end = min(max(span.end, start), total)
+            guard end > start else { continue }
+            let lower = scalars.index(scalars.startIndex, offsetBy: start)
+            let upper = scalars.index(scalars.startIndex, offsetBy: end)
+            let local = NSRange(lower..<upper, in: text)
+            guard local.length > 0 else { continue }
+            let bold = span.bold == true
+            let italic = span.italic == true
+            var font = baseFont
+            if bold || italic {
+                var traits: UIFontDescriptor.SymbolicTraits = []
+                if bold { traits.insert(.traitBold) }
+                if italic { traits.insert(.traitItalic) }
+                if let descriptor = baseFont.fontDescriptor.withSymbolicTraits(traits) {
+                    font = UIFont(descriptor: descriptor, size: fontSize)
+                } else if bold {
+                    font = UIFont.boldSystemFont(ofSize: fontSize)
+                } else if italic {
+                    font = UIFont.italicSystemFont(ofSize: fontSize)
+                }
+            }
+            string.addAttribute(.font, value: font,
+                                range: NSRange(location: offset + local.location,
+                                               length: local.length))
+        }
+    }
+}
+#endif
 
 /* ---- 目录 / Table of contents ---- */
 
@@ -779,10 +1547,10 @@ private struct ReaderMiniPlayerBar: View {
     private var rateMenu: some View {
         Menu {
             ForEach(AudiobookPlayerModel.rates, id: \.self) { value in
-                Button(Self.rateText(value)) { player.setRate(value) }
+                Button(ReaderView.rateText(value)) { player.setRate(value) }
             }
         } label: {
-            Text(Self.rateText(player.rate))
+            Text(ReaderView.rateText(player.rate))
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(theme.foreground)
         }
@@ -793,6 +1561,11 @@ private struct ReaderMiniPlayerBar: View {
 
     private var castButton: some View {
         Button {
+            #if os(iOS)
+            // iOS 优先复用全局设备地址；未连接时先连上，再展示精简控制条。
+            // iOS prefers the global device address: connect first, then show the compact control strip.
+            connectToGlobalDeviceIfNeeded()
+            #endif
             showCast.toggle()
         } label: {
             HStack(spacing: 6) {
@@ -829,6 +1602,18 @@ private struct ReaderMiniPlayerBar: View {
         return "投屏"
     }
 
+    #if os(iOS)
+    /// 用全局设备地址开始投屏；已连接或没有地址时不动。
+    /// Start casting to the global address; leave an existing connection or an unset address alone.
+    private func connectToGlobalDeviceIfNeeded() {
+        guard !player.isConnected else { return }
+        let target = canvas.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        player.host = target
+        player.connectDevice()
+    }
+    #endif
+
     private var elapsedMs: Int {
         Int(((scrubSeconds ?? Double(player.currentTimeMs) / 1000) * 1000).rounded())
     }
@@ -836,19 +1621,12 @@ private struct ReaderMiniPlayerBar: View {
     private static func timeText(_ milliseconds: Int) -> String {
         ReaderView.durationText(milliseconds)
     }
-
-    private static func rateText(_ value: Double) -> String {
-        if abs(value.rounded() - value) < 0.001 {
-            return String(format: "%.0f×", value)
-        }
-        return String(format: "%.2f×", value)
-    }
 }
 
 /* ---- 投屏面板 / Cast panel ---- */
 
-/// Mac 用 popover，iOS 用带 detent 的 sheet 承载同一个投屏面板。
-/// Mac shows a popover; iOS shows the same cast panel in a sheet with detents.
+/// Mac 用 popover 承载完整投屏面板；iOS 用带 detent 的 sheet 承载精简版。
+/// Mac shows the full cast panel in a popover; iOS shows the compact one in a sheet with detents.
 private struct ReaderCastPresentation: ViewModifier {
     @Binding var isPresented: Bool
     @ObservedObject var player: AudiobookPlayerModel
@@ -871,6 +1649,7 @@ private struct ReaderCastPresentation: ViewModifier {
     }
 }
 
+#if os(macOS)
 private struct ReaderCastPanel: View {
     @ObservedObject var player: AudiobookPlayerModel
     @ObservedObject var canvas: CanvasUploadModel
@@ -979,6 +1758,124 @@ private struct ReaderCastPanel: View {
         device.port == CanvasProtocol.port ? device.host : "\(device.host):\(device.port)"
     }
 }
+#else
+/// iOS 精简投屏面板：复用全局设备地址，切换设备交给统一连接弹窗。
+/// The compact iOS cast panel: it reuses the global device address and leaves switching to the shared connect sheet.
+private struct ReaderCastPanel: View {
+    @ObservedObject var player: AudiobookPlayerModel
+    @ObservedObject var canvas: CanvasUploadModel
+    let openVirtualScreen: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var showsDeviceSheet = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("投屏到小纸 Pico")
+                        .font(.headline)
+                    Spacer()
+                    Circle()
+                        .fill(player.isConnected ? Color.green : Color.secondary.opacity(0.4))
+                        .frame(width: 8, height: 8)
+                }
+                Text("把当前章和播放进度同步到设备听书页；设备地址与「传图」「任务」共用。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                targetRow
+
+                if player.isConnected, player.host != globalHost, !globalHost.isEmpty {
+                    Text("当前投屏到 \(player.host)，与全局设备不一致。")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("改用全局设备") { connectToGlobalDevice() }
+                        .font(.caption)
+                }
+
+                HStack(spacing: 8) {
+                    Button(player.isConnected ? "断开投屏" : "开始投屏") {
+                        if player.isConnected {
+                            player.disconnectDevice()
+                        } else {
+                            connectToGlobalDevice()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!player.isConnected && globalHost.isEmpty)
+                    Button("切换设备…") { showsDeviceSheet = true }
+                        .buttonStyle(.bordered)
+                }
+
+                Text(player.connectionText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let error = player.lastError {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity)
+            .navigationTitle("听书投屏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showsDeviceSheet) {
+                DeviceConnectSheet(canvas: canvas, player: player)
+            }
+        }
+    }
+
+    /// 全局设备地址与就绪状态；没有地址时提示去连接。
+    /// The global device address and readiness; an unset address points to the connect sheet.
+    private var targetRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "display")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(globalHost.isEmpty ? "未选择设备" : globalHost)
+                    .font(.callout)
+                if let state = canvas.deviceState {
+                    Text(state.ready
+                         ? "\(state.isHotspot ? "热点" : "局域网") · \(state.ssid)"
+                         : "设备在线 · 画布未就绪")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var globalHost: String {
+        canvas.host.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 把听书投屏指向全局设备地址。/ Point listen casting at the global address.
+    private func connectToGlobalDevice() {
+        guard !globalHost.isEmpty else {
+            showsDeviceSheet = true
+            return
+        }
+        player.host = globalHost
+        player.connectDevice()
+    }
+}
+#endif
 
 /// Mac popover 固定宽度；iOS sheet 跟随屏宽。/ fixed width in the Mac popover; full width in the iOS sheet.
 private struct ReaderCastWidth: ViewModifier {

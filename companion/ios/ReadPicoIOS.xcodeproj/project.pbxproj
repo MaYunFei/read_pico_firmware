@@ -14,6 +14,7 @@
 		5416C360F39C9FEA0A98234B /* ReadPicoKit in Frameworks */ = {isa = PBXBuildFile; productRef = EE8A964C4511E5CCAEDE7286 /* ReadPicoKit */; };
 		5D5CA391E18136E9F4D3E891 /* LibraryShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */; };
 		6E2F65242E78EFB1CDA097E5 /* ReadPicoIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */; };
+		9B8A7C6D5E4F30211A2B3C4D /* DeviceConnectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7A9E1D4B2F8A6C5D0E7F91 /* DeviceConnectionSheet.swift */; };
 		CFD2DEC2BC2DBF19BC7333A4 /* AudiobookPlayerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFECBA7AC4336223B26F9595 /* AudiobookPlayerModel.swift */; };
 		E8E32F008587CF8A9CC92082 /* PlatformSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2912543F6E3EC1CAFA85A3D5 /* PlatformSupport.swift */; };
 		F32C0C6A815B41FA0C4EADFC /* CanvasUploadModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82514B668A746CC20FF3345A /* CanvasUploadModel.swift */; };
@@ -27,6 +28,7 @@
 		2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryShelfView.swift; sourceTree = "<group>"; };
 		2F373BBF60B188F66443D291 /* ReadPicoKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ReadPicoKit; path = ../ReadPicoKit; sourceTree = SOURCE_ROOT; };
 		37D104BB94463D7C16BB29AD /* DashboardEditorModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardEditorModel.swift; sourceTree = "<group>"; };
+		3C7A9E1D4B2F8A6C5D0E7F91 /* DeviceConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceConnectionSheet.swift; sourceTree = "<group>"; };
 		5CD85E43D2E643E5293FFA37 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
 		633F7780EF3ECFE468F26694 /* LibraryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModel.swift; sourceTree = "<group>"; };
 		82514B668A746CC20FF3345A /* CanvasUploadModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasUploadModel.swift; sourceTree = "<group>"; };
@@ -61,6 +63,7 @@
 			isa = PBXGroup;
 			children = (
 				283E74014CB345D6B4F38078 /* CanvasTabView.swift */,
+				3C7A9E1D4B2F8A6C5D0E7F91 /* DeviceConnectionSheet.swift */,
 				C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */,
 				BF89A81E55E28CEF77726989 /* TasksTabView.swift */,
 			);
@@ -173,6 +176,7 @@
 				27A152DF119306441635B60A /* CanvasTabView.swift in Sources */,
 				F32C0C6A815B41FA0C4EADFC /* CanvasUploadModel.swift in Sources */,
 				F40391A7D918DB7F969A824C /* DashboardEditorModel.swift in Sources */,
+				9B8A7C6D5E4F30211A2B3C4D /* DeviceConnectionSheet.swift in Sources */,
 				1C379B02A0034DBC0A3AD2C6 /* LibraryModel.swift in Sources */,
 				5D5CA391E18136E9F4D3E891 /* LibraryShelfView.swift in Sources */,
 				E8E32F008587CF8A9CC92082 /* PlatformSupport.swift in Sources */,

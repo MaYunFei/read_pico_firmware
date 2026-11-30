@@ -23,10 +23,12 @@ struct TasksTabView: View {
     @ObservedObject var editor: DashboardEditorModel
     @ObservedObject var canvas: CanvasUploadModel
     @ObservedObject var library: LibraryModel
+    @ObservedObject var player: AudiobookPlayerModel
 
     @State private var newTask = ""
     @State private var showCompleted = false
     @State private var editingTask: DashboardDocument.Item?
+    @State private var showsDeviceSheet = false
     @FocusState private var newTaskFocused: Bool
 
     var body: some View {
@@ -42,13 +44,19 @@ struct TasksTabView: View {
             .navigationTitle("任务")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: syncNow) {
-                        Label("刷新同步", systemImage: "arrow.triangle.2.circlepath")
+                    HStack(spacing: 12) {
+                        DeviceConnectButton(canvas: canvas, isPresented: $showsDeviceSheet)
+                        Button(action: syncNow) {
+                            Label("刷新同步", systemImage: "arrow.triangle.2.circlepath")
+                        }
                     }
                 }
             }
             .sheet(item: $editingTask) { item in
                 TaskEditSheet(item: item, editor: editor)
+            }
+            .sheet(isPresented: $showsDeviceSheet) {
+                DeviceConnectSheet(canvas: canvas, player: player)
             }
         }
     }
@@ -204,25 +212,15 @@ struct TasksTabView: View {
 
     private var sendSection: some View {
         Section("发送到小纸 Pico") {
-            HStack(spacing: 8) {
-                TextField("设备 IP，如 192.168.1.50", text: $canvas.host)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Circle()
-                    .fill(linkColor)
-                    .frame(width: 8, height: 8)
-            }
-            if !canvas.devices.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(canvas.devices) { device in
-                            Button(device.name) { canvas.selectDevice(device) }
-                                .buttonStyle(.bordered)
-                                .font(.caption)
-                        }
-                    }
+            // 设备地址统一在右上角连接入口管理，这里只保留发送相关开关。
+            // The address lives in the top-right connection entry; this section keeps only send options.
+            if canvas.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    showsDeviceSheet = true
+                } label: {
+                    Label("请先点击右上角连接设备", systemImage: "antenna.radiowaves.left.and.right")
                 }
+                .font(.callout)
             }
             Toggle("极速黑白 (1bpp)", isOn: $editor.useMono1bpp)
             Toggle("重启后仍显示", isOn: $canvas.persist)
@@ -233,13 +231,6 @@ struct TasksTabView: View {
             .disabled(canvas.isBusy || editor.taskItems.isEmpty)
             statusView
         }
-    }
-
-    private var linkColor: Color {
-        if canvas.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .gray }
-        if let state = canvas.deviceState { return state.ready ? .green : .orange }
-        if canvas.stateError != nil { return .orange }
-        return canvas.isProbing ? .orange : .gray
     }
 
     @ViewBuilder
@@ -268,6 +259,12 @@ struct TasksTabView: View {
     }
 
     private func send() {
+        guard !canvas.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // 还没选设备时，发送按钮直接打开统一连接弹窗。
+            // With no device yet, the send button opens the shared connect sheet instead.
+            showsDeviceSheet = true
+            return
+        }
         canvas.sendDashboardDocument(
             editor.outputDocument(),
             bitmap: editor.useMono1bpp,

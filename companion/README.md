@@ -9,7 +9,7 @@ The Mac and iOS companions: standalone ebook/audiobook reader, iCloud Drive shel
 | `ReadPicoKit/Sources/readpico-cli/` | `readpico-canvas` 命令行，也是定时任务的入口 / CLI and the scheduled-task entry point |
 | `Shared/` | Mac 与 iOS 共用的模型与书架/阅读器视图 / models and shelf/reader views shared by Mac and iOS |
 | `mac/` | SwiftUI Dock 主窗口阅读器、书架、看板编辑器、虚拟小纸屏与菜单栏快捷入口 / SwiftUI Dock reader, shelf, board editor, virtual screen and menu bar shortcuts |
-| `ios/` | iOS 配套端（`ReadPicoIOS.xcodeproj`）：书架 / 阅读 / 任务 / 传图四 Tab，支持关联 iCloud Drive 同步文件夹与后台音频 / iOS companion (`ReadPicoIOS.xcodeproj`): Shelf, Reading, Tasks and Canvas tabs with iCloud Drive folder linking and background audio |
+| `ios/` | iOS 配套端（`ReadPicoIOS.xcodeproj`）：阅读（书架+沉浸阅读器） / 任务 / 传图三 Tab，统一顶部设备连接入口，支持关联 iCloud Drive 同步文件夹与后台音频 / iOS companion (`ReadPicoIOS.xcodeproj`): Reading (shelf + immersive reader), Tasks and Canvas tabs, shared top-right device connection, iCloud Drive folder linking and background audio |
 | `examples/dashboard.json` | 看板示例 / sample task board |
 
 协议契约见 [docs/PROTOCOL.md](../docs/PROTOCOL.md)。

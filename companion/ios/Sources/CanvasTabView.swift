@@ -4,12 +4,12 @@
  *
  * 中文：iOS 传图页。从系统相册（PhotosPicker）或「文件」选图，经共享
  * CanvasUploadModel 转成 16 级灰阶 PNG 或 1bpp 直传帧发送到小纸 Pico 画布；
- * 设备地址可自动发现或手填，并保留「重启后显示」「极速黑白」开关。
+ * 设备地址统一在导航栏右上角的连接入口管理，页面只保留选图与发送选项。
  *
  * English: The iOS canvas tab. Picks an image from Photos (PhotosPicker) or Files
  * and sends it through the shared CanvasUploadModel as a 16-level grayscale PNG or
- * a 1bpp direct frame; the device is discovered over mDNS or typed in, and the
- * keep-across-reboots and fast-monochrome switches persist.
+ * a 1bpp direct frame; the device address lives in the top-right connection entry,
+ * so this page keeps only image picking and send options.
  *
  * 冻结：不自己拼请求、不做图像转换；协议与图像处理只在 ReadPicoKit。
  * Frozen: No requests or image conversion here; protocol and image work stay in ReadPicoKit.
@@ -22,20 +22,32 @@ import UniformTypeIdentifiers
 
 struct CanvasTabView: View {
     @ObservedObject var model: CanvasUploadModel
+    @ObservedObject var player: AudiobookPlayerModel
 
     @State private var photoItem: PhotosPickerItem?
     @State private var isPickingPhoto = false
     @State private var isChoosingFile = false
+    @State private var showsDeviceSheet = false
 
     var body: some View {
         NavigationStack {
             Form {
-                deviceSection
+                if isDeviceMissing {
+                    connectHintSection
+                }
                 pickSection
                 optionsSection
                 statusSection
             }
             .navigationTitle("传图")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    DeviceConnectButton(canvas: model, isPresented: $showsDeviceSheet)
+                }
+            }
+            .sheet(isPresented: $showsDeviceSheet) {
+                DeviceConnectSheet(canvas: model, player: player)
+            }
             // 相册弹窗由外层修饰符呈现，选择器本身不再参与列表刷新。
             // The photo sheet is presented by this modifier, so the picker no longer takes part in list refreshes.
             .photosPicker(isPresented: $isPickingPhoto, selection: $photoItem, matching: .images)
@@ -81,60 +93,23 @@ struct CanvasTabView: View {
         model.setPollingPaused(isPickingPhoto || isChoosingFile)
     }
 
-    /* ---- 设备 / Device ---- */
+    /* ---- 设备提示 / Device hint ---- */
 
-    private var deviceSection: some View {
-        Section("设备") {
-            HStack(spacing: 8) {
-                TextField("设备 IP，如 192.168.1.50", text: $model.host)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Circle()
-                    .fill(linkColor)
-                    .frame(width: 8, height: 8)
-            }
-            if model.devices.isEmpty {
-                Text("同一 Wi-Fi 下会自动发现设备，也可以手填屏幕上的 IP。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(model.devices) { device in
-                            Button(device.name) { model.selectDevice(device) }
-                                .buttonStyle(.bordered)
-                                .font(.caption)
-                        }
-                    }
-                }
-            }
-            Text(linkText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+    /// 地址由右上角的统一连接入口管理，这里只放一行可点击的提示。
+    /// The address lives in the top-right connection entry; this is a one-line tap-through hint.
+    private var isDeviceMissing: Bool {
+        model.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var linkColor: Color {
-        if model.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .gray }
-        if let state = model.deviceState { return state.ready ? .green : .orange }
-        if model.stateError != nil { return .orange }
-        return model.isProbing ? .orange : .gray
-    }
-
-    private var linkText: String {
-        if model.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "未选择设备"
+    private var connectHintSection: some View {
+        Section {
+            Button {
+                showsDeviceSheet = true
+            } label: {
+                Label("请先点击右上角连接设备", systemImage: "antenna.radiowaves.left.and.right")
+            }
+            .font(.callout)
         }
-        if let state = model.deviceState {
-            let mode = state.isHotspot ? "热点" : "局域网"
-            let address = state.ip.isEmpty ? state.url : state.ip
-            return state.ready
-                ? "已连接 · \(mode) · \(state.ssid) · \(address)"
-                : "设备在线但画布未就绪"
-        }
-        if let error = model.stateError { return "未连接：\(error)" }
-        return model.isProbing ? "正在连接…" : "等待设备响应"
     }
 
     /* ---- 选图 / Picking ---- */
