@@ -93,6 +93,17 @@ final class AudiobookPlayerModel: ObservableObject {
     /// 一章播完是否自动下一章。/ Whether to continue with the next chapter.
     @Published var autoAdvance = true
 
+    /// 墨水屏字号 px，32...64、步进 4，默认 48。/ E-ink font size in px, 32...64 in steps of 4, initially 48.
+    @Published var deviceFontPx: Int = ListenProtocol.defaultFontPx {
+        didSet { UserDefaults.standard.set(deviceFontPx, forKey: Self.deviceFontPxKey) }
+    }
+
+    /// 墨水屏行距百分比，默认 150；130 紧凑 / 150 标准 / 175 宽松。
+    /// E-ink line-spacing percent, 150 by default; 130 compact, 150 standard, 175 loose.
+    @Published var deviceLineSpacing: Int = ListenProtocol.defaultLineSpacing {
+        didSet { UserDefaults.standard.set(deviceLineSpacing, forKey: Self.deviceLineSpacingKey) }
+    }
+
     /// 设备地址（真机 IP 或 127.0.0.1:8080）。/ Device address (real IP or 127.0.0.1:8080).
     @Published var host: String {
         didSet { UserDefaults.standard.set(host, forKey: Self.hostKey) }
@@ -101,6 +112,8 @@ final class AudiobookPlayerModel: ObservableObject {
     /* ---- 依赖 / Dependencies ---- */
 
     private static let hostKey = "listen.playerHost"
+    private static let deviceFontPxKey = "listen.deviceFontPx"
+    private static let deviceLineSpacingKey = "listen.deviceLineSpacing"
     private static let heartbeatSeconds: TimeInterval = 5
     private static let progressSeconds: TimeInterval = 10
 
@@ -161,6 +174,10 @@ final class AudiobookPlayerModel: ObservableObject {
         self.audioCache = audioCache
         self.progressStore = progressStore
         self.host = Self.defaultHost()
+        let storedPx = UserDefaults.standard.object(forKey: Self.deviceFontPxKey) as? Int
+        self.deviceFontPx = Self.normalizedFontPx(storedPx ?? ListenProtocol.defaultFontPx)
+        let storedSpacing = UserDefaults.standard.object(forKey: Self.deviceLineSpacingKey) as? Int
+        self.deviceLineSpacing = Self.normalizedLineSpacing(storedSpacing ?? ListenProtocol.defaultLineSpacing)
         if let path = progressStore.lastBookPath(), !path.isEmpty {
             self.recentBookURL = URL(fileURLWithPath: path)
         }
@@ -194,6 +211,56 @@ final class AudiobookPlayerModel: ObservableObject {
         for (command, target) in remoteTargets {
             command.removeTarget(target)
         }
+    }
+
+    /* ---- 墨水屏排版 / E-ink layout ---- */
+
+    /// 只接受范围内的字号，并对齐 4 px 步进；越界恢复 48。
+    /// Accept an in-range font size snapped to the 4 px step; out-of-range falls back to 48.
+    private static func normalizedFontPx(_ px: Int) -> Int {
+        guard px >= ListenProtocol.minFontPx, px <= ListenProtocol.maxFontPx else {
+            return ListenProtocol.defaultFontPx
+        }
+        let step = ListenProtocol.fontPxStep
+        let steps = (px - ListenProtocol.minFontPx + step / 2) / step
+        return min(ListenProtocol.minFontPx + steps * step, ListenProtocol.maxFontPx)
+    }
+
+    /// 行距只接受 120...220，越界恢复 150。/ Accept line spacing within 120...220, otherwise 150.
+    private static func normalizedLineSpacing(_ percent: Int) -> Int {
+        percent >= ListenProtocol.minLineSpacing && percent <= ListenProtocol.maxLineSpacing
+            ? percent : ListenProtocol.defaultLineSpacing
+    }
+
+    /// 更新墨水屏字号或行距并持久化；已连接时立即下发，未连接则等连上后自动同步。
+    /// Update and persist the e-ink font size or line spacing; send at once when connected,
+    /// otherwise the next connection pushes it automatically.
+    func setDeviceLayout(fontPx: Int? = nil, lineSpacing: Int? = nil) {
+        var changed = false
+        if let fontPx {
+            let value = Self.normalizedFontPx(fontPx)
+            if value != deviceFontPx {
+                deviceFontPx = value
+                changed = true
+            }
+        }
+        if let lineSpacing {
+            let value = Self.normalizedLineSpacing(lineSpacing)
+            if value != deviceLineSpacing {
+                deviceLineSpacing = value
+                changed = true
+            }
+        }
+        if changed { sendDeviceLayout() }
+    }
+
+    /// 把当前排版偏好发给设备；未连接时什么也不做。
+    /// Push the current layout preference to the device; a no-op while disconnected.
+    private func sendDeviceLayout() {
+        guard let client, isConnected else { return }
+        let fontPx = deviceFontPx
+        let lineSpacing = deviceLineSpacing
+        Task { try? await client.sendLayout(fontPx: fontPx, lineSpacing: lineSpacing) }
     }
 
     /* ---- 打开书籍 / Opening a book ---- */
@@ -784,6 +851,7 @@ final class AudiobookPlayerModel: ObservableObject {
         connection = state
         guard case .connected = state else { return }
         synchronizeChapter()
+        sendDeviceLayout()
     }
 
     private func deviceEvent(_ event: ListenServerEvent, generation: Int) {
@@ -843,6 +911,7 @@ final class AudiobookPlayerModel: ObservableObject {
                 self.chapterSeq = response.sequence
                 self.deviceChapterID = chapter.chapterID
                 self.lastError = nil
+                self.sendDeviceLayout()
                 self.sendState(force: true)
             } catch {
                 guard let self, self.syncGeneration == generation else { return }

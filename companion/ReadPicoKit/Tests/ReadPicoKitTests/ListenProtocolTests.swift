@@ -179,6 +179,26 @@ final class ListenProtocolTests: XCTestCase {
         XCTAssertEqual(object["position_ms"] as? Int, 1200)
     }
 
+    func testLayoutMessageEncodesContractKeysAndOmitsUnsetFields() throws {
+        let fontOnly = try ListenProtocol.text(ListenLayoutMessage(fontPx: 52))
+        let fontObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(fontOnly.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(fontObject["t"] as? String, "layout")
+        XCTAssertEqual(fontObject["font_px"] as? Int, 52)
+        XCTAssertNil(fontObject["line_spacing"])
+
+        let both = try ListenProtocol.text(ListenLayoutMessage(fontPx: 48, lineSpacing: 175))
+        let bothObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(both.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(bothObject["font_px"] as? Int, 48)
+        XCTAssertEqual(bothObject["line_spacing"] as? Int, 175)
+
+        let decoded = try JSONDecoder().decode(ListenLayoutMessage.self, from: Data(both.utf8))
+        XCTAssertEqual(decoded, ListenLayoutMessage(fontPx: 48, lineSpacing: 175))
+    }
+
     func testListenStatusDecodesFromState() throws {
         let json = """
         {"protocol":1,"page":"listen","mode":"sta","ready":true,"ssid":"Home","ip":"192.168.1.5",

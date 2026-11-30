@@ -41,6 +41,10 @@ void app_settings_set_pickup_wake(bool on);
 uint8_t app_settings_book_px(void);
 /// 无效字号恢复 48。/ Invalid sizes fall back to 48.
 void app_settings_set_book_px(uint8_t px);
+/// 阅读行距百分比，120..220，默认 150。/ Reading line spacing percent, 120..220, initially 150.
+uint8_t app_settings_book_line_spacing(void);
+/// 越界值夹紧到 120..220。/ Out-of-range values clamp to 120..220.
+void app_settings_set_book_line_spacing(uint8_t percent);
 /// 实验性晃动翻页，默认关闭。/ Experimental shake page turn, off by default.
 bool app_settings_book_shake(void);
 /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.

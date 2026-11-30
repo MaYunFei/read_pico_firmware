@@ -49,6 +49,20 @@ int main(void) {
     assert(book_layout_build(text, strlen(text), r, 10));
     assert(book_layout_page_count() == 3);
     assert(book_layout_page_start_offset(1) == 12);
+    // 行距默认 150，与旧行高一致；放大行距后页数增加，越界夹紧。
+    // Line spacing defaults to 150 like the old row height; a larger value adds pages and out-of-range values clamp.
+    assert(book_layout_line_spacing() == 150);
+    book_layout_set_line_spacing(200);
+    assert(book_layout_line_spacing() == 200);
+    assert(book_layout_build(text, strlen(text), r, 10));
+    assert(book_layout_page_count() == 5);
+    book_layout_set_line_spacing(1);
+    assert(book_layout_line_spacing() == 120);
+    book_layout_set_line_spacing(999);
+    assert(book_layout_line_spacing() == 220);
+    book_layout_set_line_spacing(150);
+    assert(book_layout_build(text, strlen(text), r, 10));
+    assert(book_layout_page_count() == 3);
     assert(book_layout_page_for_offset(11) == 0);
     assert(book_layout_page_for_offset(12) == 1);
     assert(book_layout_page_for_offset(999) == 2);

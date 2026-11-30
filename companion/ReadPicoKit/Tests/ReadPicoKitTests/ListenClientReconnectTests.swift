@@ -184,6 +184,25 @@ final class ListenClientReconnectTests: XCTestCase {
         XCTAssertTrue(states.allSatisfy { $0.contains("\"sentence\":7") })
     }
 
+    func testSendLayoutWritesOneContractFrame() async throws {
+        let factory = SocketFactory(mode: .hold)
+        let client = ListenClient(transportFactory: { _ in factory.make() })
+        try await client.connect(host: "127.0.0.1:9", reconnect: .disabled, onEvent: { _ in })
+
+        try await client.sendLayout(fontPx: 52, lineSpacing: 175)
+        // 两个字段都为空时什么也不发。/ Nothing is sent when both fields are nil.
+        try await client.sendLayout()
+        await client.close()
+
+        let frames = factory.sent.current.filter { $0.contains("\"t\":\"layout\"") }
+        XCTAssertEqual(frames.count, 1)
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(try XCTUnwrap(frames.first).utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(object["font_px"] as? Int, 52)
+        XCTAssertEqual(object["line_spacing"] as? Int, 175)
+    }
+
     func testInvalidHostThrows() async {
         let client = ListenClient(transportFactory: { _ in
             XCTFail("no socket should be created for an invalid host")

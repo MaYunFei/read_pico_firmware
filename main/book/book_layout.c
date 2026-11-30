@@ -20,6 +20,9 @@
 
 #define PAGE_MAX 4096u
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define LINE_SPACING_MIN 120
+#define LINE_SPACING_MAX 220
+#define LINE_SPACING_DEFAULT 150
 
 static const char* s_text;
 static size_t s_len;
@@ -29,12 +32,25 @@ static size_t s_capacity;
 static char* s_line;
 static EpdRect s_rect;
 static int s_px;
+static int s_line_spacing = LINE_SPACING_DEFAULT;
 static size_t s_scan;
 static int64_t s_used;
 static bool s_complete;
 
 static const blk_t* s_blocks;
 static size_t s_block_count;
+
+// 行距是全局排版参数，释放布局不重置；默认 150 与原写法 px + px / 2 完全一致。
+// Line spacing is a global layout parameter and survives free; the 150 default equals the old px + px / 2.
+static int line_height(int px) { return (int)((int64_t)px * s_line_spacing / 100); }
+
+void book_layout_set_line_spacing(int percent) {
+    if (percent < LINE_SPACING_MIN) percent = LINE_SPACING_MIN;
+    if (percent > LINE_SPACING_MAX) percent = LINE_SPACING_MAX;
+    s_line_spacing = percent;
+}
+
+int book_layout_line_spacing(void) { return s_line_spacing; }
 
 // 块表是有序字节区间，二分查找当前行样式。/ Blocks are ordered byte ranges; binary-search the line style.
 static const blk_t* block_at(size_t off) {
@@ -59,7 +75,7 @@ static void image_size(const blk_t* block, int* width, int* height) {
 static int row_height(const blk_t* block, int px) {
     if (block && block->image) { int width, height; image_size(block, &width, &height); return height; }
     if (block && block->image_src) return 2 * s_px < s_rect.height ? 2 * s_px : s_rect.height;
-    return px + px / 2;
+    return line_height(px);
 }
 static EpdRect placeholder_rect(EpdRect body, int top, int height) {
     int pad = body.width > 24 && height > 16 ? 8 : 0;
@@ -187,8 +203,8 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
     if ((!utf8 && len) || len == SIZE_MAX || px <= 0 || px > INT_MAX / 3 ||
         rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
         rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
-    int line_height = px + px / 2;
-    if (line_height > rect.height) return false;
+    int row = line_height(px);
+    if (row > rect.height) return false;
     for (size_t off = 0; off < len;) {
         size_t n = codepoint_size(utf8 + off, len - off);
         if (!n) return false;

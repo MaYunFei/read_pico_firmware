@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：听书客户端。HTTP 上传一章，WebSocket 收 hello/ready/error/pong 与反向
- * tap/control，并发送 state/ping；可选指数退避自动重连、连接状态回调与最近一次
+ * tap/control，并发送 state/ping/layout；可选指数退避自动重连、连接状态回调与最近一次
  * state 的补发。CLI（M5-A）与 Mac 播放器（M5-B）共用。
  *
  * English: Listen client. Uploads one chapter over HTTP, receives hello/ready/error/pong
- * and reverse tap/control over WebSocket, and sends state/ping, with optional
+ * and reverse tap/control over WebSocket, and sends state/ping/layout, with optional
  * exponential-backoff reconnection, connection callbacks and replay of the last state.
  * Shared by the CLI (M5-A) and the Mac player (M5-B).
  *
@@ -212,6 +212,20 @@ public actor ListenClient {
     public func send(state: ListenStateMessage) async throws {
         lastState = state
         try await writeState(state)
+    }
+
+    /// 发送墨水屏排版；两个字段都为 nil 时不发，未连接抛错。
+    /// Send an e-ink layout change; nothing is sent when both fields are nil, and a closed socket throws.
+    public func sendLayout(fontPx: Int? = nil, lineSpacing: Int? = nil) async throws {
+        guard fontPx != nil || lineSpacing != nil else { return }
+        guard isConnected, let socket = transport else { throw ListenError.notConnected }
+        let text = try ListenProtocol.text(ListenLayoutMessage(fontPx: fontPx, lineSpacing: lineSpacing))
+        do {
+            try await socket.send(text: text)
+        } catch {
+            drop(socket: socket, reason: error.localizedDescription)
+            throw ListenError.transport(error.localizedDescription)
+        }
     }
 
     public func sendPing() async throws {

@@ -50,3 +50,9 @@ size_t book_layout_page_for_offset(size_t off);
 /// 返回页首偏移；已完成页数索引是待排页起点（完成后为文本末尾），更大索引返回文本长度。
 /// Return a page start; index equal to completed count marks the pending page (EOF when complete), larger indexes return text length.
 size_t book_layout_page_start_offset(size_t page);
+
+/// 设置行距百分比，120..220 之外夹紧；默认 150 与旧行高完全一致。
+/// Set the line-spacing percentage, clamped to 120..220; the 150 default matches the old row height exactly.
+void book_layout_set_line_spacing(int percent);
+/// 返回当前行距百分比。/ Return the current line-spacing percentage.
+int book_layout_line_spacing(void);

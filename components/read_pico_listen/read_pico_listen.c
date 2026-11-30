@@ -6,7 +6,7 @@
  * （二合一无线屏幕与画布共用 80 端口）。esp_http_server 提供章节上传与一个小
  * 消息 WebSocket；挂载模式只注册 /listen/chapter 与 WS /listen，/state 由宿主
  * 统一输出。章节正文走 HTTP 二进制正文并交给 sink；WebSocket 只承载
- * state/ping/tap/control/ready/error/pong。反向发送经 httpd_queue_work 回到
+ * state/ping/tap/control/layout/ready/error/pong。反向发送经 httpd_queue_work 回到
  * httpd 线程，避免跨任务写 socket。
  *
  * English: Listen transport implementation. It can bring up networking and HTTP on
@@ -14,8 +14,8 @@
  * shares port 80 with canvas). esp_http_server serves chapter upload and a
  * small-message WebSocket; attach mode registers only /listen/chapter and WS
  * /listen, while the host serves /state. Chapter text travels as an HTTP binary
- * body into the sink; the WebSocket only carries state/ping/tap/control/ready/
- * error/pong. Reverse sends go through httpd_queue_work so socket writes stay on
+ * body into the sink; the WebSocket only carries state/ping/tap/control/layout/
+ * ready/error/pong. Reverse sends go through httpd_queue_work so socket writes stay on
  * the httpd thread.
  *
  * 冻结：不排版、不绘制、不读写文件或凭据；单章正文不超过 256 KiB。
@@ -43,6 +43,12 @@ static const char* TAG = "listen";
 #define LISTEN_CTRL_ACTION_MAX 32
 #define LISTEN_CTRL_CODE_MAX 32
 #define LISTEN_CTRL_MESSAGE_MAX 128
+// 布局消息的合法范围，与固件听书页的字号/行距档位一致。
+// Ranges for layout messages, matching the firmware listen page.
+#define LISTEN_FONT_PX_MIN 32
+#define LISTEN_FONT_PX_MAX 64
+#define LISTEN_LINE_SPACING_MIN 120
+#define LISTEN_LINE_SPACING_MAX 220
 
 typedef struct send_work_s {
     struct send_work_s* next;
@@ -83,6 +89,9 @@ static struct {
     int64_t last_ms;
     int64_t last_upload_ms;
     esp_err_t last_error;
+    uint8_t font_px;
+    uint8_t line_spacing;
+    uint32_t layout_seq;
 } s_state;
 
 // 状态快照：锁内复制，锁外拼 JSON / 发帧。
@@ -348,6 +357,13 @@ void read_pico_listen_notify_error(unsigned chapter_seq, const char* code, const
     if (connected) queue_json(json_error(chapter_seq, code, message), fd, gen, false);
 }
 
+void read_pico_listen_note_layout(uint8_t font_px, uint8_t line_spacing) {
+    lock_state();
+    s_state.font_px = font_px;
+    s_state.line_spacing = line_spacing;
+    unlock_state();
+}
+
 // 直接在当前 handler 里发 hello；同一 httpd 线程，保证先于 pong。
 // Send hello from the current handler; the same httpd thread guarantees it precedes pong.
 static bool send_hello_direct(httpd_req_t* req) {
@@ -399,6 +415,24 @@ static void apply_state_message(const char* chapter_id, bool has_seq, unsigned s
             s_state.pending_playing = playing;
         }
     }
+    unlock_state();
+}
+
+// 应用客户端的 `layout`：只接受合法字段，至少命中一个才递增 layout_seq。
+// Apply a client `layout`: accept valid fields only and bump layout_seq when at least one applies.
+static void apply_layout_message(const cJSON* root) {
+    const cJSON* font = cJSON_GetObjectItemCaseSensitive(root, "font_px");
+    const cJSON* spacing = cJSON_GetObjectItemCaseSensitive(root, "line_spacing");
+    bool have_font = cJSON_IsNumber(font) && font->valuedouble >= LISTEN_FONT_PX_MIN &&
+                     font->valuedouble <= LISTEN_FONT_PX_MAX;
+    bool have_spacing = cJSON_IsNumber(spacing) && spacing->valuedouble >= LISTEN_LINE_SPACING_MIN &&
+                        spacing->valuedouble <= LISTEN_LINE_SPACING_MAX;
+    if (!have_font && !have_spacing) return;
+
+    lock_state();
+    if (have_font) s_state.font_px = (uint8_t)font->valuedouble;
+    if (have_spacing) s_state.line_spacing = (uint8_t)spacing->valuedouble;
+    s_state.layout_seq++;
     unlock_state();
 }
 
@@ -465,6 +499,8 @@ static esp_err_t ws_handler(httpd_req_t* req) {
             apply_state_message(cJSON_IsString(id) ? id->valuestring : NULL, has_seq, seq_value,
                                 (unsigned)sent->valuedouble, playing);
         }
+    } else if (strcmp(type->valuestring, "layout") == 0) {
+        apply_layout_message(root);
     }
     cJSON_Delete(root);
     return ESP_OK;
@@ -538,6 +574,9 @@ static esp_err_t state_handler(httpd_req_t* req) {
         cJSON_AddNumberToObject(listen, "sentence", status.sentence);
         cJSON_AddNumberToObject(listen, "sentences", status.sentences);
         cJSON_AddBoolToObject(listen, "playing", status.playing);
+        cJSON_AddNumberToObject(listen, "font_px", status.font_px);
+        cJSON_AddNumberToObject(listen, "line_spacing", status.line_spacing);
+        cJSON_AddNumberToObject(listen, "layout_seq", status.layout_seq);
     }
 
     char* body = cJSON_PrintUnformatted(json);
@@ -715,6 +754,9 @@ void read_pico_listen_get_status(read_pico_listen_status_t* out) {
     out->sentence = s_state.sentence;
     out->sentences = s_state.sentences;
     out->playing = s_state.playing;
+    out->font_px = s_state.font_px;
+    out->line_spacing = s_state.line_spacing;
+    out->layout_seq = s_state.layout_seq;
     out->last_rx_ms = s_state.last_rx_ms;
     out->chapters = s_state.chapters;
     out->failures = s_state.failures;

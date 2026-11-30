@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-30
 
+- 手机 / Mac 遥控墨水屏排版（M10）：配套端 iOS `Aa` 排版面板与 Mac 投屏面板新增「墨水屏排版」，可切换行距（紧凑 1.3× / 标准 1.5× / 宽松 1.75×）与字号（32–64 px）；投屏时经 WebSocket `layout` 消息实时下发，设备按当前朗读句重排并整页刷新，未投屏时保存在本机、连上后自动生效。设备端行距与字号写入 NVS，重启后保持；普通阅读页仍使用默认 150% 行距。
+  Remote e-ink typography from phone / Mac (M10): the iOS `Aa` type sheet and the Mac cast panel add “e-ink typography” with line spacing (compact 1.3× / standard 1.5× / loose 1.75×) and font size (32–64 px); while casting they are sent over the WebSocket `layout` message and the device re-lays out from the current sentence and repaints, while offline choices persist locally and apply on the next connection. The device stores spacing and size in NVS across reboots, and ordinary reading pages keep the default 150% spacing.
+
 - 无线屏幕二合一（M8）：设备端将「画布」与「听书」合并为统一页面「无线屏幕」（菜单保留 1 项，移除独立 `app_listen` 入口）。单一 80 端口 HTTP/WS 服务同时监听 `POST /image`、`POST /listen/chapter`、`WS /listen` 与统一 `GET /state`（双协议头且始终含 `listen` 对象）；推图/看板自动切画布模式，投屏听书自动切全屏沉浸跟读模式，并共用页内扫描配网、AP 热点回退与防空闲休眠。
   Wireless Screen 2-in-1 (M8): merge the device Canvas and Listen pages into one unified “Wireless Screen” entry (removing the separate `app_listen` menu item). One HTTP/WS server on port 80 handles `POST /image`, `POST /listen/chapter`, `WS /listen` and a unified `GET /state` (carrying both protocol headers and always including the `listen` object); pushing an image/board switches to Canvas mode and casting a chapter switches to full-screen Listen mode, sharing in-place WiFi provisioning, AP fallback and idle-sleep prevention.
 

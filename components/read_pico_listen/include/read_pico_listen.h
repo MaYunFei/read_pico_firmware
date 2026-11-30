@@ -98,6 +98,12 @@ typedef struct {
     unsigned sentence;             ///< 当前句（0 基）/ Current sentence, zero-based
     unsigned sentences;            ///< 本章句子数 / Sentences in the chapter
     bool playing;                  ///< 播放端报告正在播放 / The player reports playing
+    /// 客户端设置的字号 px，0 表示尚未设置 / Client-set font size in px, 0 when unset.
+    uint8_t font_px;
+    /// 客户端设置的行距百分比，0 表示尚未设置 / Client-set line-spacing percent, 0 when unset.
+    uint8_t line_spacing;
+    /// 已应用的客户端布局消息数 / Applied client `layout` messages.
+    uint32_t layout_seq;
     int64_t last_rx_ms;            ///< 最近收到上传/WS 消息的开机毫秒数，0 表示没有 / Boot ms of the last upload/WS message, 0 if none
     unsigned chapters;             ///< 成功接收的章节数 / Accepted chapters
     unsigned failures;             ///< 被拒绝的章节数 / Rejected chapters
@@ -142,6 +148,9 @@ bool read_pico_listen_send_control(const char* action);
 void read_pico_listen_notify_ready(unsigned chapter_seq, unsigned sentences);
 /// 页面排版失败后通知组件；组件按需发送 `error`。/ Tell the component layout failed; it sends `error` when possible.
 void read_pico_listen_notify_error(unsigned chapter_seq, const char* code, const char* message);
+/// 页面本地调整字号或行距后更新记录；不递增 layout_seq，也不发帧。
+/// Record a local page font/spacing change without bumping layout_seq or sending a frame.
+void read_pico_listen_note_layout(uint8_t font_px, uint8_t line_spacing);
 
 #ifdef __cplusplus
 }

@@ -228,11 +228,12 @@ struct ReaderView: View {
             .presentationDetents([.medium, .large])
         case .typeSettings:
             ReaderTypeSettingsPanel(
+                player: player,
                 themeRaw: $themeRaw,
                 fontSize: $fontSize,
                 lineSpacing: $lineSpacing
             )
-            .presentationDetents([.height(340)])
+            .presentationDetents([.height(480)])
             .presentationDragIndicator(.visible)
         case .cast:
             ReaderCastPanel(
@@ -1062,6 +1063,65 @@ struct ReaderSentenceFlowLayout: Layout {
     }
 }
 
+/* ---- 墨水屏排版 / E-ink layout ---- */
+
+/// 墨水屏行距三档与字号步进；改动经播放器实时下发，未投屏时等连接后自动同步。
+/// E-ink three spacing levels and a font step; changes go out live through the player and
+/// are pushed automatically after a later connection.
+private struct DeviceLayoutControls: View {
+    @ObservedObject var player: AudiobookPlayerModel
+    var captionColor: Color = .secondary
+    var valueColor: Color = .primary
+
+    private var spacingBinding: Binding<Int> {
+        Binding(get: { player.deviceLineSpacing },
+                set: { player.setDeviceLayout(lineSpacing: $0) })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("墨水屏排版")
+                .font(.caption)
+                .foregroundStyle(captionColor)
+            Picker("墨水屏行距", selection: spacingBinding) {
+                Text("紧凑 (1.3×)").tag(ListenProtocol.compactLineSpacing)
+                Text("标准 (1.5×)").tag(ListenProtocol.defaultLineSpacing)
+                Text("宽松 (1.75×)").tag(ListenProtocol.wideLineSpacing)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            HStack {
+                Text("字号")
+                    .font(.caption)
+                    .foregroundStyle(captionColor)
+                Spacer()
+                HStack(spacing: 14) {
+                    Button {
+                        player.setDeviceLayout(fontPx: player.deviceFontPx - ListenProtocol.fontPxStep)
+                    } label: {
+                        Text("A-").font(.system(size: 15, weight: .semibold))
+                    }
+                    .disabled(player.deviceFontPx <= ListenProtocol.minFontPx)
+                    Text("\(player.deviceFontPx) px")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(valueColor)
+                        .frame(width: 64)
+                    Button {
+                        player.setDeviceLayout(fontPx: player.deviceFontPx + ListenProtocol.fontPxStep)
+                    } label: {
+                        Text("A+").font(.system(size: 19, weight: .semibold))
+                    }
+                    .disabled(player.deviceFontPx >= ListenProtocol.maxFontPx)
+                }
+                .buttonStyle(.bordered)
+            }
+            Text(player.isConnected ? "改动会立即同步到设备" : "未投屏，连接后自动生效")
+                .font(.caption2)
+                .foregroundStyle(captionColor)
+        }
+    }
+}
+
 #if os(iOS)
 /* ---- iOS 弹层 / iOS sheets ---- */
 
@@ -1080,6 +1140,7 @@ enum ReaderIOSSheet: String, Identifiable {
 /// Aa 排版：主题、字号与行距，改动立即作用到正文。
 /// Aa type settings: theme, size and line spacing, applied to the body at once.
 private struct ReaderTypeSettingsPanel: View {
+    @ObservedObject var player: AudiobookPlayerModel
     @Binding var themeRaw: String
     @Binding var fontSize: Double
     @Binding var lineSpacing: Double
@@ -1147,6 +1208,12 @@ private struct ReaderTypeSettingsPanel: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
+
+            Divider()
+
+            DeviceLayoutControls(player: player,
+                                 captionColor: theme.secondary,
+                                 valueColor: theme.foreground)
 
             Spacer(minLength: 0)
         }
@@ -1721,6 +1788,10 @@ private struct ReaderCastPanel: View {
                     Button("断开") { player.disconnectDevice() }
                 }
             }
+
+            Divider()
+
+            DeviceLayoutControls(player: player)
 
             Text(player.connectionText)
                 .font(.caption2)

@@ -59,6 +59,9 @@ static const char* TAG_LISTEN = "listen_page";
 
 #define LISTEN_PX_MIN 36
 #define LISTEN_PX_MAX 72
+#define LISTEN_LINE_MIN 120
+#define LISTEN_LINE_MAX 220
+#define LISTEN_LINE_DEFAULT 150
 #define LISTEN_STATUS_H 52
 #define LISTEN_POLL_MS 1000
 #define LISTEN_TIMEOUT_MS 15000
@@ -140,6 +143,8 @@ static bool s_listen_started;
 static esp_err_t s_listen_error;
 static read_pico_listen_status_t s_listen_status;
 static int s_listen_px;
+static int s_listen_line_spacing = LISTEN_LINE_DEFAULT;
+static uint32_t s_seen_layout_seq;
 static size_t s_listen_page;
 static size_t s_sentence;
 static bool s_playing;
@@ -973,6 +978,50 @@ static size_t sentence_at(size_t offset) {
     return s_chapter.starts[lo] <= offset ? lo : SIZE_MAX;
 }
 
+// 客户端调整字号或行距：持久化后按朗读句（或当前页首）重排，并整页重绘。
+// A client font/spacing change: persist it, relayout from the spoken sentence (or page start) and repaint fully.
+static app_redraw_t apply_client_layout(const read_pico_listen_status_t* next) {
+    bool changed = false;
+    if (next->font_px) {
+        int px = next->font_px < LISTEN_PX_MIN ? LISTEN_PX_MIN
+               : next->font_px > LISTEN_PX_MAX ? LISTEN_PX_MAX : next->font_px;
+        // 字号档位是 36..72、步长 4；客户端可能发来其他值。
+        // Font sizes step by 4 from 36 to 72; a client may send anything else.
+        px = LISTEN_PX_MIN + (px - LISTEN_PX_MIN + 2) / 4 * 4;
+        if (px != s_listen_px) {
+            s_listen_px = px;
+            app_settings_set_book_px((uint8_t)px);
+            changed = true;
+        }
+    }
+    if (next->line_spacing) {
+        int spacing = next->line_spacing < LISTEN_LINE_MIN ? LISTEN_LINE_MIN
+                    : next->line_spacing > LISTEN_LINE_MAX ? LISTEN_LINE_MAX : next->line_spacing;
+        if (spacing != s_listen_line_spacing) {
+            s_listen_line_spacing = spacing;
+            app_settings_set_book_line_spacing((uint8_t)spacing);
+            changed = true;
+        }
+    }
+    if (!changed) return APP_REDRAW_NONE;
+
+    book_layout_set_line_spacing(s_listen_line_spacing);
+    if (!s_chapter.text) return APP_REDRAW_NONE;
+
+    size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_listen_page) : 0;
+    size_t start = 0, end = 0;
+    if (sentence_range(&start, &end)) offset = start;
+    if (book_layout_build(s_chapter.text, s_chapter.text_len, reading_rect(), s_listen_px)) {
+        s_listen_page = book_layout_page_for_offset(offset);
+        s_layout_failed = false;
+    } else {
+        s_layout_failed = true;
+        s_toolbar = false;
+    }
+    update_page_cache();
+    return APP_REDRAW_FULL;
+}
+
 static app_redraw_t paint_area(app_ctx_t* ctx, EpdRect area) {
     // 先按最新状态重画整帧，再只推 area，其余像素保持不变。
     // Repaint the whole frame with the latest state, then push area only and leave other pixels alone.
@@ -993,12 +1042,20 @@ static app_redraw_t apply_state(app_ctx_t* ctx, unsigned sentence, bool playing,
     size_t new_start = 0, new_end = 0;
     EpdRect new_area = {0};
     bool has_range = sentence_range(&new_start, &new_end);
-    if (s_follow && has_range && book_layout_page_count()) {
+    if (has_range && book_layout_page_count()) {
         size_t target = book_layout_page_for_offset(new_start);
         if (target != s_listen_page) {
-            s_listen_page = target;
-            update_page_cache();
-            return s_toolbar ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+            // 只有跟随模式才自动翻页；手动翻页浏览时留在原页。
+            // Auto page only while following; manual browsing stays on its page.
+            if (s_follow) {
+                s_listen_page = target;
+                update_page_cache();
+                return s_toolbar ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+            }
+        } else if (!s_follow) {
+            // 朗读句回到当前页时恢复跟随；随后的局部刷新会去掉“点此回去”并高亮该句。
+            // The reading sentence is back on this page: resume following; the area refresh below clears the hint and highlights it.
+            s_follow = true;
         }
     }
     // 工具条打开时不局部刷新，收起时整页重绘最新状态。
@@ -1023,8 +1080,12 @@ static app_redraw_t listen_turn_page(int dir) {
     else if (dir < 0 && s_listen_page) target = s_listen_page - 1;
     if (target == s_listen_page) return APP_REDRAW_NONE;
     s_listen_page = target;
-    s_follow = false;
     s_toolbar = false;
+    // 手动翻到朗读句所在页时恢复跟随，否则停在手动浏览状态。
+    // Turning onto the page holding the reading sentence resumes following; otherwise stay in manual browsing.
+    s_follow = s_chapter.text && s_chapter.count && s_sentence < s_chapter.count &&
+               book_layout_page_count() &&
+               book_layout_page_for_offset(s_chapter.starts[s_sentence]) == target;
     update_page_cache();
     return APP_REDRAW_PAGE;
 }
@@ -1040,6 +1101,7 @@ static app_redraw_t change_px(int delta) {
     size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_listen_page) : 0;
     s_listen_px = next;
     app_settings_set_book_px((uint8_t)s_listen_px);
+    read_pico_listen_note_layout((uint8_t)s_listen_px, (uint8_t)s_listen_line_spacing);
     if (book_layout_build(s_chapter.text, s_chapter.text_len, reading_rect(), s_listen_px)) {
         s_listen_page = book_layout_page_for_offset(offset);
         s_layout_failed = false;
@@ -1306,6 +1368,7 @@ static void listen_reset(void) {
     s_listen_error = ESP_OK;
     memset(&s_listen_status, 0, sizeof(s_listen_status));
     s_listen_page = s_sentence = 0;
+    s_seen_layout_seq = 0;
     s_playing = s_follow = s_text_ready = s_connected = s_timeout = false;
     s_layout_failed = false;
     s_toolbar = false;
@@ -1340,6 +1403,10 @@ static void canvas_enter(app_ctx_t* ctx) {
     listen_reset();
     s_listen_px = app_settings_book_px();
     if (s_listen_px < LISTEN_PX_MIN || s_listen_px > LISTEN_PX_MAX) s_listen_px = 48;
+    s_listen_line_spacing = app_settings_book_line_spacing();
+    if (s_listen_line_spacing < LISTEN_LINE_MIN || s_listen_line_spacing > LISTEN_LINE_MAX)
+        s_listen_line_spacing = LISTEN_LINE_DEFAULT;
+    book_layout_set_line_spacing(s_listen_line_spacing);
     s_follow = true;
 
     // 只在开机后的首次进页恢复；之后从菜单进出仍先显示状态页。多页只恢复收到时带保留的那一页。
@@ -1363,6 +1430,9 @@ static void canvas_exit(app_ctx_t* ctx) {
     // Stop first: canvas stop tears down HTTP and detaches listen routes before text and layout are freed.
     read_pico_canvas_stop();
     book_layout_free();
+    // 其他页面沿用默认行距，不继承听书页的选择。
+    // Other pages keep the default spacing and never inherit the listen page choice.
+    book_layout_set_line_spacing(LISTEN_LINE_DEFAULT);
     chapter_free(&s_chapter);
     chapter_free(&s_pending);
     s_pending_ready = false;
@@ -1457,6 +1527,15 @@ static app_redraw_t listen_tick_ui(app_ctx_t* ctx, app_redraw_t redraw) {
                            strcmp(next.url, s_listen_status.url) != 0 ||
                            strcmp(next.wifi_ssid, s_listen_status.wifi_ssid) != 0;
     s_listen_status = next;
+
+    // 客户端布局消息：先应用到正文与设置，再把夹紧后的值回写组件记录。
+    // Client layout message: apply to text and settings, then report the clamped values back to the component.
+    if (next.layout_seq != s_seen_layout_seq) {
+        s_seen_layout_seq = next.layout_seq;
+        app_redraw_t applied = apply_client_layout(&next);
+        if (applied != APP_REDRAW_NONE) redraw = applied;
+        read_pico_listen_note_layout((uint8_t)s_listen_px, (uint8_t)s_listen_line_spacing);
+    }
 
     // 字体路径变化或卡失效后重建；保留当前页起点。跟读页按全屏矩形重排。
     // Rebuild after a font path change or media loss, keeping the current page start; the reading layout uses the full-height rect.

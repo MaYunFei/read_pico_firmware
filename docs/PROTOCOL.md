@@ -272,6 +272,8 @@ readpico-canvas dashboard board.json --render --page 2 --preview page2.png
   New endpoints, content types or headers are compatible additions; changing existing semantics bumps the version. M3 adds the 1bpp content type, `X-Canvas-Persist` and device-side scaling while PNG keeps its original meaning. M4.6 adds the optional `X-Canvas-Pages` / `X-Canvas-Page` headers and `page_count` / `page_index` in `/state`; requests without page headers behave exactly as in M3, and the version stays 1.
 - M5 新增听书页与 listen v1：`POST /listen/chapter`、WebSocket `/listen`、`/state` 的 `listen` 对象；画布端点与语义不变，版本号仍为 1，见第 7 节。WebSocket 增量帧仍在计划中。
   M5 adds the Listen page and listen v1: `POST /listen/chapter`, the `/listen` WebSocket and the `listen` object in `/state`; canvas endpoints and semantics are unchanged and the version stays 1 (see section 7). WebSocket incremental frames remain planned.
+- M10 在 WS `/listen` 新增 `layout` 下行消息与 `listen` 对象的 `font_px` / `line_spacing` / `layout_seq`；旧客户端不发该消息时行为完全不变，版本号仍为 1。
+  M10 adds the `layout` message on WS `/listen` and `font_px` / `line_spacing` / `layout_seq` in the `listen` object; clients that never send it see no change, and the version stays 1.
 
 ---
 
@@ -309,6 +311,9 @@ On the merged Wireless screen one address serves both modes: `page` is `"canvas"
 | `sentence` | number | 当前句，0 基 / current sentence, zero-based |
 | `sentences` | number | 本章句子数 / sentences in this chapter |
 | `playing` | bool | 播放端报告正在播放 / the player reports playing |
+| `font_px` | number | 设备端字号 px，0 表示尚未设置 / device font size in px, 0 when unset |
+| `line_spacing` | number | 设备端行距百分比，0 表示尚未设置 / device line-spacing percent, 0 when unset |
+| `layout_seq` | number | 已应用的 `layout` 消息数 / applied `layout` messages |
 
 ```json
 {"protocol":1,"page":"listen","mode":"sta","ready":true,"mdns":true,
@@ -316,7 +321,8 @@ On the merged Wireless screen one address serves both modes: `page` is `"canvas"
  "width":684,"height":1216,"page_count":9,"page_index":1,
  "frames":1,"failures":0,"last_ms":12,"last_upload_ms":123456,"uptime_ms":500000,
  "listen":{"connected":true,"chapter_id":"ch04","chapter_index":4,"chapter_total":52,
-           "chapter_seq":3,"text_ready":true,"sentence":37,"sentences":102,"playing":true}}
+           "chapter_seq":3,"text_ready":true,"sentence":37,"sentences":102,"playing":true,
+           "font_px":48,"line_spacing":150,"layout_seq":1}}
 ```
 
 ### 7.2 `POST /listen/chapter`：上传一章
@@ -400,6 +406,7 @@ ok <text_len> <sentence_count> accepted
 ```json
 {"t":"state","chapter_id":"ch04","chapter_seq":3,"sentence":37,"playing":true,"position_ms":123456}
 {"t":"ping"}
+{"t":"layout","font_px":48,"line_spacing":150}
 ```
 
 - `chapter_seq` 可选；有值时须与已接收的章节匹配，缺省时按 `chapter_id` 匹配。不匹配的 `state` 忽略。
@@ -408,6 +415,8 @@ ok <text_len> <sentence_count> accepted
   If layout has not finished, the device keeps the latest `state` and applies it after `ready`.
 - 播放端应在换句、播放/暂停、seek 与换章时发送 `state`，并至少每 5 秒发一次 `ping` 或 `state` 作为心跳。
   Send `state` on sentence changes, play/pause, seeks and chapter changes, and send a `ping` or `state` at least every 5 seconds as a heartbeat.
+- `layout` 调整墨水屏排版：`font_px` 可选，32..64；`line_spacing` 可选，120..220。至少一个字段合法才生效；设备立即按当前朗读句重排并整页刷新，同时写入 NVS，重连后仍保持。越界字段忽略，字号最终夹紧到设备支持的 36..72 档位。每次生效都会递增 `GET /state` 的 `listen.layout_seq`。
+  `layout` changes the e-ink layout: `font_px` is optional, 32..64; `line_spacing` is optional, 120..220. At least one valid field is required; the device re-lays out from the current sentence, repaints the page and stores the choice in NVS so it survives reconnects. Out-of-range fields are ignored, and the font size is finally clamped to the device's 36..72 range. Each applied message increments `listen.layout_seq` in `GET /state`.
 
 设备 → 播放端 / device to player:
 
@@ -443,6 +452,7 @@ After a disconnect the device keeps the last text and shows disconnected in the 
 | 点正文句子 / tap a sentence | 发 `tap N`，恢复跟随；高亮等下一次 `state` / send `tap N` and follow again; the highlight moves on the next `state` |
 | KEY2 或页脚播放按钮 / KEY2 or the footer play button | 发 `control toggle` / send `control toggle` |
 | 页脚“重绘” / the footer redraw button | 整屏 GC16 / full-screen GC16 |
+| `layout` 字号或行距 / font or spacing change | 按当前朗读句重排、整页刷新并写入 NVS / relayout from the current sentence, repaint the page and store it in NVS |
 
 进页沿用「无线屏幕」的网络策略：已保存 WiFi 优先，未配网回退设备热点并支持页内配网。停留期间不自动休眠。
 The page follows the Wireless screen's network policy: saved WiFi first, hotspot fallback when unprovisioned, with in-page provisioning. Idle auto-sleep does not run while the page is current.

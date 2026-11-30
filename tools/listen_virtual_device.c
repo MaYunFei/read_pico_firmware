@@ -53,6 +53,9 @@
 
 #define LISTEN_PX_MIN 36
 #define LISTEN_PX_MAX 72
+#define LISTEN_LINE_MIN 120
+#define LISTEN_LINE_MAX 220
+#define LISTEN_LINE_DEFAULT 150
 #define LISTEN_STATUS_H 52
 
 // 跟读布局从顶边 24 起步，让正文占满标题与底栏之间的整块高度。
@@ -456,6 +459,7 @@ static pthread_mutex_t s_state_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t s_fb[DEV_FB_BYTES];
 static chapter_t s_chapter;
 static int s_px = 48;
+static int s_line_spacing = LISTEN_LINE_DEFAULT;
 static size_t s_page;
 static size_t s_sentence;
 static bool s_playing;
@@ -1023,8 +1027,12 @@ static void turn_page(int dir) {
     else if (dir < 0 && s_page) target = s_page - 1;
     if (target == s_page) return;
     s_page = target;
-    s_follow = false;
     s_toolbar = false;
+    // 手动翻到朗读句所在页时恢复跟随，否则停在手动浏览状态。
+    // Turning onto the page holding the reading sentence resumes following; otherwise stay in manual browsing.
+    s_follow = s_chapter.text && s_chapter.count && s_sentence < s_chapter.count &&
+               book_layout_page_count() &&
+               book_layout_page_for_offset(s_chapter.starts[s_sentence]) == target;
 }
 
 // 字号步进：虚拟屏没有设置存储，重排后保持当前页起点。
@@ -1380,10 +1388,48 @@ static void apply_state_message(const char* json) {
     if (index > limit) index = limit;
     s_sentence = index;
     s_playing = playing;
-    if (s_follow && book_layout_page_count())
-        s_page = book_layout_page_for_offset(s_chapter.starts[index]);
+    if (book_layout_page_count()) {
+        size_t target = book_layout_page_for_offset(s_chapter.starts[index]);
+        // 朗读句回到当前页时恢复跟随。
+        // The reading sentence is back on this page: resume following.
+        if (s_follow) s_page = target;
+        else if (target == s_page) s_follow = true;
+    }
     // 工具条打开时不局部刷新，收起后整页重绘最新状态。
     // Do not repaint while the toolbar is open; closing it redraws the latest state.
+    if (!s_toolbar) render_locked();
+    pthread_mutex_unlock(&s_state_mu);
+}
+
+// 客户端 `layout`：虚拟屏没有设置存储，按页首重排后重绘。
+// A client `layout`: the virtual screen stores nothing, so relayout from the page start and repaint.
+static void apply_layout_message(const char* json) {
+    long font = 0, spacing = 0;
+    bool has_font = json_int(json, "font_px", &font) && font >= 32 && font <= 64;
+    bool has_spacing = json_int(json, "line_spacing", &spacing) &&
+                       spacing >= LISTEN_LINE_MIN && spacing <= LISTEN_LINE_MAX;
+    if (!has_font && !has_spacing) return;
+
+    pthread_mutex_lock(&s_state_mu);
+    size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_page) : 0;
+    if (has_font) {
+        int px = (int)font;
+        if (px < LISTEN_PX_MIN) px = LISTEN_PX_MIN;
+        if (px > LISTEN_PX_MAX) px = LISTEN_PX_MAX;
+        s_px = px;
+    }
+    if (has_spacing) {
+        s_line_spacing = (int)spacing;
+        book_layout_set_line_spacing(s_line_spacing);
+    }
+    if (s_chapter.text) {
+        if (book_layout_build(s_chapter.text, s_chapter.text_len, reading_rect(), s_px))
+            s_page = book_layout_page_for_offset(offset);
+        s_text_ready = book_layout_page_count() > 0;
+        if (!s_text_ready) s_toolbar = false;
+    }
+    // 工具条打开时不重绘，收起后由下一次状态刷新带出。
+    // Do not repaint while the toolbar is open; the next state refresh brings it in.
     if (!s_toolbar) render_locked();
     pthread_mutex_unlock(&s_state_mu);
 }
@@ -1395,6 +1441,8 @@ static void handle_ws_text(char* message) {
         ws_send_text("{\"t\":\"pong\"}");
     } else if (strcmp(type, "state") == 0) {
         apply_state_message(message);
+    } else if (strcmp(type, "layout") == 0) {
+        apply_layout_message(message);
     }
 }
 
@@ -1685,7 +1733,7 @@ static void* connection_main(void* arg) {
 
 static void usage(const char* argv0) {
     fprintf(stderr,
-            "用法 / usage: %s [--port <p>] [--font <ttf>] [--px <36..72>]\n"
+            "用法 / usage: %s [--port <p>] [--font <ttf>] [--px <36..72>] [--line-spacing <120..220>]\n"
             "默认端口 8080；默认字体 /System/Library/Fonts/Supplemental/Arial Unicode.ttf。\n"
             "Default port 8080; default font /System/Library/Fonts/Supplemental/Arial Unicode.ttf.\n",
             argv0);
@@ -1708,6 +1756,8 @@ int main(int argc, char** argv) {
             font_path = argv[++i];
         } else if (strcmp(argv[i], "--px") == 0 && i + 1 < argc) {
             s_px = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--line-spacing") == 0 && i + 1 < argc) {
+            s_line_spacing = atoi(argv[++i]);
         } else {
             usage(argv[0]);
             return 2;
@@ -1715,6 +1765,9 @@ int main(int argc, char** argv) {
     }
     if (s_px < LISTEN_PX_MIN) s_px = LISTEN_PX_MIN;
     if (s_px > LISTEN_PX_MAX) s_px = LISTEN_PX_MAX;
+    if (s_line_spacing < LISTEN_LINE_MIN) s_line_spacing = LISTEN_LINE_MIN;
+    if (s_line_spacing > LISTEN_LINE_MAX) s_line_spacing = LISTEN_LINE_MAX;
+    book_layout_set_line_spacing(s_line_spacing);
     if (!font_path) font_path = default_font();
     if (!load_font_file(font_path)) {
         fprintf(stderr, "无法加载字体 / cannot load font: %s\n", font_path);
@@ -1739,7 +1792,8 @@ int main(int argc, char** argv) {
     addr.sin_port = htons((uint16_t)port);
     if (bind(server, (struct sockaddr*)&addr, sizeof(addr)) != 0) { perror("bind"); return 1; }
     if (listen(server, 8) != 0) { perror("listen"); return 1; }
-    fprintf(stderr, "虚拟小纸屏 / virtual screen: %s (%dx%d, px=%d)\n", s_url, DEV_W, DEV_H, s_px);
+    fprintf(stderr, "虚拟小纸屏 / virtual screen: %s (%dx%d, px=%d, line-spacing=%d%%)\n",
+            s_url, DEV_W, DEV_H, s_px, s_line_spacing);
     fprintf(stderr, "字体 / font: %s\n", font_path);
     fflush(stderr);
 

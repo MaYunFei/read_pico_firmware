@@ -30,6 +30,17 @@ public enum ListenProtocol {
     public static let maxBookTitleBytes = 256
     public static let maxChapterIndex = 9999
     public static let maxFrameBytes = 4096
+    /// 设备听书页字号范围与步进，单位 px / device font size range and step in px.
+    public static let minFontPx = 32
+    public static let maxFontPx = 64
+    public static let fontPxStep = 4
+    public static let defaultFontPx = 48
+    /// 设备听书页行距范围与三档 / device line-spacing range and three levels.
+    public static let minLineSpacing = 120
+    public static let maxLineSpacing = 220
+    public static let defaultLineSpacing = 150
+    public static let compactLineSpacing = 130
+    public static let wideLineSpacing = 175
     public static let wireMagic: UInt32 = 0x314c_5052   // "RPL1" little-endian.
     public static let wireHeaderBytes = 24
 
@@ -279,6 +290,26 @@ public struct ListenStateMessage: Codable, Equatable, Sendable {
 public struct ListenPing: Codable, Equatable, Sendable {
     public let t: String
     public init() { t = "ping" }
+}
+
+/// 墨水屏排版调节；两个字段都可省略，设备忽略越界值。
+/// E-ink layout change; both fields are optional and the device ignores out-of-range values.
+public struct ListenLayoutMessage: Codable, Equatable, Sendable {
+    public let t: String
+    public let fontPx: Int?
+    public let lineSpacing: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case t
+        case fontPx = "font_px"
+        case lineSpacing = "line_spacing"
+    }
+
+    public init(t: String = "layout", fontPx: Int? = nil, lineSpacing: Int? = nil) {
+        self.t = t
+        self.fontPx = fontPx
+        self.lineSpacing = lineSpacing
+    }
 }
 
 public struct ListenPong: Codable, Equatable, Sendable {

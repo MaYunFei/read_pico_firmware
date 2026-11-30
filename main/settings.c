@@ -24,6 +24,7 @@
 #define NVS_KEY_BOOT "lboot"
 #define NVS_KEY_PICKUP "pickup"
 #define NVS_KEY_BOOK_PX "bk_px"
+#define NVS_KEY_BOOK_LSPACE "bk_lspace"
 #define NVS_KEY_BOOK_SHAKE "bk_shake"
 #define FONT_PATH_MAX 160
 
@@ -33,10 +34,19 @@ static uint8_t s_last_wake;
 static uint8_t s_last_boot;
 static bool s_pickup_wake;
 static uint8_t s_book_px = 48;
+static uint8_t s_book_line_spacing = 150;
 static bool s_book_shake;
 
 static uint8_t valid_book_px(uint8_t px) {
     return px >= 36 && px <= 72 && (px - 36) % 4 == 0 ? px : 48;
+}
+
+// 行距只在 120..220 内有效；越界按边界夹紧，读盘时越界恢复默认。
+// Line spacing is valid within 120..220; setters clamp and a bad stored value falls back to the default.
+static uint8_t clamp_book_line_spacing(uint8_t percent) {
+    if (percent < 120) return 120;
+    if (percent > 220) return 220;
+    return percent;
 }
 
 void app_settings_init(void) {
@@ -69,6 +79,9 @@ void app_settings_init(void) {
     uint8_t book_px = 48, book_shake = 0;
     if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
     if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
+    uint8_t book_lspace = 150;
+    if (nvs_get_u8(h, NVS_KEY_BOOK_LSPACE, &book_lspace) == ESP_OK && book_lspace >= 120 && book_lspace <= 220)
+        s_book_line_spacing = book_lspace;
     nvs_close(h);
     ESP_LOGI(
         TAG, "sleep mode %s, font %s",
@@ -161,6 +174,17 @@ void app_settings_set_book_px(uint8_t px) {
     if (s_book_px == px) return;
     s_book_px = px;
     nvs_put_u8(NVS_KEY_BOOK_PX, px);
+}
+
+uint8_t app_settings_book_line_spacing(void) {
+    return s_book_line_spacing;
+}
+
+void app_settings_set_book_line_spacing(uint8_t percent) {
+    percent = clamp_book_line_spacing(percent);
+    if (s_book_line_spacing == percent) return;
+    s_book_line_spacing = percent;
+    nvs_put_u8(NVS_KEY_BOOK_LSPACE, percent);
 }
 
 bool app_settings_book_shake(void) {
