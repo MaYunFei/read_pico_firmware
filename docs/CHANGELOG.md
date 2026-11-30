@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-30
 
+- iOS / Mac 播放期间阅读滑动性能优化（M12）：将 `AudiobookPlayerModel` 高频更新的 `currentTimeMs` / `durationMs` 隔离到独立的 `AudiobookPlaybackProgress` 对象，仅由进度条与百分比小视图订阅；精简 `ReaderParagraphTextView` 的配置比较与拖动跟随状态写入，消除播放过程中正文 `ScrollView` 的每秒多次无效重绘。
+  Smooth scrolling during playback on iOS / Mac (M12): isolate frequently updated `currentTimeMs` / `durationMs` into a separate `AudiobookPlaybackProgress` object observed only by sliders and progress labels, and trim `ReaderParagraphTextView` config comparisons and drag-state writes so the body `ScrollView` no longer invalidates every tick while playing.
+
 - 无线屏幕首连加速与屏保入口（M11）：修复 `read_pico_net` 启动 STA 连接后未标记首次尝试已发起导致轮询重复触发 `esp_wifi_connect()` 打断握手的问题，并放宽断线重连窗口（25 秒、5 次、2 秒间隔），加快未连上前的状态轮询；「无线屏幕」状态页在存在持久化图片时新增「显示上次图片」按钮，点击即可全屏显示上次保存的画面作屏保。
   Wireless Screen faster initial WiFi and screensaver button (M11): fix `read_pico_net` leaving the initial `esp_wifi_connect()` unmarked so polling interrupted the handshake with a duplicate connect, widen the reconnect window (25 s, 5 attempts, 2 s interval), and speed up status polling before the link is ready; add a “显示上次图片” button on the Wireless Screen status view when a persisted frame exists to display it full-screen as a screensaver.
 

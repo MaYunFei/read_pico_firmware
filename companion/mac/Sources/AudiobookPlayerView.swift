@@ -21,7 +21,6 @@ import UniformTypeIdentifiers
 struct AudiobookPlayerView: View {
     @ObservedObject var model: AudiobookPlayerModel
     @State private var isDropTargeted = false
-    @State private var scrubSeconds: Double?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -234,29 +233,7 @@ struct AudiobookPlayerView: View {
     }
 
     private var progressBar: some View {
-        VStack(spacing: 4) {
-            Slider(
-                value: Binding(
-                    get: { scrubSeconds ?? Double(model.currentTimeMs) / 1000 },
-                    set: { scrubSeconds = $0 }
-                ),
-                in: 0...max(1, Double(model.durationMs) / 1000),
-                onEditingChanged: { editing in
-                    if !editing, let value = scrubSeconds {
-                        model.seek(toMs: Int((value * 1000).rounded()))
-                        scrubSeconds = nil
-                    }
-                }
-            )
-            .disabled(model.durationMs <= 0)
-            HStack {
-                Text(Self.timeText(Int(((scrubSeconds ?? Double(model.currentTimeMs) / 1000) * 1000).rounded())))
-                Spacer()
-                Text(Self.timeText(model.durationMs))
-            }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
-        }
+        AudiobookProgressBar(progress: model.progress, model: model)
     }
 
     private var transport: some View {
@@ -413,6 +390,54 @@ struct AudiobookPlayerView: View {
 
     /* ---- 文本 / Text ---- */
 
+    private static func rateText(_ value: Double) -> String {
+        if abs(value.rounded() - value) < 0.001 {
+            return String(format: "%.0f×", value)
+        }
+        return String(format: "%.2f×", value)
+    }
+}
+
+/* ---- 进度条 / Progress bar ---- */
+
+/// 只订阅高频播放进度的进度条；时间刷新不会让播放器窗口其余部分重绘。
+/// A progress bar that observes only high-frequency playback progress, so a tick never redraws the rest of the player window.
+private struct AudiobookProgressBar: View {
+    @ObservedObject var progress: AudiobookPlaybackProgress
+    let model: AudiobookPlayerModel
+
+    @State private var scrubSeconds: Double?
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: Binding(
+                    get: { scrubSeconds ?? Double(progress.currentTimeMs) / 1000 },
+                    set: { scrubSeconds = $0 }
+                ),
+                in: 0...max(1, Double(progress.durationMs) / 1000),
+                onEditingChanged: { editing in
+                    if !editing, let value = scrubSeconds {
+                        model.seek(toMs: Int((value * 1000).rounded()))
+                        scrubSeconds = nil
+                    }
+                }
+            )
+            .disabled(progress.durationMs <= 0)
+            HStack {
+                Text(Self.timeText(elapsedMs))
+                Spacer()
+                Text(Self.timeText(progress.durationMs))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var elapsedMs: Int {
+        Int(((scrubSeconds ?? Double(progress.currentTimeMs) / 1000) * 1000).rounded())
+    }
+
     private static func timeText(_ milliseconds: Int) -> String {
         let total = max(0, milliseconds) / 1000
         let hours = total / 3600
@@ -422,12 +447,5 @@ struct AudiobookPlayerView: View {
             return String(format: "%d:%02d:%02d", hours, minutes, seconds)
         }
         return String(format: "%d:%02d", minutes, seconds)
-    }
-
-    private static func rateText(_ value: Double) -> String {
-        if abs(value.rounded() - value) < 0.001 {
-            return String(format: "%.0f×", value)
-        }
-        return String(format: "%.2f×", value)
     }
 }

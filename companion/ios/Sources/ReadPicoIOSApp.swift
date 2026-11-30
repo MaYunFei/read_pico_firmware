@@ -186,10 +186,7 @@ private struct ReadingContinueBar: View {
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(subtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        ReadingContinueSubtitle(player: player, progress: player.progress)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
@@ -215,15 +212,29 @@ private struct ReadingContinueBar: View {
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
     }
+}
+
+/// 继续阅读条的副标题；百分比只订阅高频进度，播放时书架底栏本身不重绘。
+/// The continue bar's subtitle; the percent observes high-frequency progress only, so the shelf bar itself never redraws while playing.
+private struct ReadingContinueSubtitle: View {
+    @ObservedObject var player: AudiobookPlayerModel
+    @ObservedObject var progress: AudiobookPlaybackProgress
+
+    var body: some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+    }
 
     /// 章名与本章进度；没有章节时只提示继续阅读。
     /// Chapter name and progress within it; a bare hint when no chapter is loaded yet.
-    private var subtitle: String {
+    private var text: String {
         let chapter = player.currentChapterTitle.isEmpty
             ? "继续阅读"
             : "第 \(player.currentChapterIndex + 1) 章 · \(player.currentChapterTitle)"
-        guard player.durationMs > 0 else { return chapter }
-        let fraction = min(max(Double(player.currentTimeMs) / Double(player.durationMs), 0), 1)
+        guard progress.durationMs > 0 else { return chapter }
+        let fraction = min(max(Double(progress.currentTimeMs) / Double(progress.durationMs), 0), 1)
         return "\(chapter) · \(Int((fraction * 100).rounded()))%"
     }
 }

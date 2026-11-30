@@ -35,6 +35,17 @@ import IOKit.pwr_mgt
 import UIKit
 #endif
 
+/// 高频播放进度。只有进度条、时间与百分比等小视图订阅它；正文与阅读器根视图不订阅，
+/// 这样播放期间的时间刷新不会触发整页重绘。
+/// High-frequency playback progress. Only small views (progress bar, time and percent labels)
+/// observe it; the reader body and root view never do, so progress ticks do not redraw the page.
+final class AudiobookPlaybackProgress: ObservableObject {
+    /// 本章已播放毫秒 / elapsed milliseconds in the chapter.
+    @Published fileprivate(set) var currentTimeMs = 0
+    /// 本章总毫秒 / chapter length in milliseconds.
+    @Published fileprivate(set) var durationMs = 0
+}
+
 @MainActor
 final class AudiobookPlayerModel: ObservableObject {
     /* ---- 对外状态 / Public state ---- */
@@ -71,8 +82,16 @@ final class AudiobookPlayerModel: ObservableObject {
     @Published private(set) var chapters: [ChapterRow] = []
     @Published private(set) var currentChapterIndex = 0
     @Published private(set) var currentChapterTitle = ""
-    @Published private(set) var currentTimeMs = 0
-    @Published private(set) var durationMs = 0
+    /// 高频播放进度；需要逐秒刷新的 UI 请订阅它，不要读本模型的转发属性。
+    /// High-frequency playback progress; UI that refreshes every tick observes it instead of the forwarders below.
+    let progress = AudiobookPlaybackProgress()
+
+    /// 本章已播放毫秒；非发布属性，不参与整个模型的刷新。
+    /// Elapsed milliseconds in the chapter; not published and does not invalidate the model's observers.
+    var currentTimeMs: Int { progress.currentTimeMs }
+    /// 本章总毫秒；非发布属性，不参与整个模型的刷新。
+    /// Chapter length in milliseconds; not published and does not invalidate the model's observers.
+    var durationMs: Int { progress.durationMs }
     @Published private(set) var isPlaying = false
     @Published private(set) var currentSentence = 0
     @Published private(set) var sentenceCount = 0
@@ -292,8 +311,8 @@ final class AudiobookPlayerModel: ObservableObject {
         currentSentence = 0
         currentSentenceText = ""
         currentChapterTitle = ""
-        durationMs = 0
-        currentTimeMs = 0
+        progress.durationMs = 0
+        progress.currentTimeMs = 0
 
         do {
             let opened = try ReaderbookPackage(url: url)
@@ -365,9 +384,10 @@ final class AudiobookPlayerModel: ObservableObject {
             sentenceCount = indexValue.count
             currentChapterIndex = index
             currentChapterTitle = built.chapter.title.isEmpty ? info.title : built.chapter.title
-            durationMs = info.durationSec > 0 ? Int((info.durationSec * 1000).rounded()) : indexValue.durationMs
-            let start = min(max(0, positionMs), max(0, durationMs))
-            currentTimeMs = start
+            progress.durationMs = info.durationSec > 0
+                ? Int((info.durationSec * 1000).rounded()) : indexValue.durationMs
+            let start = min(max(0, positionMs), max(0, progress.durationMs))
+            progress.currentTimeMs = start
             currentSentence = indexValue.sentenceIndex(atTimeMs: start) ?? 0
             currentSentenceText = sentenceTexts.indices.contains(currentSentence)
                 ? sentenceTexts[currentSentence] : ""
@@ -447,8 +467,8 @@ final class AudiobookPlayerModel: ObservableObject {
     /// 跳到指定毫秒；`autoplay` 为 nil 时沿用当前播放状态。
     /// Seek to a millisecond offset; nil `autoplay` keeps the current playing state.
     func seek(toMs milliseconds: Int, autoplay: Bool? = nil) {
-        let target = min(max(0, milliseconds), max(0, durationMs))
-        currentTimeMs = target
+        let target = min(max(0, milliseconds), max(0, progress.durationMs))
+        progress.currentTimeMs = target
         updateSentence(for: target)
         awaitingInitialSeek = false
         let shouldPlay = autoplay ?? isPlaying
@@ -800,7 +820,7 @@ final class AudiobookPlayerModel: ObservableObject {
     private func tick(seconds: Double) {
         guard !awaitingInitialSeek, seconds.isFinite else { return }
         let milliseconds = max(0, Int((seconds * 1000).rounded()))
-        currentTimeMs = milliseconds
+        progress.currentTimeMs = milliseconds
         updateSentence(for: milliseconds)
         sendState(force: false)
         if Date().timeIntervalSince(lastProgressSave) >= Self.progressSeconds {
@@ -825,7 +845,7 @@ final class AudiobookPlayerModel: ObservableObject {
         player?.pause()
         isPlaying = false
         releaseSleepAssertion()
-        currentTimeMs = durationMs
+        progress.currentTimeMs = progress.durationMs
         currentSentence = max(0, sentenceCount - 1)
         currentSentenceText = sentenceTexts.indices.contains(currentSentence)
             ? sentenceTexts[currentSentence] : ""

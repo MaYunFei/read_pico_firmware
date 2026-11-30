@@ -117,7 +117,6 @@ struct ReaderView: View {
     /// iOS immersive state: the body stays visible and the toolbar appears on demand.
     @State private var showsToolbar = false
     @State private var activeSheet: ReaderIOSSheet?
-    @State private var scrubSeconds: Double?
     #endif
 
     @Environment(\.dismiss) private var dismiss
@@ -254,9 +253,7 @@ struct ReaderView: View {
                 .foregroundStyle(theme.secondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Text(iOSProgressPercentText)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(theme.secondary)
+            ReaderProgressPercentLabel(progress: player.progress, theme: theme)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 7)
@@ -268,12 +265,6 @@ struct ReaderView: View {
     private var iOSEyebrowTitle: String {
         if !player.currentChapterTitle.isEmpty { return player.currentChapterTitle }
         return player.bookTitle.isEmpty ? "未打开书籍" : player.bookTitle
-    }
-
-    private var iOSProgressPercentText: String {
-        guard player.durationMs > 0 else { return "0%" }
-        let fraction = min(max(Double(player.currentTimeMs) / Double(player.durationMs), 0), 1)
-        return "\(Int((fraction * 100).rounded()))%"
     }
 
     /// 工具栏顶栏：返回书架、书名与投屏状态。
@@ -348,7 +339,7 @@ struct ReaderView: View {
             .foregroundStyle(theme.foreground)
             .disabled(player.loadState != .ready)
 
-            iOSToolbarSlider
+            ReaderProgressSlider(progress: player.progress, player: player, theme: theme)
 
             HStack(spacing: 6) {
                 quickButton("目录", systemImage: "list.bullet") {
@@ -395,38 +386,6 @@ struct ReaderView: View {
         }
         .platformHelp("播放倍速")
         .disabled(player.loadState != .ready)
-    }
-
-    private var iOSToolbarSlider: some View {
-        HStack(spacing: 8) {
-            Text(ReaderView.durationText(iOSElapsedMs))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(theme.secondary)
-                .frame(width: 44, alignment: .trailing)
-            Slider(
-                value: Binding(
-                    get: { scrubSeconds ?? Double(player.currentTimeMs) / 1000 },
-                    set: { scrubSeconds = $0 }
-                ),
-                in: 0...max(1, Double(player.durationMs) / 1000),
-                onEditingChanged: { editing in
-                    if !editing, let value = scrubSeconds {
-                        player.seek(toMs: Int((value * 1000).rounded()))
-                        scrubSeconds = nil
-                    }
-                }
-            )
-            .tint(Color.accentColor)
-            .disabled(player.durationMs <= 0)
-            Text(ReaderView.durationText(player.durationMs))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(theme.secondary)
-                .frame(width: 44, alignment: .leading)
-        }
-    }
-
-    private var iOSElapsedMs: Int {
-        Int(((scrubSeconds ?? Double(player.currentTimeMs) / 1000) * 1000).rounded())
     }
 
     private func quickButton(_ title: String, systemImage: String,
@@ -525,7 +484,9 @@ struct ReaderView: View {
                         // 手指一滚就暂停自动跟随；点句、切章或点提示再恢复。
                         // A drag pauses auto-follow; tapping a sentence, changing chapter or the hint resumes it.
                         DragGesture(minimumDistance: 12).onChanged { _ in
-                            if player.isPlaying { followEnabled = false }
+                            // 只在确实要暂停跟随时写一次，避免拖动全程反复触发状态刷新。
+                            // Write only when following actually needs pausing, so the whole drag does not keep invalidating state.
+                            if followEnabled, player.isPlaying { followEnabled = false }
                         }
                     )
                     .onChange(of: player.currentSentence) { _ in
@@ -574,6 +535,7 @@ struct ReaderView: View {
                     .onTapGesture { toggleToolbar() }
             } else {
                 ReaderParagraphTextView(
+                    chapterID: model.chapterID,
                     paragraph: paragraph,
                     fontSize: CGFloat(fontSize),
                     lineSpacing: CGFloat(lineSpacing),
@@ -1002,6 +964,70 @@ struct ReaderView: View {
     }
 }
 
+/* ---- 播放进度视图 / Playback progress views ---- */
+
+/// 本章播放百分比；只订阅 `progress`，时间刷新不牵动阅读器根视图。
+/// Chapter progress percent; it observes only `progress`, so ticks never touch the reader root.
+private struct ReaderProgressPercentLabel: View {
+    @ObservedObject var progress: AudiobookPlaybackProgress
+    let theme: ReaderTheme
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(theme.secondary)
+    }
+
+    private var text: String {
+        guard progress.durationMs > 0 else { return "0%" }
+        let fraction = min(max(Double(progress.currentTimeMs) / Double(progress.durationMs), 0), 1)
+        return "\(Int((fraction * 100).rounded()))%"
+    }
+}
+
+/// 进度条与两端时间；拖动中的临时值留在本视图，播放刷新只重绘这一小块。
+/// The slider and its two time labels; the in-flight scrub value stays here, so ticks redraw only this block.
+private struct ReaderProgressSlider: View {
+    @ObservedObject var progress: AudiobookPlaybackProgress
+    let player: AudiobookPlayerModel
+    let theme: ReaderTheme
+    var timeWidth: CGFloat = 44
+
+    @State private var scrubSeconds: Double?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(ReaderView.durationText(elapsedMs))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+                .frame(width: timeWidth, alignment: .trailing)
+            Slider(
+                value: Binding(
+                    get: { scrubSeconds ?? Double(progress.currentTimeMs) / 1000 },
+                    set: { scrubSeconds = $0 }
+                ),
+                in: 0...max(1, Double(progress.durationMs) / 1000),
+                onEditingChanged: { editing in
+                    if !editing, let value = scrubSeconds {
+                        player.seek(toMs: Int((value * 1000).rounded()))
+                        scrubSeconds = nil
+                    }
+                }
+            )
+            .tint(Color.accentColor)
+            .disabled(progress.durationMs <= 0)
+            Text(ReaderView.durationText(progress.durationMs))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+                .frame(width: timeWidth, alignment: .leading)
+        }
+    }
+
+    private var elapsedMs: Int {
+        Int(((scrubSeconds ?? Double(progress.currentTimeMs) / 1000) * 1000).rounded())
+    }
+}
+
 /* ---- 句子流式排版 / Sentence flow layout ---- */
 
 /// 逐句排版的子视图：偏移原句 id，带英文句间空格标记。
@@ -1229,6 +1255,9 @@ private struct ReaderTypeSettingsPanel: View {
 /// One continuous paragraph: sentences join without breaks, a two-character first-line
 /// indent, justified text, the spoken sentence highlighted and tap-to-seek.
 private struct ReaderParagraphTextView: UIViewRepresentable {
+    /// 章节 id；与段落 id 一起保证换章后同 id 段落也会重建文本。
+    /// The chapter id; with the paragraph id it guarantees a same-id paragraph is rebuilt after a chapter change.
+    let chapterID: String
     let paragraph: ReaderbookParagraphView
     let fontSize: CGFloat
     let lineSpacing: CGFloat
@@ -1263,14 +1292,15 @@ private struct ReaderParagraphTextView: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
+        // 只比较 O(1) 字段：章节与段落 id 已标识内容与样式，滑动时不必重建文本数组。
+        // Compare O(1) fields only: the chapter and paragraph ids already identify content and
+        // style, so dragging never rebuilds the sentence arrays. Highlight is applied below.
         let config = Coordinator.Config(
+            chapterID: chapterID,
             paragraphID: paragraph.id,
             fontSize: fontSize,
             lineSpacing: lineSpacing,
-            foreground: UIColor(foreground),
-            highlight: UIColor(highlight),
-            texts: paragraph.sentences.map(\.text),
-            spans: paragraph.sentences.map(\.spans)
+            foreground: UIColor(foreground)
         )
         if context.coordinator.config != config {
             context.coordinator.config = config
@@ -1319,13 +1349,11 @@ private struct ReaderParagraphTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         struct Config: Equatable {
+            let chapterID: String
             let paragraphID: String
             let fontSize: CGFloat
             let lineSpacing: CGFloat
             let foreground: UIColor
-            let highlight: UIColor
-            let texts: [String]
-            let spans: [[ReaderbookSpan]]
         }
 
         var parent: ReaderParagraphTextView
@@ -1509,7 +1537,6 @@ private struct ReaderMiniPlayerBar: View {
     let theme: ReaderTheme
     let openVirtualScreen: () -> Void
 
-    @State private var scrubSeconds: Double?
     @State private var showCast = false
 
     var body: some View {
@@ -1584,30 +1611,8 @@ private struct ReaderMiniPlayerBar: View {
             .buttonStyle(.borderless)
             .disabled(player.loadState != .ready)
 
-            HStack(spacing: 8) {
-                Text(Self.timeText(elapsedMs))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(theme.secondary)
-                    .frame(width: 52, alignment: .trailing)
-                Slider(
-                    value: Binding(
-                        get: { scrubSeconds ?? Double(player.currentTimeMs) / 1000 },
-                        set: { scrubSeconds = $0 }
-                    ),
-                    in: 0...max(1, Double(player.durationMs) / 1000),
-                    onEditingChanged: { editing in
-                        if !editing, let value = scrubSeconds {
-                            player.seek(toMs: Int((value * 1000).rounded()))
-                            scrubSeconds = nil
-                        }
-                    }
-                )
-                .disabled(player.durationMs <= 0)
-                Text(Self.timeText(player.durationMs))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(theme.secondary)
-                    .frame(width: 52, alignment: .leading)
-            }
+            ReaderProgressSlider(progress: player.progress, player: player,
+                                 theme: theme, timeWidth: 52)
         }
     }
 
@@ -1680,14 +1685,6 @@ private struct ReaderMiniPlayerBar: View {
         player.connectDevice()
     }
     #endif
-
-    private var elapsedMs: Int {
-        Int(((scrubSeconds ?? Double(player.currentTimeMs) / 1000) * 1000).rounded())
-    }
-
-    private static func timeText(_ milliseconds: Int) -> String {
-        ReaderView.durationText(milliseconds)
-    }
 }
 
 /* ---- 投屏面板 / Cast panel ---- */
