@@ -7,8 +7,8 @@
  * English: Credential validation, scan ranking and bounded connection policy without
  * platform resources, so host tests compile it directly.
  *
- * 冻结：密码不进入公开状态；每轮连接最多三次、15 秒。
- * Frozen: Passwords never enter public status; three attempts within 15 seconds.
+ * 冻结：密码不进入公开状态；每轮连接最多五次、25 秒，断线后 2 秒再试。
+ * Frozen: Passwords never enter public status; five attempts within 25 seconds, retrying 2 seconds after a drop.
  */
 #pragma once
 
@@ -101,7 +101,16 @@ typedef struct {
 } read_pico_net_connection_t;
 
 static inline void read_pico_net_connection_begin(read_pico_net_connection_t* c, int64_t now) {
-    *c = (read_pico_net_connection_t){.pending = true, .deadline_ms = now + 15000, .next_ms = now};
+    *c = (read_pico_net_connection_t){.pending = true, .deadline_ms = now + 25000, .next_ms = now};
+}
+
+// 调用方已直接发起首次连接：记为该轮第一次尝试，轮询不再重复连接。
+// The caller already launched the first connect: count it as this round's first attempt so polling does not reconnect.
+static inline bool read_pico_net_connection_started(read_pico_net_connection_t* c) {
+    if (c->online || c->failed || !c->pending || c->attempts) return false;
+    c->pending = false;
+    c->attempts = 1;
+    return true;
 }
 
 static inline void read_pico_net_connection_lost(read_pico_net_connection_t* c, int64_t now) {
@@ -109,13 +118,13 @@ static inline void read_pico_net_connection_lost(read_pico_net_connection_t* c, 
     if (c->online) read_pico_net_connection_begin(c, now);
     c->online = false;
     c->pending = true;
-    c->next_ms = now + 1000;
+    c->next_ms = now + 2000;
 }
 
 /// 0 等待、1 连接、-1 终止本轮。/ 0 waits, 1 connects, -1 terminates this round.
 static inline int read_pico_net_connection_poll(read_pico_net_connection_t* c, int64_t now) {
     if (c->online || c->failed) return 0;
-    if (now >= c->deadline_ms || (c->pending && c->attempts >= 3)) {
+    if (now >= c->deadline_ms || (c->pending && c->attempts >= 5)) {
         c->failed = true;
         c->pending = false;
         return -1;

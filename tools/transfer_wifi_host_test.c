@@ -144,19 +144,28 @@ int main(void) {
     transfer_connection_t net;
     connection_begin(&net, 100);
     assert(connection_poll(&net, 100) == 1 && net.attempts == 1);
-    assert(connection_poll(&net, 15099) == 0);
-    assert(connection_poll(&net, 15100) == -1 && net.failed);
-    assert(connection_poll(&net, 20000) == 0);
+    assert(connection_poll(&net, 25099) == 0);
+    assert(connection_poll(&net, 25100) == -1 && net.failed);
+    assert(connection_poll(&net, 30000) == 0);
+    // 首次 connect 已由启动路径直接发起：轮询不重复连接，也不打断握手。
+    // The start path already launched the first connect; polling neither repeats nor interrupts the handshake.
     connection_begin(&net, 0);
-    for (int i = 0; i < 3; ++i) {
-        assert(connection_poll(&net, i * 1000) == 1);
-        connection_lost(&net, i * 1000);
+    assert(connection_started(&net) && !net.pending && net.attempts == 1);
+    assert(!connection_started(&net));
+    assert(connection_poll(&net, 0) == 0);
+    connection_lost(&net, 0);
+    assert(connection_poll(&net, 1999) == 0);
+    assert(connection_poll(&net, 2000) == 1 && net.attempts == 2);
+    connection_begin(&net, 0);
+    for (int i = 0; i < 5; ++i) {
+        assert(connection_poll(&net, i * 2000) == 1);
+        connection_lost(&net, i * 2000);
     }
-    assert(connection_poll(&net, 3000) == -1);
+    assert(connection_poll(&net, 10000) == -1);
     connection_begin(&net, 0); net.online = true;
     assert(connection_poll(&net, 100000) == 0);
     connection_lost(&net, 100000);
-    assert(connection_poll(&net, 100999) == 0);
-    assert(connection_poll(&net, 101000) == 1 && net.attempts == 1);
+    assert(connection_poll(&net, 101999) == 0);
+    assert(connection_poll(&net, 102000) == 1 && net.attempts == 1);
     puts("transfer WiFi policy tests passed");
 }

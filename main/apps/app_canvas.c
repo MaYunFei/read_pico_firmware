@@ -53,6 +53,9 @@ static const char* TAG = "canvas_page";
 static const char* TAG_LISTEN = "listen_page";
 
 #define CANVAS_POLL_MS 1000
+// 未拿到地址时缩短状态轮询，让“已连接”和 IP 更快上屏。
+// Poll status faster until an address arrives so "connected" and the IP reach the screen sooner.
+#define CANVAS_CONNECT_POLL_MS 250
 #define NETWORK_ROWS 6
 #define PASSWORD_MAX 64
 #define KEY_COUNT 40
@@ -119,6 +122,9 @@ static bool s_show_status = true;
 static bool s_configured;
 static bool s_service_started;
 static bool s_boot_restore_done;
+// 分区里是否有可恢复的保存帧，决定状态页是否显示「显示上次图片」。
+// Whether the partition holds a restorable frame, deciding if the status view offers "show last image".
+static bool s_has_saved_frame;
 static read_pico_net_mode_t s_mode = READ_PICO_NET_MODE_STA;
 static esp_err_t s_start_error;
 static read_pico_canvas_status_t s_status;
@@ -602,6 +608,12 @@ static void draw_status_view(uint8_t* fb) {
             ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, "轻点空白处或按 KEY2 在画面与状态间切换。",
                     EPD_DRAW_ALIGN_LEFT, false);
         }
+    } else if (s_has_saved_frame) {
+        // 内存中暂无帧：提供一条从分区恢复上次画面当屏保的入口。
+        // No frame in memory: offer restoring the last saved frame from the partition as a screen saver.
+        ui_draw_button(fb, (EpdRect){UI_MARGIN, 800, ui_content_width(), 76}, "显示上次图片", false);
+        ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, "点按钮把上次保存的画面全屏显示。",
+                EPD_DRAW_ALIGN_LEFT, false);
     }
     ui_draw_menu_handle(fb, false);
 }
@@ -707,7 +719,9 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
 
 static int status_hit(uint16_t x, uint16_t y) {
     for (int i = 0; i < 3; ++i) if (ui_rect_hit(ui_row_rect(i, 3, 900, 84), x, y)) return i;
-    if (s_frame_seq && ui_rect_hit((EpdRect){UI_MARGIN, 800, ui_content_width(), 76}, x, y)) return 3;
+    EpdRect image_button = {UI_MARGIN, 800, ui_content_width(), 76};
+    if (s_frame_seq && ui_rect_hit(image_button, x, y)) return 3;
+    if (!s_frame_seq && s_has_saved_frame && ui_rect_hit(image_button, x, y)) return 4;
     return -1;
 }
 
@@ -732,6 +746,27 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
     (void)x;
     (void)y;
     if (id == 3) {
+        s_show_status = false;
+        return APP_REDRAW_FULL;
+    }
+    if (id == 4) {
+        // 内存中没有帧：把分区里上次保存的画面装回第一页，直接全屏当作屏保。
+        // No frame in memory: load the last saved frame into page 0 and show it full screen as a screen saver.
+        if (!s_frame_lock || !s_pages[0]) return APP_REDRAW_PAGE;
+        if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) return APP_REDRAW_PAGE;
+        esp_err_t err = canvas_persist_load(s_pages[0], s_frame_bytes, epd_width(), epd_height());
+        xSemaphoreGive(s_frame_lock);
+        if (err != ESP_OK) {
+            // 分区内容已失效：收起入口，避免留下点了没反应的按钮。
+            // The saved frame is unusable: drop the entry instead of leaving a dead button.
+            s_has_saved_frame = false;
+            ESP_LOGW(TAG, "restore saved frame failed: %s", esp_err_to_name(err));
+            return APP_REDRAW_PAGE;
+        }
+        s_page_count = 1;
+        s_current_page = 0;
+        s_frame_seq = s_seen_seq = 1;
+        s_last_ms = 0;
         s_show_status = false;
         return APP_REDRAW_FULL;
     }
@@ -1393,6 +1428,7 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_last_ms = 0;
     s_show_status = true;
     s_poll_ms = 0;
+    s_has_saved_frame = canvas_persist_has_frame();
     memset(&s_status, 0, sizeof(s_status));
     s_view = CANVAS_STATUS;
     s_scan_pending = false;
@@ -1419,6 +1455,8 @@ static void canvas_enter(app_ctx_t* ctx) {
             s_frame_seq = s_seen_seq = 1;
             s_show_status = false;
             ESP_LOGI(TAG, "restored persisted frame");
+        } else {
+            s_has_saved_frame = false;
         }
     }
 
@@ -1461,6 +1499,7 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_current_page = 0;
     s_frame_seq = s_seen_seq = 0;
     s_show_status = true;
+    s_has_saved_frame = false;
     s_configured = false;
     s_service_started = false;
     s_start_error = ESP_OK;
@@ -1643,7 +1682,10 @@ static app_redraw_t canvas_tick(app_ctx_t* ctx) {
         return listen_tick_ui(ctx, redraw);
     }
 
-    if (ctx->now_ms - s_poll_ms < CANVAS_POLL_MS) return redraw;
+    // 联网就绪前按 250 ms 刷新状态，连上后回到 1 s。
+    // Refresh status every 250 ms until the network is ready, then back to 1 s.
+    int64_t poll_interval = s_status.network_ready ? CANVAS_POLL_MS : CANVAS_CONNECT_POLL_MS;
+    if (ctx->now_ms - s_poll_ms < poll_interval) return redraw;
     s_poll_ms = ctx->now_ms;
     read_pico_canvas_status_t next;
     read_pico_canvas_get_status(&next);

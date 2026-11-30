@@ -9,8 +9,8 @@
  * ranking and connection policy now live in read_pico_net; these thin aliases keep
  * the transfer component and host regressions on their existing call sites.
  *
- * 冻结：密码不进入公开状态；每轮连接最多三次、15 秒。
- * Frozen: Passwords never enter public status; three attempts within 15 seconds.
+ * 冻结：密码不进入公开状态；每轮连接最多五次、25 秒，断线后 2 秒再试。
+ * Frozen: Passwords never enter public status; five attempts within 25 seconds, retrying 2 seconds after a drop.
  */
 #pragma once
 
@@ -44,6 +44,9 @@ static inline bool admission_stop(bool* stopping, bool busy) {
 }
 static inline void connection_begin(transfer_connection_t* c, int64_t now) {
     read_pico_net_connection_begin(c, now);
+}
+static inline bool connection_started(transfer_connection_t* c) {
+    return read_pico_net_connection_started(c);
 }
 static inline void connection_lost(transfer_connection_t* c, int64_t now) {
     read_pico_net_connection_lost(c, now);

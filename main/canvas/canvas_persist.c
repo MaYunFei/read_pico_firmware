@@ -65,6 +65,21 @@ bool canvas_persist_available(void) {
     return part != NULL && part->size >= CANVAS_PERSIST_HEADER_SIZE + CANVAS_PERSIST_FRAME_BYTES;
 }
 
+bool canvas_persist_has_frame(void) {
+    const esp_partition_t* part = canvas_partition();
+    if (!part || CANVAS_PERSIST_HEADER_SIZE + CANVAS_PERSIST_FRAME_BYTES > part->size) return false;
+    uint8_t header[CANVAS_PERSIST_HEADER_SIZE];
+    if (esp_partition_read(part, 0, header, sizeof(header)) != ESP_OK) return false;
+    // 与 load 相同的头校验，用来决定是否显示恢复入口；CRC 留给真正加载。
+    // Same header contract as load, deciding whether to offer restore; the CRC check waits for the actual load.
+    return memcmp(header, s_magic, sizeof(s_magic)) == 0 &&
+           get_u16(header + 4) == CANVAS_PERSIST_VERSION &&
+           get_u16(header + 6) == (uint16_t)READ_PICO_CANVAS_WIDTH &&
+           get_u16(header + 8) == (uint16_t)READ_PICO_CANVAS_HEIGHT &&
+           header[10] == CANVAS_PERSIST_FORMAT_4BPP &&
+           get_u32(header + 12) == (uint32_t)CANVAS_PERSIST_FRAME_BYTES;
+}
+
 esp_err_t canvas_persist_save(const uint8_t* frame, size_t len, int width, int height) {
     if (!frame || width <= 0 || height <= 0 || len != (size_t)width * (size_t)height / 2) {
         return ESP_ERR_INVALID_ARG;

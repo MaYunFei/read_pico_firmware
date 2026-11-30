@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-30
 
+- 无线屏幕首连加速与屏保入口（M11）：修复 `read_pico_net` 启动 STA 连接后未标记首次尝试已发起导致轮询重复触发 `esp_wifi_connect()` 打断握手的问题，并放宽断线重连窗口（25 秒、5 次、2 秒间隔），加快未连上前的状态轮询；「无线屏幕」状态页在存在持久化图片时新增「显示上次图片」按钮，点击即可全屏显示上次保存的画面作屏保。
+  Wireless Screen faster initial WiFi and screensaver button (M11): fix `read_pico_net` leaving the initial `esp_wifi_connect()` unmarked so polling interrupted the handshake with a duplicate connect, widen the reconnect window (25 s, 5 attempts, 2 s interval), and speed up status polling before the link is ready; add a “显示上次图片” button on the Wireless Screen status view when a persisted frame exists to display it full-screen as a screensaver.
+
 - 手机 / Mac 遥控墨水屏排版（M10）：配套端 iOS `Aa` 排版面板与 Mac 投屏面板新增「墨水屏排版」，可切换行距（紧凑 1.3× / 标准 1.5× / 宽松 1.75×）与字号（32–64 px）；投屏时经 WebSocket `layout` 消息实时下发，设备按当前朗读句重排并整页刷新，未投屏时保存在本机、连上后自动生效。设备端行距与字号写入 NVS，重启后保持；普通阅读页仍使用默认 150% 行距。
   Remote e-ink typography from phone / Mac (M10): the iOS `Aa` type sheet and the Mac cast panel add “e-ink typography” with line spacing (compact 1.3× / standard 1.5× / loose 1.75×) and font size (32–64 px); while casting they are sent over the WebSocket `layout` message and the device re-lays out from the current sentence and repaints, while offline choices persist locally and apply on the next connection. The device stores spacing and size in NVS across reboots, and ordinary reading pages keep the default 150% spacing.
 

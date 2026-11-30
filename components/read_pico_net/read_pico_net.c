@@ -463,8 +463,21 @@ esp_err_t read_pico_net_start(const read_pico_net_cfg_t* cfg) {
     }
 
     if (cfg->mode == READ_PICO_NET_MODE_STA) {
+        // 先记为已发起的第一次尝试，避免轮询在握手完成前重复 connect。
+        // Mark the first connect as in flight so polling cannot reconnect before the handshake finishes.
+        portENTER_CRITICAL(&s_lock);
+        (void)read_pico_net_connection_started(&s_state.connection);
+        portEXIT_CRITICAL(&s_lock);
         err = esp_wifi_connect();
-        if (err != ESP_OK) goto fail;
+        if (err != ESP_OK) {
+            // 立即失败不拆服务：交给轮询按重连窗口再试。
+            // An immediate failure keeps the service up; polling retries within the connection window.
+            portENTER_CRITICAL(&s_lock);
+            read_pico_net_connection_lost(&s_state.connection, esp_timer_get_time() / 1000);
+            s_state.status.last_error = err;
+            portEXIT_CRITICAL(&s_lock);
+            ESP_LOGW(TAG, "sta connect: %s", esp_err_to_name(err));
+        }
     }
     ESP_LOGI(TAG, "started mode=%s ssid=%s", cfg->mode == READ_PICO_NET_MODE_AP ? "ap" : "sta",
              cfg->mode == READ_PICO_NET_MODE_AP ? ap_ssid : sta_ssid);

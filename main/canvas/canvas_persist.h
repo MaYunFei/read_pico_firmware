@@ -27,6 +27,10 @@ extern "C" {
 /// 分区存在且尺寸足够；不读写闪存。/ Whether the partition is present and large enough; no flash I/O.
 bool canvas_persist_available(void);
 
+/// 分区里有结构完整的保存帧；只校验帧头，不校验 CRC、不读整帧。
+/// Whether a structurally complete saved frame exists; checks the header only, not the CRC or the frame.
+bool canvas_persist_has_frame(void);
+
 /// 写入整帧（物理 4bpp，len 必须与 width×height/2 一致）。会先擦除再写，失败可能留下半帧。
 /// Store a full frame (physical 4bpp; len must equal width×height/2). Erases first;
 /// a failure can leave a partial frame that the next load rejects.
