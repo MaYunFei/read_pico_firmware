@@ -186,6 +186,43 @@ int main(void) {
     free(full);
     free(big);
 
+    // 倍速：JSON 数字与百分之一步长互转，只接受 50..300。
+    // Rate: JSON numbers and hundredths convert both ways; only 50..300 is accepted.
+    uint16_t rate = 0;
+    assert(listen_payload_rate_x100(0.75, &rate) && rate == 75);
+    assert(listen_payload_rate_x100(1.0, &rate) && rate == 100);
+    assert(listen_payload_rate_x100(1.25, &rate) && rate == 125);
+    assert(listen_payload_rate_x100(1.5, &rate) && rate == 150);
+    assert(listen_payload_rate_x100(1.75, &rate) && rate == 175);
+    assert(listen_payload_rate_x100(2.0, &rate) && rate == 200);
+    assert(listen_payload_rate_x100(0.5, &rate) && rate == 50);
+    assert(listen_payload_rate_x100(3.0, &rate) && rate == 300);
+    assert(!listen_payload_rate_x100(0.49, &rate));
+    assert(!listen_payload_rate_x100(3.01, &rate));
+    assert(!listen_payload_rate_x100(1.0, NULL));
+
+    // 倍速文本去掉多余的末位零。/ Rate text drops the redundant trailing zero.
+    char rate_text[8];
+    assert(listen_payload_rate_text(75, rate_text, sizeof(rate_text)) && !strcmp(rate_text, "0.75"));
+    assert(listen_payload_rate_text(100, rate_text, sizeof(rate_text)) && !strcmp(rate_text, "1.0"));
+    assert(listen_payload_rate_text(125, rate_text, sizeof(rate_text)) && !strcmp(rate_text, "1.25"));
+    assert(listen_payload_rate_text(150, rate_text, sizeof(rate_text)) && !strcmp(rate_text, "1.5"));
+    assert(listen_payload_rate_text(175, rate_text, sizeof(rate_text)) && !strcmp(rate_text, "1.75"));
+    assert(listen_payload_rate_text(200, rate_text, sizeof(rate_text)) && !strcmp(rate_text, "2.0"));
+    assert(!listen_payload_rate_text(40, rate_text, sizeof(rate_text)));
+    assert(!listen_payload_rate_text(175, rate_text, 4));
+
+    // set_rate 控制帧的字段顺序与 docs/PROTOCOL.md 第 7 节一致。
+    // The set_rate control frame keeps the field order of section 7 in docs/PROTOCOL.md.
+    char frame[160];
+    assert(json_control_rate("ch04", 175, frame, sizeof(frame)));
+    assert(!strcmp(frame,
+                   "{\"t\":\"control\",\"chapter_id\":\"ch04\",\"action\":\"set_rate\",\"rate\":1.75}"));
+    assert(json_control_rate("ch04", 150, frame, sizeof(frame)));
+    assert(strstr(frame, "\"rate\":1.5}") != NULL);
+    assert(!json_control_rate("ch04", 40, frame, sizeof(frame)));
+    assert(!json_control_rate("ch04", 175, frame, 8));
+
     free(p);
     puts("listen_host_test: PASS");
     return 0;

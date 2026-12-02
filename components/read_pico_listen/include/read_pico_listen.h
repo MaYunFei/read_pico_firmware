@@ -104,6 +104,8 @@ typedef struct {
     uint8_t line_spacing;
     /// 已应用的客户端布局消息数 / Applied client `layout` messages.
     uint32_t layout_seq;
+    /// 播放倍速，按百分之一计，100 表示 1.0× / Playback rate in hundredths, 100 means 1.0x.
+    uint16_t rate_x100;
     int64_t last_rx_ms;            ///< 最近收到上传/WS 消息的开机毫秒数，0 表示没有 / Boot ms of the last upload/WS message, 0 if none
     unsigned chapters;             ///< 成功接收的章节数 / Accepted chapters
     unsigned failures;             ///< 被拒绝的章节数 / Rejected chapters
@@ -144,6 +146,9 @@ bool read_pico_listen_send_tap(unsigned sentence);
 /// 设备 → 播放端：暂停/继续请求，目前只有 `toggle`；未连接返回 false。
 /// Device to player: pause/resume request, `toggle` today; false when disconnected.
 bool read_pico_listen_send_control(const char* action);
+/// 设备 → 播放端：请求切换到 rate_x100 倍速；未连接或越界返回 false。
+/// Device to player: ask for rate_x100 playback rate; false when disconnected or out of range.
+bool read_pico_listen_send_rate(uint16_t rate_x100);
 /// 页面排版完成后通知组件；组件按需发送 `ready`。/ Tell the component layout finished; it sends `ready` when possible.
 void read_pico_listen_notify_ready(unsigned chapter_seq, unsigned sentences);
 /// 页面排版失败后通知组件；组件按需发送 `error`。/ Tell the component layout failed; it sends `error` when possible.

@@ -73,7 +73,7 @@ final class AudiobookPlayerModel: ObservableObject {
     }
 
     /// 可选倍速 / selectable playback rates.
-    static let rates: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+    static let rates: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
     @Published private(set) var loadState: LoadState = .empty
     @Published private(set) var bookTitle = ""
@@ -855,13 +855,16 @@ final class AudiobookPlayerModel: ObservableObject {
     }
 
     private func applyRate() {
-        guard let player else { return }
-        player.defaultRate = Float(rate)
-        if isPlaying {
-            player.playImmediately(atRate: Float(rate))
+        if let player {
+            player.defaultRate = Float(rate)
+            if isPlaying {
+                player.playImmediately(atRate: Float(rate))
+            }
         }
         saveProgress()
         updateNowPlaying()
+        // 倍速变化立即同步墨水屏，避免设备端显示落后。/ Push the new rate at once so the e-ink screen never trails.
+        sendState(force: true)
     }
 
     /* ---- 设备事件 / Device events ---- */
@@ -903,6 +906,12 @@ final class AudiobookPlayerModel: ObservableObject {
             case "toggle": togglePlay()
             case "play": play()
             case "pause": pause()
+            case "set_rate":
+                // 设备端倍速按钮：吸附到最近的档位，赋值会触发 applyRate() 回发 state。
+                // Device rate button: snap to the nearest level; assignment triggers applyRate(), which echoes state.
+                guard let requested = control.rate, requested.isFinite else { break }
+                let target = Self.rates.min { abs($0 - requested) < abs($1 - requested) } ?? rate
+                if abs(target - rate) > 0.001 { rate = target }
             default: break
             }
         case .error(let error):
@@ -971,7 +980,8 @@ final class AudiobookPlayerModel: ObservableObject {
             chapterSeq: chapterSeq,
             sentence: sentence,
             playing: playing,
-            positionMs: currentTimeMs
+            positionMs: currentTimeMs,
+            rate: rate
         )
         Task { [client] in
             try? await client.send(state: message)

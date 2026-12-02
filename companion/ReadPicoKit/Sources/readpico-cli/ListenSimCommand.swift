@@ -131,13 +131,17 @@ enum ListenSimCommand {
                         ))
                     }
                 case .control(let control):
-                    Task {
-                        let playing = await state.toggle()
-                        print("control \(control.action) → \(playing ? "播放 / play" : "暂停 / pause")")
-                        let snapshot = await state.snapshot()
-                        try? await client.send(state: ListenStateMessage(
-                            chapterID: id, chapterSeq: sequence, sentence: snapshot.sentence, playing: playing
-                        ))
+                    // 纯文本模拟器没有音频，倍速无意义；不要把它当作播放/暂停。
+                    // The text-only simulator has no audio, so a rate change must not act as play/pause.
+                    if control.action != "set_rate" {
+                        Task {
+                            let playing = await state.toggle()
+                            print("control \(control.action) → \(playing ? "播放 / play" : "暂停 / pause")")
+                            let snapshot = await state.snapshot()
+                            try? await client.send(state: ListenStateMessage(
+                                chapterID: id, chapterSeq: sequence, sentence: snapshot.sentence, playing: playing
+                            ))
+                        }
                     }
                 case .pong:
                     break

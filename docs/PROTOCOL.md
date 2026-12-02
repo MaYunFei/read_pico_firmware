@@ -404,13 +404,15 @@ ok <text_len> <sentence_count> accepted
 播放端 → 设备 / player to device:
 
 ```json
-{"t":"state","chapter_id":"ch04","chapter_seq":3,"sentence":37,"playing":true,"position_ms":123456}
+{"t":"state","chapter_id":"ch04","chapter_seq":3,"sentence":37,"playing":true,"position_ms":123456,"rate":1.5}
 {"t":"ping"}
 {"t":"layout","font_px":48,"line_spacing":150}
 ```
 
 - `chapter_seq` 可选；有值时须与已接收的章节匹配，缺省时按 `chapter_id` 匹配。不匹配的 `state` 忽略。
   `chapter_seq` is optional; when present it must match the accepted chapter, otherwise `chapter_id` is used. A mismatched `state` is ignored.
+- `rate` 可选，播放倍速（如 `0.75`、`1.0`、`1.25`、`1.5`、`1.75`、`2.0`）；省略或非法时设备保留当前倍速，初次默认 `1.0`。
+  `rate` is the optional playback rate (e.g. `0.75`, `1.0`, `1.25`, `1.5`, `1.75`, `2.0`); when omitted or invalid the device keeps its current rate, initially `1.0`.
 - 该章尚未排版完成时，设备保存最新的 `state`，在 `ready` 后应用。
   If layout has not finished, the device keeps the latest `state` and applies it after `ready`.
 - 播放端应在换句、播放/暂停、seek 与换章时发送 `state`，并至少每 5 秒发一次 `ping` 或 `state` 作为心跳。
@@ -423,6 +425,7 @@ ok <text_len> <sentence_count> accepted
 ```json
 {"t":"tap","chapter_id":"ch04","sentence":37}
 {"t":"control","chapter_id":"ch04","action":"toggle"}
+{"t":"control","chapter_id":"ch04","action":"set_rate","rate":1.75}
 {"t":"ready","chapter_id":"ch04","chapter_seq":3,"sentences":102}
 {"t":"error","chapter_seq":3,"code":"layout","message":"..."}
 {"t":"pong"}
@@ -430,8 +433,8 @@ ok <text_len> <sentence_count> accepted
 
 - `tap`：用户点了正文第 N 句；播放端应 seek 到该句并播放。
   `tap`: the user tapped sentence N; the player seeks there and plays.
-- `control`：用户按了 KEY2 或页脚播放按钮；M5 只有 `toggle`。
-  `control`: the user pressed KEY2 or the footer play button; M5 only defines `toggle`.
+- `control`：`action` 目前为 `toggle` / `play` / `pause` / `set_rate`。`set_rate` 附带数值字段 `rate`，播放端应切换到该倍速并持久化；未知 `action` 忽略。
+  `control`: `action` is currently `toggle` / `play` / `pause` / `set_rate`. `set_rate` carries a numeric `rate`; the player switches to it and persists the choice. Unknown actions are ignored.
 - `ready`：排版完成，可以开始发该章的 `state`。
   `ready`: layout finished; `state` for this chapter can be sent.
 - `error`：排版失败，`code` 目前为 `layout`。
@@ -451,6 +454,7 @@ After a disconnect the device keeps the last text and shows disconnected in the 
 | 点页脚提示 / tap the footer hint | 回到朗读页并恢复跟随 / jump back to the reading page and follow again |
 | 点正文句子 / tap a sentence | 发 `tap N`，恢复跟随；高亮等下一次 `state` / send `tap N` and follow again; the highlight moves on the next `state` |
 | KEY2 或页脚播放按钮 / KEY2 or the footer play button | 发 `control toggle` / send `control toggle` |
+| 工具条「倍速 −/+」 / toolbar rate −/+ | 本地步进并局部刷新工具条，同时发 `control set_rate` / step locally, repaint the toolbar panel and send `control set_rate` |
 | 页脚“重绘” / the footer redraw button | 整屏 GC16 / full-screen GC16 |
 | `layout` 字号或行距 / font or spacing change | 按当前朗读句重排、整页刷新并写入 NVS / relayout from the current sentence, repaint the page and store it in NVS |
 

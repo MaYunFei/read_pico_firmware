@@ -21,6 +21,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
@@ -61,10 +62,10 @@
 // 跟读布局从顶边 24 起步，让正文占满标题与底栏之间的整块高度。
 // The reading layout starts 24px from the top so the text fills the whole band between title and bar.
 #define LISTEN_READING_TOP 24
-// 浮层工具条：2×2 按钮网格，面板顶到状态栏上方。
-// Overlay toolbar: a 2x2 button grid; the panel ends just above the status bar.
+// 浮层工具条：2×3 按钮网格，面板顶到状态栏上方。
+// Overlay toolbar: a 2x3 button grid; the panel ends just above the status bar.
 #define LISTEN_TOOL_COLS 2
-#define LISTEN_TOOL_ROWS 2
+#define LISTEN_TOOL_ROWS 3
 #define LISTEN_TOOL_COUNT (LISTEN_TOOL_COLS * LISTEN_TOOL_ROWS)
 // 面板顶部三条提示文字占的高度：分隔线留白 + 3 行小字。
 // Head height of the panel: rule spacing plus three small-text lines.
@@ -460,6 +461,9 @@ static uint8_t s_fb[DEV_FB_BYTES];
 static chapter_t s_chapter;
 static int s_px = 48;
 static int s_line_spacing = LISTEN_LINE_DEFAULT;
+// 播放倍速按百分之一寄存，档位与设备端一致。/ Playback rate in hundredths, matching the device.
+static uint16_t s_rate_x100 = LISTEN_RATE_X100_DEFAULT;
+static const uint16_t kListenRates[] = {75, 100, 125, 150, 175, 200};
 static size_t s_page;
 static size_t s_sentence;
 static bool s_playing;
@@ -668,8 +672,18 @@ static const char* tool_label(int i) {
         case 0: return s_playing ? "暂停" : "播放";
         case 1: return "重绘";
         case 2: return "字号 −";
-        default: return "字号 +";
+        case 3: return "字号 +";
+        case 4: return "倍速 −";
+        default: return "倍速 +";
     }
+}
+
+// 当前倍速的短文本，与设备端浮层同格式。/ Short current-rate text, same shape as the device panel.
+static const char* rate_label(void) {
+    static char text[8];
+    if (!listen_payload_rate_text(s_rate_x100, text, sizeof(text)))
+        snprintf(text, sizeof(text), "1.0");
+    return text;
 }
 
 // 浮层面板画在状态栏上方；整块先刷白，避免正文透色。
@@ -686,7 +700,7 @@ static void draw_toolbar(uint8_t* fb) {
     ui_text(fb, UI_MARGIN, panel.y + 8, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
     ui_text(fb, UI_MARGIN, panel.y + 42, UI_PX_CAPTION,
             "KEY1 上页 / KEY2 播放暂停 / KEY3 下页", EPD_DRAW_ALIGN_LEFT, false);
-    snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px", s_px);
+    snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px · %s×", s_px, rate_label());
     ui_text(fb, UI_MARGIN, panel.y + 76, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
     for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
         ui_draw_button(fb, tool_rect(i), tool_label(i), false);
@@ -1074,6 +1088,34 @@ static bool tap_body(int x, int y) {
     return !was_follow;
 }
 
+// 当前倍速在档位表中的最近位置。/ Nearest slot for the current rate in the level table.
+static int rate_index(uint16_t rate) {
+    int best = 0;
+    int best_diff = INT_MAX;
+    for (int i = 0; i < (int)(sizeof(kListenRates) / sizeof(kListenRates[0])); ++i) {
+        int diff = (int)kListenRates[i] - (int)rate;
+        if (diff < 0) diff = -diff;
+        if (diff < best_diff) {
+            best = i;
+            best_diff = diff;
+            if (!diff) break;
+        }
+    }
+    return best;
+}
+
+// 倍速步进：本地先采用并生成 set_rate 控制帧；到边界返回 false。
+// Step the rate locally and build the set_rate control frame; false at an edge.
+static bool change_rate(int delta, char* control, size_t cap) {
+    int index = rate_index(s_rate_x100) + delta;
+    if (index < 0 || index >= (int)(sizeof(kListenRates) / sizeof(kListenRates[0]))) return false;
+    uint16_t rate = kListenRates[index];
+    if (rate == s_rate_x100) return false;
+    if (!json_control_rate(s_chapter.id, rate, control, cap)) return false;
+    s_rate_x100 = rate;
+    return true;
+}
+
 // 触摸命中顺序与 app_canvas.c 的 listen_gesture() 一致。
 // Touch hit order matches app_canvas.c's listen_gesture().
 static void handle_tap(int x, int y) {
@@ -1091,8 +1133,12 @@ static void handle_tap(int x, int y) {
             // 重绘：虚拟屏没有残影，收起工具条重画一次即可。
             // Redraw: no ghosting on the virtual screen, so closing the toolbar and repainting is enough.
             s_toolbar = false;
-        } else if (id >= 2) {
+        } else if (id >= 2 && id <= 3) {
             change_px(id == 2 ? -4 : 4);
+        } else if (id >= 4) {
+            // 倍速工具条按钮：本地步进并通知播放端。
+            // Rate toolbar buttons: step locally and notify the player.
+            if (s_chapter.id[0]) (void)change_rate(id == 4 ? -1 : 1, control, sizeof(control));
         } else if (ui_rect_hit(toolbar_panel(), (uint16_t)x, (uint16_t)y)) {
             repaint = false;
         } else {
@@ -1330,6 +1376,29 @@ static bool json_int(const char* json, const char* key, long* out) {
     return false;
 }
 
+// 读取 JSON 数字字段；倍速是小数，不能用 json_int。
+// Read a JSON number field; rates are fractional, so json_int cannot read them.
+static bool json_double(const char* json, const char* key, double* out) {
+    size_t key_len = strlen(key);
+    const char* p = json;
+    while ((p = strchr(p, '"')) != NULL) {
+        ++p;
+        if (strncmp(p, key, key_len) == 0 && p[key_len] == '"') {
+            p += key_len + 1;
+            while (*p && *p != ':') ++p;
+            if (!*p) return false;
+            ++p;
+            while (*p == ' ' || *p == '\t') ++p;
+            if (!(*p == '-' || (*p >= '0' && *p <= '9'))) return false;
+            char* end = NULL;
+            *out = strtod(p, &end);
+            return end && end != p;
+        }
+        ++p;
+    }
+    return false;
+}
+
 static bool json_bool(const char* json, const char* key, bool* out) {
     size_t key_len = strlen(key);
     const char* p = json;
@@ -1376,28 +1445,36 @@ static void apply_state_message(const char* json) {
     bool has_sentence = json_int(json, "sentence", &sentence);
     bool playing = false;
     bool has_playing = json_bool(json, "playing", &playing);
-    if (!has_sentence || !has_playing) return;
+    double rate_value = 0;
+    uint16_t rate_x100 = 0;
+    bool has_rate = json_double(json, "rate", &rate_value) &&
+                    listen_payload_rate_x100(rate_value, &rate_x100);
+    if (!(has_sentence && has_playing) && !has_rate) return;
 
     pthread_mutex_lock(&s_state_mu);
     if (!s_chapter.text) { pthread_mutex_unlock(&s_state_mu); return; }
     bool match = has_seq ? (long)s_chapter.seq == seq
                          : (has_id ? strcmp(id, s_chapter.id) == 0 : true);
     if (!match) { pthread_mutex_unlock(&s_state_mu); return; }
-    size_t limit = s_chapter.count ? s_chapter.count - 1 : 0;
-    size_t index = sentence < 0 ? 0 : (size_t)sentence;
-    if (index > limit) index = limit;
-    s_sentence = index;
-    s_playing = playing;
-    if (book_layout_page_count()) {
-        size_t target = book_layout_page_for_offset(s_chapter.starts[index]);
-        // 朗读句回到当前页时恢复跟随。
-        // The reading sentence is back on this page: resume following.
-        if (s_follow) s_page = target;
-        else if (target == s_page) s_follow = true;
+    bool rate_changed = has_rate && rate_x100 != s_rate_x100;
+    if (has_rate) s_rate_x100 = rate_x100;
+    if (has_sentence && has_playing) {
+        size_t limit = s_chapter.count ? s_chapter.count - 1 : 0;
+        size_t index = sentence < 0 ? 0 : (size_t)sentence;
+        if (index > limit) index = limit;
+        s_sentence = index;
+        s_playing = playing;
+        if (book_layout_page_count()) {
+            size_t target = book_layout_page_for_offset(s_chapter.starts[index]);
+            // 朗读句回到当前页时恢复跟随。
+            // The reading sentence is back on this page: resume following.
+            if (s_follow) s_page = target;
+            else if (target == s_page) s_follow = true;
+        }
     }
-    // 工具条打开时不局部刷新，收起后整页重绘最新状态。
-    // Do not repaint while the toolbar is open; closing it redraws the latest state.
-    if (!s_toolbar) render_locked();
+    // 工具条打开时不局部刷新；倍速变化要立刻反映在面板说明行。
+    // Do not repaint while the toolbar is open, except a rate change must reach the panel line at once.
+    if (!s_toolbar || rate_changed) render_locked();
     pthread_mutex_unlock(&s_state_mu);
 }
 

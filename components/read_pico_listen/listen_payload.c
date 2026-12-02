@@ -14,6 +14,8 @@
  */
 #include "listen_payload.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 // 固定头内各字段的小端偏移。/ Little-endian field offsets inside the fixed header.
@@ -157,4 +159,38 @@ listen_payload_result_t listen_payload_parse(
     out->book_title = book_title;
     out->text = text;
     return LISTEN_PAYLOAD_OK;
+}
+
+// 倍速统一按百分之一的整数寄存，避免浮点在帧间抖动。
+// Rates are kept as integer hundredths so floating point cannot flicker between frames.
+bool listen_payload_rate_x100(double rate, uint16_t* out) {
+    if (!out || !isfinite(rate)) return false;
+    double scaled = rate * 100.0;
+    if (scaled < (double)LISTEN_RATE_X100_MIN - 0.5 ||
+        scaled > (double)LISTEN_RATE_X100_MAX + 0.5) return false;
+    unsigned value = (unsigned)(scaled + 0.5);
+    if (value < LISTEN_RATE_X100_MIN) value = LISTEN_RATE_X100_MIN;
+    if (value > LISTEN_RATE_X100_MAX) value = LISTEN_RATE_X100_MAX;
+    *out = (uint16_t)value;
+    return true;
+}
+
+bool listen_payload_rate_text(uint16_t rate_x100, char* out, size_t cap) {
+    if (!out || !cap) return false;
+    if (rate_x100 < LISTEN_RATE_X100_MIN || rate_x100 > LISTEN_RATE_X100_MAX) return false;
+    unsigned whole = rate_x100 / 100;
+    unsigned tens = (rate_x100 % 100) / 10;
+    unsigned ones = rate_x100 % 10;
+    int n = ones ? snprintf(out, cap, "%u.%u%u", whole, tens, ones)
+                 : snprintf(out, cap, "%u.%u", whole, tens);
+    return n > 0 && (size_t)n < cap;
+}
+
+bool json_control_rate(const char* chapter_id, uint16_t rate_x100, char* out, size_t cap) {
+    char rate[8];
+    if (!out || !cap || !listen_payload_rate_text(rate_x100, rate, sizeof(rate))) return false;
+    int n = snprintf(out, cap,
+                     "{\"t\":\"control\",\"chapter_id\":\"%s\",\"action\":\"set_rate\",\"rate\":%s}",
+                     chapter_id ? chapter_id : "", rate);
+    return n > 0 && (size_t)n < cap;
 }

@@ -5,6 +5,9 @@ User-visible changes by date and author; Git retains implementation history. See
 
 ## 2026-11-30
 
+- 听书倍速与墨水屏倍速控制（M13）：配套端新增 `1.75×` 档位（0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0）；设备「无线屏幕」听书浮层工具条扩为 2×3，新增「倍速 −/+」并在说明行显示当前倍速，点击后本地步进并局部刷新面板，同时经 WS `control(set_rate)` 通知播放端切换并持久化；手机 / Mac 切换倍速时通过 `state.rate` 实时同步到墨水屏。
+  Listen playback rate and e-ink rate control (M13): the companion adds a `1.75×` level (0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0); the device Wireless Screen overlay toolbar becomes 2×3 with rate −/+ buttons and shows the current rate, stepping locally and repainting only the panel while sending `control(set_rate)` over WS so the player switches and persists it; phone / Mac rate changes sync to the e-ink screen through `state.rate`.
+
 - iOS / Mac 播放期间阅读滑动性能优化（M12）：将 `AudiobookPlayerModel` 高频更新的 `currentTimeMs` / `durationMs` 隔离到独立的 `AudiobookPlaybackProgress` 对象，仅由进度条与百分比小视图订阅；精简 `ReaderParagraphTextView` 的配置比较与拖动跟随状态写入，消除播放过程中正文 `ScrollView` 的每秒多次无效重绘。
   Smooth scrolling during playback on iOS / Mac (M12): isolate frequently updated `currentTimeMs` / `durationMs` into a separate `AudiobookPlaybackProgress` object observed only by sliders and progress labels, and trim `ReaderParagraphTextView` config comparisons and drag-state writes so the body `ScrollView` no longer invalidates every tick while playing.
 

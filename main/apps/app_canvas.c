@@ -6,7 +6,7 @@
  * 没有凭据时回退设备热点；HTTP 同时接收图片帧与听书章节，收到图片自动切到
  * 画布/看板模式，收到并排好版的章节自动切到听书全屏沉浸模式。画布侧解码、
  * 抖动、写 framebuffer 并整屏 GC16，多页组缓存在 PSRAM 并支持本地翻页；听书
- * 侧整句反白、自动翻页、点句回跳、浮层工具条与调字号。离页先停服务再释放
+ * 侧整句反白、自动翻页、点句回跳、浮层工具条与调字号/倍速。离页先停服务再释放
  * 画布与正文内存。页内可扫描选网、输入密码并保存。
  *
  * English: Wireless screen page. One entry carries both canvas and listen: it joins
@@ -16,7 +16,7 @@
  * side decodes, dithers, writes the framebuffer and presents with a full GC16, keeps
  * multi-page sets in PSRAM and pages locally; the listen side reverses the current
  * sentence, follows playback, seeks on tap and offers an overlay toolbar with font
- * size. Exit stops the service before freeing canvas and text memory. The page scans,
+ * size and rate. Exit stops the service before freeing canvas and text memory. The page scans,
  * enters a password and saves it in place.
  *
  * 冻结：解码只发生在 HTTP 任务；render 只搬运已完成的帧，不再解码。
@@ -73,10 +73,10 @@ static const char* TAG_LISTEN = "listen_page";
 // 跟读布局从顶边 24 起步，让正文占满标题与底栏之间的整块高度。
 // The reading layout starts 24px from the top so the text fills the whole band between title and bar.
 #define LISTEN_READING_TOP 24
-// 浮层工具条：2×2 按钮网格，面板顶到状态栏上方。
-// Overlay toolbar: a 2x2 button grid; the panel ends just above the status bar.
+// 浮层工具条：2×3 按钮网格，面板顶到状态栏上方。
+// Overlay toolbar: a 2x3 button grid; the panel ends just above the status bar.
 #define LISTEN_TOOL_COLS 2
-#define LISTEN_TOOL_ROWS 2
+#define LISTEN_TOOL_ROWS 3
 #define LISTEN_TOOL_COUNT (LISTEN_TOOL_COLS * LISTEN_TOOL_ROWS)
 // 面板顶部三条提示文字占的高度：分隔线留白 + 3 行小字。
 // Head height of the panel: rule spacing plus three small-text lines.
@@ -150,6 +150,9 @@ static esp_err_t s_listen_error;
 static read_pico_listen_status_t s_listen_status;
 static int s_listen_px;
 static int s_listen_line_spacing = LISTEN_LINE_DEFAULT;
+// 播放倍速按百分之一寄存，档位与配套端一致。/ Playback rate in hundredths, matching the companion levels.
+static uint16_t s_listen_rate_x100 = LISTEN_RATE_X100_DEFAULT;
+static const uint16_t kListenRates[] = {75, 100, 125, 150, 175, 200};
 static uint32_t s_seen_layout_seq;
 static size_t s_listen_page;
 static size_t s_sentence;
@@ -1148,6 +1151,36 @@ static app_redraw_t change_px(int delta) {
     return APP_REDRAW_PAGE;
 }
 
+// 当前倍速在档位表中的最近位置。/ Nearest slot for the current rate in the level table.
+static int rate_index(uint16_t rate) {
+    int best = 0;
+    int best_diff = INT_MAX;
+    for (int i = 0; i < (int)(sizeof(kListenRates) / sizeof(kListenRates[0])); ++i) {
+        int diff = (int)kListenRates[i] - (int)rate;
+        if (diff < 0) diff = -diff;
+        if (diff < best_diff) {
+            best = i;
+            best_diff = diff;
+            if (!diff) break;
+        }
+    }
+    return best;
+}
+
+// 倍速步进：本地先采用，通知播放端后再局部刷新浮层面板。
+// Step the rate: adopt it locally, tell the player, then refresh only the overlay panel.
+static app_redraw_t change_rate(app_ctx_t* ctx, int delta) {
+    if (!s_connected) return APP_REDRAW_NONE;
+    int index = rate_index(s_listen_rate_x100) + delta;
+    if (index < 0 || index >= (int)(sizeof(kListenRates) / sizeof(kListenRates[0])))
+        return APP_REDRAW_NONE;
+    uint16_t rate = kListenRates[index];
+    if (rate == s_listen_rate_x100) return APP_REDRAW_NONE;
+    if (!read_pico_listen_send_rate(rate)) return APP_REDRAW_NONE;
+    s_listen_rate_x100 = rate;
+    return paint_area(ctx, toolbar_panel());
+}
+
 static app_redraw_t resume_follow(app_ctx_t* ctx) {
     s_follow = true;
     size_t target = s_listen_page;
@@ -1290,8 +1323,19 @@ static const char* tool_label(int i) {
         case 0: return s_playing ? "暂停" : "播放";
         case 1: return "重绘";
         case 2: return "字号 −";
-        default: return "字号 +";
+        case 3: return "字号 +";
+        case 4: return "倍速 −";
+        default: return "倍速 +";
     }
+}
+
+// 面板说明行只显示数字部分，乘号单独拼，和配套端的档位文案一致。
+// The panel line shows only the number; the multiplier sign is appended to match companion labels.
+static const char* rate_label(void) {
+    static char text[8];
+    if (!listen_payload_rate_text(s_listen_rate_x100, text, sizeof(text)))
+        snprintf(text, sizeof(text), "1.0");
+    return text;
 }
 
 // 浮层面板画在状态栏上方；整块先刷白，避免正文透色。
@@ -1308,7 +1352,7 @@ static void draw_toolbar(uint8_t* fb) {
     ui_text(fb, UI_MARGIN, panel.y + 8, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
     ui_text(fb, UI_MARGIN, panel.y + 42, UI_PX_CAPTION,
             "KEY1 上页 / KEY2 播放暂停 / KEY3 下页", EPD_DRAW_ALIGN_LEFT, false);
-    snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px", s_listen_px);
+    snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px · %s×", s_listen_px, rate_label());
     ui_text(fb, UI_MARGIN, panel.y + 76, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
     for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
         ui_draw_button(fb, tool_rect(i), tool_label(i), false);
@@ -1335,7 +1379,6 @@ static void listen_render(app_ctx_t* ctx, uint8_t* fb) {
 /* ---- 听书输入 / Listen input ---- */
 
 static app_redraw_t tool_action(app_ctx_t* ctx, int id) {
-    (void)ctx;
     switch (id) {
         case 0:
             (void)read_pico_listen_send_control("toggle");
@@ -1347,8 +1390,12 @@ static app_redraw_t tool_action(app_ctx_t* ctx, int id) {
             return APP_REDRAW_FULL;
         case 2:
             return change_px(-4);
-        default:
+        case 3:
             return change_px(4);
+        case 4:
+            return change_rate(ctx, -1);
+        default:
+            return change_rate(ctx, 1);
     }
 }
 
@@ -1404,6 +1451,7 @@ static void listen_reset(void) {
     memset(&s_listen_status, 0, sizeof(s_listen_status));
     s_listen_page = s_sentence = 0;
     s_seen_layout_seq = 0;
+    s_listen_rate_x100 = LISTEN_RATE_X100_DEFAULT;
     s_playing = s_follow = s_text_ready = s_connected = s_timeout = false;
     s_layout_failed = false;
     s_toolbar = false;
@@ -1561,6 +1609,8 @@ static app_redraw_t listen_tick_ui(app_ctx_t* ctx, app_redraw_t redraw) {
 
     read_pico_listen_status_t next;
     read_pico_listen_get_status(&next);
+    bool rate_changed = next.rate_x100 && next.rate_x100 != s_listen_rate_x100;
+    if (rate_changed) s_listen_rate_x100 = next.rate_x100;
     bool network_changed = next.network_ready != s_listen_status.network_ready ||
                            strcmp(next.ip, s_listen_status.ip) != 0 ||
                            strcmp(next.url, s_listen_status.url) != 0 ||
@@ -1614,6 +1664,11 @@ static app_redraw_t listen_tick_ui(app_ctx_t* ctx, app_redraw_t redraw) {
                                           redraw == APP_REDRAW_NONE);
         if (result != APP_REDRAW_NONE) redraw = result;
     }
+
+    // 外部倍速变化而工具条正开着时，只推浮层面板，避免整页闪屏。
+    // When the rate changes externally while the toolbar is open, push only the panel instead of flashing the page.
+    if (rate_changed && s_toolbar && redraw == APP_REDRAW_NONE)
+        redraw = paint_area(ctx, toolbar_panel());
 
     if (redraw == APP_REDRAW_NONE && footer_changed && !s_toolbar) {
         if (!reading_mode()) return APP_REDRAW_PAGE;

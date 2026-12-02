@@ -42,6 +42,12 @@ extern "C" {
 #define LISTEN_MAX_BOOK_TITLE 256u
 /// 章节序号上限 / Chapter index limit.
 #define LISTEN_MAX_CHAPTER_INDEX 9999u
+/// 倍速下限，按百分之一计 / Rate lower bound in hundredths.
+#define LISTEN_RATE_X100_MIN 50u
+/// 倍速上限，按百分之一计 / Rate upper bound in hundredths.
+#define LISTEN_RATE_X100_MAX 300u
+/// 默认倍速，按百分之一计 / Default rate in hundredths.
+#define LISTEN_RATE_X100_DEFAULT 100u
 
 /// 解析后的只读视图；指针指向调用方传入的正文，只在本次调用后有效。
 /// Read-only view; pointers reference the caller's body and only live until it is freed.
@@ -78,6 +84,18 @@ listen_payload_result_t listen_payload_parse(
     uint32_t* starts,
     size_t starts_capacity
 );
+
+/// 把 JSON 数字倍速换算为百分之一步长；越界或非有限值返回 false。
+/// Convert a JSON-number playback rate to hundredths; false when out of range or not finite.
+bool listen_payload_rate_x100(double rate, uint16_t* out);
+
+/// 把百分之一步长写成短文本（如 1.75、1.5、1.0）；越界或缓冲不足返回 false。
+/// Write hundredths as short text (e.g. 1.75, 1.5, 1.0); false when out of range or the buffer is too small.
+bool listen_payload_rate_text(uint16_t rate_x100, char* out, size_t cap);
+
+/// 编码设备→播放端的调速控制帧；越界或缓冲不足返回 false。
+/// Encode the device-to-player rate control frame; false when out of range or the buffer is too small.
+bool json_control_rate(const char* chapter_id, uint16_t rate_x100, char* out, size_t cap);
 
 #ifdef __cplusplus
 }

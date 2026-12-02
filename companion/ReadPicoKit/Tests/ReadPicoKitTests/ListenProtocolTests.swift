@@ -152,6 +152,8 @@ final class ListenProtocolTests: XCTestCase {
                        .tap(ListenTap(chapterID: "ch01", sentence: 4)))
         XCTAssertEqual(try event(#"{"t":"control","chapter_id":"ch01","action":"toggle"}"#),
                        .control(ListenControl(chapterID: "ch01", action: "toggle")))
+        XCTAssertEqual(try event(#"{"t":"control","chapter_id":"ch01","action":"set_rate","rate":1.75}"#),
+                       .control(ListenControl(chapterID: "ch01", action: "set_rate", rate: 1.75)))
         XCTAssertEqual(try event(#"{"t":"error","chapter_seq":7,"code":"invalid_chapter","message":"bad"}"#),
                        .error(ListenErrorMessage(chapterSeq: 7, code: "invalid_chapter", message: "bad")))
         XCTAssertEqual(try event(#"{"t":"pong"}"#), .pong)
@@ -166,7 +168,7 @@ final class ListenProtocolTests: XCTestCase {
 
     func testStateMessageEncodingUsesContractKeys() throws {
         let text = try ListenProtocol.text(ListenStateMessage(
-            chapterID: "ch01", chapterSeq: 7, sentence: 3, playing: true, positionMs: 1200
+            chapterID: "ch01", chapterSeq: 7, sentence: 3, playing: true, positionMs: 1200, rate: 1.75
         ))
         let object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
@@ -177,6 +179,34 @@ final class ListenProtocolTests: XCTestCase {
         XCTAssertEqual(object["sentence"] as? Int, 3)
         XCTAssertEqual(object["playing"] as? Bool, true)
         XCTAssertEqual(object["position_ms"] as? Int, 1200)
+        XCTAssertEqual(object["rate"] as? Double, 1.75)
+
+        let withoutRate = try ListenProtocol.text(ListenStateMessage(
+            chapterID: "ch01", sentence: 0, playing: false
+        ))
+        let withoutRateObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(withoutRate.utf8)) as? [String: Any]
+        )
+        XCTAssertNil(withoutRateObject["rate"])
+        let decoded = try JSONDecoder().decode(ListenStateMessage.self, from: Data(withoutRate.utf8))
+        XCTAssertNil(decoded.rate)
+    }
+
+    func testControlMessageEncodesSetRate() throws {
+        let text = try ListenProtocol.text(ListenControl(chapterID: "ch01", action: "set_rate", rate: 1.25))
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(object["t"] as? String, "control")
+        XCTAssertEqual(object["chapter_id"] as? String, "ch01")
+        XCTAssertEqual(object["action"] as? String, "set_rate")
+        XCTAssertEqual(object["rate"] as? Double, 1.25)
+
+        let toggle = try ListenProtocol.text(ListenControl(chapterID: "ch01", action: "toggle"))
+        let toggleObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(toggle.utf8)) as? [String: Any]
+        )
+        XCTAssertNil(toggleObject["rate"])
     }
 
     func testLayoutMessageEncodesContractKeysAndOmitsUnsetFields() throws {

@@ -92,6 +92,9 @@ static struct {
     uint8_t font_px;
     uint8_t line_spacing;
     uint32_t layout_seq;
+    uint16_t rate_x100;
+    bool pending_rate;
+    uint16_t pending_rate_x100;
 } s_state;
 
 // 状态快照：锁内复制，锁外拼 JSON / 发帧。
@@ -319,6 +322,26 @@ bool read_pico_listen_send_control(const char* action) {
     return queue_json(json_control(&snap, action), fd, gen, false);
 }
 
+bool read_pico_listen_send_rate(uint16_t rate_x100) {
+    if (rate_x100 < LISTEN_RATE_X100_MIN || rate_x100 > LISTEN_RATE_X100_MAX) return false;
+    int fd = -1;
+    unsigned gen = 0;
+    listen_snapshot_t snap;
+    if (!current_sender(&fd, &gen, &snap)) return false;
+    char text[160];
+    if (!json_control_rate(snap.chapter_id, rate_x100, text, sizeof(text))) return false;
+    char* json = cJSON_malloc(strlen(text) + 1);
+    if (!json) return false;
+    memcpy(json, text, strlen(text) + 1);
+    if (!queue_json(json, fd, gen, false)) return false;
+    // 本机先采用目标倍速，播放端回 echo 前界面不会回跳。
+    // Adopt the requested rate locally so the UI does not snap back before the player echoes.
+    lock_state();
+    if (s_state.ws_fd == fd && s_state.ws_gen == gen) s_state.rate_x100 = rate_x100;
+    unlock_state();
+    return true;
+}
+
 void read_pico_listen_notify_ready(unsigned chapter_seq, unsigned sentences) {
     listen_snapshot_t snap;
     int fd = -1;
@@ -333,6 +356,10 @@ void read_pico_listen_notify_ready(unsigned chapter_seq, unsigned sentences) {
             s_state.sentence = s_state.pending_sentence > limit ? limit : s_state.pending_sentence;
             s_state.playing = s_state.pending_playing;
             s_state.pending_state = false;
+        }
+        if (s_state.pending_rate) {
+            s_state.rate_x100 = s_state.pending_rate_x100;
+            s_state.pending_rate = false;
         }
         s_state.last_error = ESP_OK;
         snapshot_locked(&snap);
@@ -395,7 +422,9 @@ static bool send_pong_direct(httpd_req_t* req) {
 
 /* ---- WebSocket ---- */
 
-static void apply_state_message(const char* chapter_id, bool has_seq, unsigned seq, unsigned sentence, bool playing) {
+static void apply_state_message(const char* chapter_id, bool has_seq, unsigned seq,
+                                bool has_sentence, unsigned sentence, bool playing,
+                                bool has_rate, uint16_t rate_x100) {
     lock_state();
     if (!s_state.have_chapter) {
         unlock_state();
@@ -404,15 +433,26 @@ static void apply_state_message(const char* chapter_id, bool has_seq, unsigned s
     bool match = has_seq ? seq == s_state.chapter_seq
                          : (chapter_id && chapter_id[0] ? strcmp(chapter_id, s_state.chapter_id) == 0 : true);
     if (match) {
-        unsigned limit = s_state.sentences ? s_state.sentences - 1 : 0;
-        if (sentence > limit) sentence = limit;
-        if (s_state.text_ready) {
-            s_state.sentence = sentence;
-            s_state.playing = playing;
-        } else {
-            s_state.pending_state = true;
-            s_state.pending_sentence = sentence;
-            s_state.pending_playing = playing;
+        // 倍速不依赖排版，排版完成前先暂存。/ Rate does not depend on layout, so stash it until ready.
+        if (has_rate) {
+            if (s_state.text_ready) {
+                s_state.rate_x100 = rate_x100;
+            } else {
+                s_state.pending_rate = true;
+                s_state.pending_rate_x100 = rate_x100;
+            }
+        }
+        if (has_sentence) {
+            unsigned limit = s_state.sentences ? s_state.sentences - 1 : 0;
+            if (sentence > limit) sentence = limit;
+            if (s_state.text_ready) {
+                s_state.sentence = sentence;
+                s_state.playing = playing;
+            } else {
+                s_state.pending_state = true;
+                s_state.pending_sentence = sentence;
+                s_state.pending_playing = playing;
+            }
         }
     }
     unlock_state();
@@ -492,12 +532,18 @@ static esp_err_t ws_handler(httpd_req_t* req) {
         const cJSON* seq = cJSON_GetObjectItemCaseSensitive(root, "chapter_seq");
         const cJSON* sent = cJSON_GetObjectItemCaseSensitive(root, "sentence");
         const cJSON* play = cJSON_GetObjectItemCaseSensitive(root, "playing");
-        if (cJSON_IsNumber(sent) && sent->valuedouble >= 0 && sent->valuedouble <= LISTEN_MAX_SENTENCES) {
+        const cJSON* rate = cJSON_GetObjectItemCaseSensitive(root, "rate");
+        bool has_sentence = cJSON_IsNumber(sent) && sent->valuedouble >= 0 &&
+                            sent->valuedouble <= LISTEN_MAX_SENTENCES;
+        uint16_t rate_x100 = 0;
+        bool has_rate = cJSON_IsNumber(rate) && listen_payload_rate_x100(rate->valuedouble, &rate_x100);
+        if (has_sentence || has_rate) {
             bool has_seq = cJSON_IsNumber(seq) && seq->valuedouble >= 0 && seq->valuedouble <= UINT32_MAX;
             unsigned seq_value = has_seq ? (unsigned)seq->valuedouble : 0;
             bool playing = cJSON_IsBool(play) ? cJSON_IsTrue(play) : false;
             apply_state_message(cJSON_IsString(id) ? id->valuestring : NULL, has_seq, seq_value,
-                                (unsigned)sent->valuedouble, playing);
+                                has_sentence, has_sentence ? (unsigned)sent->valuedouble : 0,
+                                playing, has_rate, rate_x100);
         }
     } else if (strcmp(type->valuestring, "layout") == 0) {
         apply_layout_message(root);
@@ -699,6 +745,7 @@ static esp_err_t chapter_handler(httpd_req_t* req) {
         s_state.sentence = 0;
         s_state.playing = false;
         s_state.pending_state = false;
+        s_state.pending_rate = false;
         s_state.chapters++;
         s_state.last_ms = elapsed;
         s_state.last_upload_ms = now_ms();
@@ -757,6 +804,7 @@ void read_pico_listen_get_status(read_pico_listen_status_t* out) {
     out->font_px = s_state.font_px;
     out->line_spacing = s_state.line_spacing;
     out->layout_seq = s_state.layout_seq;
+    out->rate_x100 = s_state.rate_x100;
     out->last_rx_ms = s_state.last_rx_ms;
     out->chapters = s_state.chapters;
     out->failures = s_state.failures;
@@ -876,6 +924,7 @@ esp_err_t read_pico_listen_attach_http(httpd_handle_t server, const read_pico_li
 
     memset(&s_state, 0, sizeof(s_state));
     s_state.last_error = ESP_OK;
+    s_state.rate_x100 = LISTEN_RATE_X100_DEFAULT;
     s_cfg = *cfg;
     s_http = server;
     s_attached = true;
@@ -915,6 +964,7 @@ esp_err_t read_pico_listen_start(const read_pico_listen_cfg_t* cfg) {
 
     memset(&s_state, 0, sizeof(s_state));
     s_state.last_error = ESP_OK;
+    s_state.rate_x100 = LISTEN_RATE_X100_DEFAULT;
     s_cfg = *cfg;
 
     read_pico_net_cfg_t net = { .mode = cfg->mode };

@@ -267,6 +267,8 @@ public struct ListenStateMessage: Codable, Equatable, Sendable {
     public let sentence: Int
     public let playing: Bool
     public let positionMs: Int?
+    /// 播放倍速，省略时设备保留当前值 / playback rate; the device keeps its current value when nil.
+    public let rate: Double?
 
     enum CodingKeys: String, CodingKey {
         case t
@@ -274,16 +276,18 @@ public struct ListenStateMessage: Codable, Equatable, Sendable {
         case chapterSeq = "chapter_seq"
         case sentence, playing
         case positionMs = "position_ms"
+        case rate
     }
 
     public init(chapterID: String, chapterSeq: Int? = nil, sentence: Int,
-                playing: Bool, positionMs: Int? = nil) {
+                playing: Bool, positionMs: Int? = nil, rate: Double? = nil) {
         self.t = "state"
         self.chapterID = chapterID
         self.chapterSeq = chapterSeq
         self.sentence = sentence
         self.playing = playing
         self.positionMs = positionMs
+        self.rate = rate
     }
 }
 
@@ -339,17 +343,21 @@ public struct ListenControl: Codable, Equatable, Sendable {
     public let t: String
     public let chapterID: String
     public let action: String
+    /// `set_rate` 的目标倍速，其它动作省略 / target rate for `set_rate`, nil for other actions.
+    public let rate: Double?
 
     enum CodingKeys: String, CodingKey {
         case t
         case chapterID = "chapter_id"
         case action
+        case rate
     }
 
-    public init(t: String = "control", chapterID: String, action: String) {
+    public init(t: String = "control", chapterID: String, action: String, rate: Double? = nil) {
         self.t = t
         self.chapterID = chapterID
         self.action = action
+        self.rate = rate
     }
 }
 
