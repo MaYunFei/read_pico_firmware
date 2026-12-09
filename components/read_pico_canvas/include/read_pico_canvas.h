@@ -5,11 +5,14 @@
  * 中文：画布传输组件。经 read_pico_net 以 AP 或 STA 接入，提供 POST /image 与
  * GET /state，把通过校验的图片帧交给调用方注入的 sink。传输与渲染解耦。
  * POST /image 可带 X-Canvas-Pages / X-Canvas-Page 组成多页；不带时为单页。
+ * 帧尺寸（684×1216 或 1216×684）既校验、也决定朝向；GET /state 根上报告当前朝向。
  *
  * English: Canvas transport. Joins AP or STA through read_pico_net, serves
  * POST /image and GET /state, and hands validated image frames to a caller-supplied
  * sink. Transport is decoupled from rendering. POST /image may carry
  * X-Canvas-Pages / X-Canvas-Page for a multi-page set; without them it is a single page.
+ * The frame size (684x1216 or 1216x684) is both validated and load-bearing for the
+ * orientation; GET /state reports the current orientation at the top level.
  *
  * 冻结：不访问文件系统或显示；不含图像解码；不修改已保存的 WiFi 凭据。
  * Frozen: No file system or display access; no image decoding; never writes saved credentials.
@@ -35,17 +38,24 @@ extern "C" {
 /// 逻辑画布尺寸（竖版）/ Logical canvas size (portrait).
 #define READ_PICO_CANVAS_WIDTH 684
 #define READ_PICO_CANVAS_HEIGHT 1216
+/// 逻辑画布尺寸（横版）/ Logical canvas size (landscape).
+#define READ_PICO_CANVAS_LANDSCAPE_WIDTH 1216
+#define READ_PICO_CANVAS_LANDSCAPE_HEIGHT 684
 /// 1bpp 直传的行字节数与总字节数（行首对齐，末字节高位有效）。
 /// Row and total byte counts for the 1bpp direct format (row-aligned; top bits valid).
 #define READ_PICO_CANVAS_BITMAP_STRIDE ((READ_PICO_CANVAS_WIDTH + 7) / 8)
 #define READ_PICO_CANVAS_BITMAP_BYTES ((size_t)READ_PICO_CANVAS_BITMAP_STRIDE * READ_PICO_CANVAS_HEIGHT)
+/// 横版 1bpp 的行字节数与总字节数。/ Landscape 1bpp row and total byte counts.
+#define READ_PICO_CANVAS_LANDSCAPE_BITMAP_STRIDE ((READ_PICO_CANVAS_LANDSCAPE_WIDTH + 7) / 8)
+#define READ_PICO_CANVAS_LANDSCAPE_BITMAP_BYTES \
+    ((size_t)READ_PICO_CANVAS_LANDSCAPE_BITMAP_STRIDE * READ_PICO_CANVAS_LANDSCAPE_HEIGHT)
 /// HTTP 端口 / HTTP port.
 #define READ_PICO_CANVAS_PORT 80
 
 /// 请求正文格式 / Request body format.
 typedef enum {
     READ_PICO_CANVAS_FORMAT_PNG = 0,  ///< 8 位 PNG / 8-bit PNG
-    READ_PICO_CANVAS_FORMAT_1BPP,     ///< 竖版 1bpp 直传 / portrait 1bpp direct
+    READ_PICO_CANVAS_FORMAT_1BPP,     ///< 1bpp 直传，竖版或横版由长度区分 / 1bpp direct; length picks portrait or landscape
 } read_pico_canvas_format_t;
 
 /// sink 返回值 / Sink results.
@@ -61,6 +71,7 @@ typedef struct {
     size_t len;                    ///< 正文长度 / Body length
     read_pico_canvas_format_t format; ///< 正文格式 / Body format
     bool persist;                  ///< 请求持久化 / Persistence requested
+    bool landscape;                ///< 由帧尺寸推出的朝向 / Orientation implied by the frame size
     unsigned page_index;           ///< 0 基页索引；单页为 0 / Zero-based page index; 0 for a single page
     unsigned page_count;           ///< 本组页数；1 为单页 / Pages in this set; 1 for a single page
 } read_pico_canvas_frame_t;
@@ -81,6 +92,11 @@ typedef struct {
     /// 可选：返回当前显示子模式 `"canvas"` 或 `"listen"`，供统一 GET /state 的 page 字段。
     /// Optional: return the active sub-mode `"canvas"` or `"listen"` for the unified GET /state page field.
     const char* (*state_page)(void* ctx);
+    /// 可选：返回 `"portrait"` 或 `"landscape"`，并把 *fixed 置为“手动档固定朝向”。
+    /// GET /state 报这个朝向；fixed 为真时，另一朝向的帧按 400 拒绝。
+    /// Optional: return `"portrait"` or `"landscape"` and set *fixed when a manual gear pins it.
+    /// GET /state reports it; while fixed, a frame of the other orientation is refused with 400.
+    const char* (*orientation)(bool* fixed, void* ctx);
 } read_pico_canvas_cfg_t;
 
 typedef struct {

@@ -1,0 +1,17 @@
+{
+  "title": "今天",
+  "footer": "时钟看板",
+  "font_size": "standard",
+  "blocks": [
+    { "type": "clock" },
+    { "type": "calendar" },
+    { "type": "quote" },
+    {
+      "type": "list",
+      "items": [
+        { "text": "回复邮件", "detail": "14:00 前" },
+        { "text": "整理书架" }
+      ]
+    }
+  ]
+}

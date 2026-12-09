@@ -27,11 +27,11 @@ struct ReadPicoCanvasCLI {
         FileHandle.standardError.write(Data(
             """
             用法 / usage:
-              readpico-canvas send <设备地址或IP / host or IP> <图片 / image> [--png] [--persist]
-              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--1bpp] [--persist]
+              readpico-canvas send <设备地址或IP / host or IP> <图片 / image> [--png] [--persist] [--landscape]
+              readpico-canvas dashboard <设备地址或IP> <看板 JSON / dashboard> [--1bpp] [--persist] [--landscape]
                                        [--font-size small|standard|large|xlarge] [--preview <PNG>] [--page <n>]
-              readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>] [--page <n>]
-              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--1bpp] [--font-size <档位>] [--dry-run]
+              readpico-canvas dashboard <看板 JSON> --render [--landscape] [--preview <PNG>] [--page <n>]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒 / seconds>] [--1bpp] [--landscape] [--font-size <档位>] [--dry-run]
               readpico-canvas schedule status
               readpico-canvas schedule remove
               readpico-canvas state <设备地址或IP>
@@ -39,7 +39,9 @@ struct ReadPicoCanvasCLI {
               readpico-canvas discover [秒数 / seconds]
 
             send 默认发送 1bpp 直传；--png 改用 PNG。--persist 要求设备重启后仍显示。
+            --landscape 发送 1216×684 横版帧；发送前先用 GET /state 核对设备朝向。
             send uses a 1bpp direct frame by default; --png uses PNG. --persist keeps the frame across reboots.
+            --landscape sends a 1216x684 landscape frame; GET /state is checked before sending.
 
             dashboard 默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。--render 只生成本地预览，不联网。
             内容超出一页时自动分页并整组发送；--font-size 覆盖 JSON 的 font_size，--page 选择预览页。
@@ -70,14 +72,17 @@ struct ReadPicoCanvasCLI {
         case "send" where arguments.count >= 4:
             var usePNG = false
             var persist = false
+            var landscape = false
             for option in arguments[4...] {
                 switch option {
                 case "--png": usePNG = true
                 case "--persist": persist = true
+                case "--landscape": landscape = true
                 default: usage()
                 }
             }
-            await send(host: arguments[2], path: arguments[3], usePNG: usePNG, persist: persist)
+            await send(host: arguments[2], path: arguments[3], usePNG: usePNG, persist: persist,
+                       orientation: CanvasOrientationOption.orientation(landscape: landscape))
         case "dashboard":
             await DashboardCommand.run(Array(arguments.dropFirst(2)))
         case "schedule":
@@ -94,19 +99,26 @@ struct ReadPicoCanvasCLI {
         }
     }
 
-    private static func send(host: String, path: String, usePNG: Bool, persist: Bool) async {
+    private static func send(
+        host: String,
+        path: String,
+        usePNG: Bool,
+        persist: Bool,
+        orientation: CanvasOrientation
+    ) async {
         do {
             let raw = try Data(contentsOf: URL(fileURLWithPath: path))
             let payload: Data
             let kind: String
             if usePNG {
-                payload = try ImagePreparer().prepare(data: raw)
+                payload = try ImagePreparer().prepare(data: raw, orientation: orientation)
                 kind = "PNG"
             } else {
-                payload = try ImagePreparer().prepareBitmap(data: raw)
+                payload = try ImagePreparer().prepareBitmap(data: raw, orientation: orientation)
                 kind = "1bpp"
             }
-            print("已转换 / prepared: \(CanvasProtocol.width)x\(CanvasProtocol.height) \(kind), \(payload.count) 字节 / bytes")
+            print("已转换 / prepared: \(orientation.width)x\(orientation.height) \(orientation.rawValue) \(kind), \(payload.count) 字节 / bytes")
+            await CanvasOrientationOption.check(host: host, orientation: orientation)
             let client = CanvasClient()
             let response = usePNG
                 ? try await client.send(image: payload, to: host, persist: persist)
@@ -124,7 +136,7 @@ struct ReadPicoCanvasCLI {
         do {
             let state = try await StateClient().fetch(from: host)
             let pages = state.pageCount.map { " pages=\($0) page=\((state.pageIndex ?? 0) + 1)" } ?? ""
-            print("\(state.mode) ready=\(state.ready) ssid=\(state.ssid) ip=\(state.ip) frames=\(state.frames) failures=\(state.failures) last=\(state.lastMs)ms\(pages)")
+            print("\(state.mode) ready=\(state.ready) orientation=\(state.canvasOrientation.rawValue) \(state.width)x\(state.height) ssid=\(state.ssid) ip=\(state.ip) frames=\(state.frames) failures=\(state.failures) last=\(state.lastMs)ms\(pages)")
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("失败 / failed: \(error)\n".utf8))

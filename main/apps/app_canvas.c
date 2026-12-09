@@ -20,7 +20,12 @@
  * enters a password and saves it in place.
  *
  * 冻结：解码只发生在 HTTP 任务；render 只搬运已完成的帧，不再解码。
+ * 冻结：无线屏幕是唯一可横屏的页；朝向只在 page 自己绘制与推屏期间生效，
+ * 离开 render/回调就回到竖屏，菜单、锁屏、其他页永远按竖屏绘制。
  * Frozen: Decoding happens only in the HTTP task; render only copies a finished frame.
+ * Frozen: The wireless screen is the only page that may go landscape; the orientation is
+ * live only while this page paints and presents, so menus, the lock face and other pages
+ * always draw in portrait.
  */
 
 #include "app.h"
@@ -41,6 +46,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "read_pico_canvas.h"
+#include "read_pico_init.h"
 #include "read_pico_listen.h"
 #include "read_pico_net.h"
 #include "settings.h"
@@ -57,6 +63,7 @@ static const char* TAG_LISTEN = "listen_page";
 // Poll status faster until an address arrives so "connected" and the IP reach the screen sooner.
 #define CANVAS_CONNECT_POLL_MS 250
 #define NETWORK_ROWS 6
+#define NETWORK_ROWS_LAND 4
 #define PASSWORD_MAX 64
 #define KEY_COUNT 40
 
@@ -71,13 +78,16 @@ static const char* TAG_LISTEN = "listen_page";
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 // 跟读布局从顶边 24 起步，让正文占满标题与底栏之间的整块高度。
+// 横版的菜单把手在右上角（竖版把手矩形的物理对应位置），正文改从它下面起步。
 // The reading layout starts 24px from the top so the text fills the whole band between title and bar.
+// The landscape menu handle sits in the top-right corner (the physical image of the portrait
+// handle rect), so landscape reading text starts below it.
 #define LISTEN_READING_TOP 24
-// 浮层工具条：2×3 按钮网格，面板顶到状态栏上方。
-// Overlay toolbar: a 2x3 button grid; the panel ends just above the status bar.
+#define LISTEN_READING_TOP_LAND 132
+// 浮层工具条：2×3 按钮网格（横版转成 3×2），面板顶到状态栏上方。
+// Overlay toolbar: a 2x3 button grid (3x2 in landscape); the panel ends just above the status bar.
 #define LISTEN_TOOL_COLS 2
 #define LISTEN_TOOL_ROWS 3
-#define LISTEN_TOOL_COUNT (LISTEN_TOOL_COLS * LISTEN_TOOL_ROWS)
 // 面板顶部三条提示文字占的高度：分隔线留白 + 3 行小字。
 // Head height of the panel: rule spacing plus three small-text lines.
 #define LISTEN_TOOL_HEAD_H 112
@@ -172,6 +182,178 @@ static int64_t s_listen_poll_ms;
 static void render(app_ctx_t* ctx, uint8_t* fb);
 static void update_layout_state(unsigned* page_index, unsigned* page_count, void* ctx);
 static void copy_str(char* dst, size_t cap, const char* src);
+static app_redraw_t cycle_orientation(app_ctx_t* ctx);
+
+/* ---- 朝向 / Orientation ---- */
+
+// 自动档去抖：同一个判定连续保持这么久才真正换向。
+// Auto-gear debounce: one verdict must hold this long before the page turns.
+#define AUTO_ORIENT_HOLD_MS 2000
+// 自动档读朝向的间隔；6D 不需要更快。
+// Auto-gear orientation poll interval; 6D needs nothing faster.
+#define AUTO_ORIENT_POLL_MS 200
+// 6D 阈值与连续样本数，与 IMU 诊断页默认值一致。
+// 6D threshold and sample count, matching the IMU lab page defaults.
+#define AUTO_ORIENT_THS_MG 512
+#define AUTO_ORIENT_DURATION 2
+
+// 横版就是面板原生朝向，竖版是固件的倒置竖屏。
+// Landscape is the panel's native frame; portrait is the firmware's inverted portrait.
+static bool s_land;
+// 屏上缓存帧自己的朝向；换档后它与 s_land 不一致的那一帧不显示。
+// The cached frame's own orientation; after a gear change a frame that disagrees is not shown.
+static bool s_frame_land;
+// 页内三档：竖 / 横 / 自动，掉电保留。
+// The page's three gears: portrait, landscape, auto; kept across power loss.
+static app_canvas_orient_t s_gear = APP_CANVAS_ORIENT_PORTRAIT;
+static bool s_sensor_armed;
+static sc7a20h_orient_t s_auto_seen = SC7A20H_ORIENT_UNKNOWN;
+static int64_t s_auto_since_ms;
+static int64_t s_auto_poll_ms;
+// HTTP 任务正在解码时不让自动档换向，等本次呈现完成。
+// The HTTP task is decoding: auto must not turn until this frame has been presented.
+static volatile bool s_ingest;
+
+static int page_width(void) {
+    return s_land ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH;
+}
+
+static int page_height(void) {
+    return s_land ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT;
+}
+
+// 本页内容宽度只看朝向，不依赖调用时全局旋转是不是已经切过去。
+// The page content width follows the orientation, not whether the global rotation has already switched.
+static int content_width(void) {
+    return page_width() - 2 * UI_MARGIN;
+}
+
+// 底栏贴着当前页高；竖版就等于 ui_kit 的 UI_BAR_TOP。
+// The bar hugs the current page height; in portrait this equals ui_kit's UI_BAR_TOP.
+static int bar_top(void) {
+    return s_land ? page_height() - UI_BAR_MARGIN - UI_BAR_H : UI_BAR_TOP;
+}
+
+// 与 ui_bar_rect 同一套横向算法，只把 y 换成当前朝向的底栏顶。
+// Same horizontal math as ui_bar_rect; only y follows the current orientation's bar top.
+static EpdRect bar_rect(int col, int cols) {
+    const int right = page_width() - UI_BAR_MARGIN - UI_MENU_BTN_SIZE - UI_GAP;
+    const int avail = right - UI_MARGIN;
+    const int w = (avail - (cols - 1) * UI_GAP) / cols;
+    return (EpdRect){UI_MARGIN + col * (w + UI_GAP), bar_top(), w, UI_BAR_H};
+}
+
+// 横版把手放在右上角：它正好是竖版把手矩形在物理上的位置，
+// 所以主循环按竖屏坐标做的全局把手命中不用改一行代码。
+// The landscape handle sits in the top-right corner: that is exactly the physical image of the
+// portrait handle rect, so the loop's global handle hit test needs no change at all.
+static EpdRect menu_handle_rect(void) {
+    return (EpdRect){page_width() - UI_BAR_MARGIN - UI_MENU_BTN_SIZE,
+                     s_land ? UI_BAR_MARGIN : UI_BAR_TOP,
+                     UI_MENU_BTN_SIZE, UI_MENU_BTN_SIZE};
+}
+
+// 竖版直接用公共把手；横版画同样的选中框加一个朝上的箭头。
+// Portrait uses the shared handle; landscape paints the same ring plus an upward arrow.
+static void draw_menu_handle(uint8_t* fb) {
+    if (!s_land) {
+        ui_draw_menu_handle(fb, false);
+        return;
+    }
+    EpdRect btn = menu_handle_rect();
+    ui_draw_selected_round_rect(fb, btn, UI_BTN_RADIUS);
+    const int cx = btn.x + btn.width / 2;
+    const int cy = btn.y + btn.height / 2;
+    epd_fill_triangle(cx, cy - 11, cx - 14, cy + 10, cx + 14, cy + 10, UI_GRAY_BLACK, fb);
+}
+
+// 绘制与命中共用一套逻辑坐标：进入时切到本页朝向，离开时恢复原旋转。
+// Drawing and hit testing share one logical space: switch on entry, restore the previous rotation on exit.
+static enum EpdRotation enter_page_rotation(void) {
+    const enum EpdRotation prev = epd_get_rotation();
+    epd_set_rotation(s_land ? EPD_ROT_LANDSCAPE : EPD_ROT_INVERTED_PORTRAIT);
+    return prev;
+}
+
+static void leave_page_rotation(enum EpdRotation prev) {
+    epd_set_rotation(prev);
+}
+
+// 触摸报点仍在竖屏逻辑坐标；横版画布就是物理坐标系，所以 (x, y) → (y, ph-1-x)。
+// Touch reports stay in portrait logical coordinates; the landscape canvas is the physical
+// frame, so (x, y) maps to (y, ph-1-x).
+static void land_point(int* x, int* y) {
+    if (!s_land) return;
+    const int px = *x, py = *y;
+    *x = py;
+    *y = READ_PICO_CANVAS_LANDSCAPE_HEIGHT - 1 - px;
+}
+
+// 横版的 x 轴来自竖版的 y 轴，所以上下滑与左右滑互换。
+// The landscape x axis comes from the portrait y axis, so vertical and horizontal swipes swap.
+static ui_gesture_type_t land_gesture(ui_gesture_type_t type) {
+    switch (type) {
+        case UI_GESTURE_SWIPE_U: return UI_GESTURE_SWIPE_L;
+        case UI_GESTURE_SWIPE_D: return UI_GESTURE_SWIPE_R;
+        case UI_GESTURE_SWIPE_L: return UI_GESTURE_SWIPE_U;
+        case UI_GESTURE_SWIPE_R: return UI_GESTURE_SWIPE_D;
+        default: return type;
+    }
+}
+
+static ui_gesture_event_t orient_gesture(const ui_gesture_event_t* ev) {
+    ui_gesture_event_t out = *ev;
+    if (!s_land) return out;
+    out.type = land_gesture(ev->type);
+    int x = ev->x0, y = ev->y0;
+    land_point(&x, &y);
+    out.x0 = (uint16_t)x;
+    out.y0 = (uint16_t)y;
+    x = ev->x;
+    y = ev->y;
+    land_point(&x, &y);
+    out.x = (uint16_t)x;
+    out.y = (uint16_t)y;
+    return out;
+}
+
+// 自动档占用加速度计；关掉时把 AOI1 配置清回 0 再下电，与 IMU 页的收尾一致。
+// Auto gear owns the accelerometer; turning it off clears AOI1 and powers down like the IMU page does.
+static void orient_arm(app_ctx_t* ctx, bool on) {
+    if (on == s_sensor_armed) return;
+    s_sensor_armed = on;
+    if (!ctx->acc) return;
+    if (on) {
+        read_pico_sensor_wake(ctx->acc);
+        sc7a20h_orientation_arm(ctx->acc, false, AUTO_ORIENT_THS_MG, AUTO_ORIENT_DURATION);
+        s_auto_seen = SC7A20H_ORIENT_UNKNOWN;
+        s_auto_since_ms = ctx->now_ms;
+        s_auto_poll_ms = ctx->now_ms;
+    } else {
+        sc7a20h_aoi_cfg_t off = {0};
+        sc7a20h_aoi_config(ctx->acc, SC7A20H_AOI1, &off);
+        read_pico_sensor_sleep(ctx->acc);
+    }
+}
+
+// 6D 判定到朝向（真机地面真值）：PX/NX 是竖握，PY/NY 是横放，PZ/NZ（平躺）不参与。
+// 6D verdict to orientation (hardware ground truth): PX/NX are upright, PY/NY are on the side,
+// and PZ/NZ (flat) never turn the page.
+static bool auto_wants_landscape(sc7a20h_orient_t orient, bool* known) {
+    switch (orient) {
+        case SC7A20H_ORIENT_PX:
+        case SC7A20H_ORIENT_NX:
+            *known = true;
+            return false;
+        case SC7A20H_ORIENT_PY:
+        case SC7A20H_ORIENT_NY:
+            *known = true;
+            return true;
+        default:
+            *known = false;
+            return s_land;
+    }
+}
 
 /* ---- 画布 / Canvas ---- */
 
@@ -183,8 +365,29 @@ static void persist_frame(unsigned page) {
         return;
     }
     if (page >= READ_PICO_CANVAS_MAX_PAGES || !s_pages[page]) return;
-    esp_err_t err = canvas_persist_save(s_pages[page], s_frame_bytes, epd_width(), epd_height());
+    // 帧头存逻辑宽高，恢复时才能从帧尺寸刀出朝向（两种朝向的字节数相同）。
+    // The header stores the logical size so restore can pick the orientation from it
+    // (both orientations have the same byte count).
+    const int width = s_land ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH;
+    const int height = s_land ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT;
+    esp_err_t err = canvas_persist_save(s_pages[page], s_frame_bytes, width, height);
     if (err != ESP_OK) ESP_LOGW(TAG, "persist failed: %s", esp_err_to_name(err));
+}
+
+// 内容优先：帧尺寸换了朝向就是一次新内容，旧页集作废。调用方已持锁。
+// Content first: a frame of the other orientation starts a new content session, so the old
+// page set is dropped. The caller already holds the lock.
+static void adopt_orientation_locked(bool land) {
+    s_frame_land = land;
+    if (s_land == land) return;
+    s_land = land;
+    for (unsigned i = 1; i < READ_PICO_CANVAS_MAX_PAGES; ++i) {
+        free(s_pages[i]);
+        s_pages[i] = NULL;
+    }
+    s_page_count = 1;
+    s_current_page = 0;
+    ESP_LOGI(TAG, "content orientation -> %s", land ? "landscape" : "portrait");
 }
 
 // 在锁内准备页槽；页数变化时清空当前页并释放多余槽。分配失败保持旧状态。
@@ -248,19 +451,33 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
     }
 
     int64_t started = esp_timer_get_time();
+    // 帧尺寸已经决定了目标画布；手刀档的尺寸校验在 HTTP 层做完。
+    // The frame size already picked the target canvas; the HTTP layer did the fixed-gear size check.
+    const bool land = frame->landscape;
+    const int want_w = land ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH;
+    const int want_h = land ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT;
 
     if (frame->format == READ_PICO_CANVAS_FORMAT_1BPP) {
-        if (frame->len != READ_PICO_CANVAS_BITMAP_BYTES) return READ_PICO_CANVAS_SINK_BAD_IMAGE;
+        const size_t stride = land ? READ_PICO_CANVAS_LANDSCAPE_BITMAP_STRIDE
+                                   : READ_PICO_CANVAS_BITMAP_STRIDE;
+        const size_t bytes = land ? READ_PICO_CANVAS_LANDSCAPE_BITMAP_BYTES
+                                  : READ_PICO_CANVAS_BITMAP_BYTES;
+        if (frame->len != bytes) return READ_PICO_CANVAS_SINK_BAD_IMAGE;
         if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
             return READ_PICO_CANVAS_SINK_BUSY;
         }
+        adopt_orientation_locked(land);
         if (!page_slots_ready(page_count)) {
             xSemaphoreGive(s_frame_lock);
             return READ_PICO_CANVAS_SINK_BUSY;
         }
-        canvas_blit_portrait_1bpp(frame->data, READ_PICO_CANVAS_BITMAP_STRIDE,
-                                  READ_PICO_CANVAS_WIDTH, READ_PICO_CANVAS_HEIGHT,
-                                  s_pages[page_index], epd_width(), epd_height());
+        if (land) {
+            canvas_blit_landscape_1bpp(frame->data, (int)stride, want_w, want_h,
+                                       s_pages[page_index], epd_width(), epd_height());
+        } else {
+            canvas_blit_portrait_1bpp(frame->data, (int)stride, want_w, want_h,
+                                      s_pages[page_index], epd_width(), epd_height());
+        }
         s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
         note_page_locked(page_count, page_index);
         if (frame->persist) persist_frame(page_index);
@@ -269,34 +486,44 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
         return READ_PICO_CANVAS_SINK_OK;
     }
 
+    // 解码期间不允许自动档换向。/ Auto must not turn the page while this decode is running.
+    s_ingest = true;
     uint8_t* gray = NULL;
     int w = 0, h = 0;
-    bool exact = canvas_decode_png(frame->data, frame->len, &gray, &w, &h);
+    bool exact = canvas_decode_png_ex(frame->data, frame->len, want_w, want_h, &gray, &w, &h);
     if (!exact) {
-        // 非画布尺寸：交给有界解码器，再等比放进画布。
-        // Off-size input: bounded decode, then aspect-fit into the canvas.
-        if (!canvas_decode_fit_to_canvas(frame->data, frame->len, &gray)) {
+        // 非画布尺寸：交给有界解码器，再等比放进当前朝向的画布。
+        // Off-size input: bounded decode, then aspect-fit into the canvas of the current orientation.
+        if (!canvas_decode_fit_ex(frame->data, frame->len, want_w, want_h, &gray)) {
+            s_ingest = false;
             return READ_PICO_CANVAS_SINK_BAD_IMAGE;
         }
-        w = READ_PICO_CANVAS_WIDTH;
-        h = READ_PICO_CANVAS_HEIGHT;
+        w = want_w;
+        h = want_h;
     }
 
     if (!s_scratch) {
         if (exact) canvas_decode_free(gray); else free(gray);
+        s_ingest = false;
         return READ_PICO_CANVAS_SINK_BUSY;
     }
     canvas_dither_4bpp(gray, w, h, s_scratch);
     if (exact) canvas_decode_free(gray); else free(gray);
+    s_ingest = false;
 
     if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) {
         return READ_PICO_CANVAS_SINK_BUSY;
     }
+    adopt_orientation_locked(land);
     if (!page_slots_ready(page_count)) {
         xSemaphoreGive(s_frame_lock);
         return READ_PICO_CANVAS_SINK_BUSY;
     }
-    canvas_blit_portrait_4bpp(s_scratch, w, h, s_pages[page_index], epd_width(), epd_height());
+    if (land) {
+        canvas_blit_landscape_4bpp(s_scratch, w, h, s_pages[page_index], epd_width(), epd_height());
+    } else {
+        canvas_blit_portrait_4bpp(s_scratch, w, h, s_pages[page_index], epd_width(), epd_height());
+    }
     s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
     note_page_locked(page_count, page_index);
     if (frame->persist) persist_frame(page_index);
@@ -390,6 +617,14 @@ static const char* canvas_state_page(void* ctx) {
     return s_screen == SCREEN_MODE_LISTEN ? "listen" : "canvas";
 }
 
+// GET /state 的朝向字段与收图校验共用这里：手动档为固定朝向，自动档不固定。
+// GET /state's orientation field and the upload size check share this: a manual gear pins it, auto does not.
+static const char* canvas_orientation(bool* fixed, void* ctx) {
+    (void)ctx;
+    if (fixed) *fixed = s_gear != APP_CANVAS_ORIENT_AUTO;
+    return s_land ? "landscape" : "portrait";
+}
+
 static esp_err_t start_service(read_pico_net_mode_t mode) {
     read_pico_canvas_stop();
     read_pico_canvas_cfg_t cfg = {
@@ -398,6 +633,7 @@ static esp_err_t start_service(read_pico_net_mode_t mode) {
         .mode = mode,
         .page_state = canvas_page_state,
         .state_page = canvas_state_page,
+        .orientation = canvas_orientation,
     };
     esp_err_t err = read_pico_canvas_start(&cfg);
     s_mode = mode;
@@ -465,14 +701,36 @@ static char keyboard_char(int id) {
 }
 
 static EpdRect network_row_rect(int row) {
+    // 横版矮一半以上，一行只放 4 条网络。
+    // Landscape is less than half as tall, so a page holds 4 networks.
+    if (s_land) return (EpdRect){UI_MARGIN, 240 + row * 82, ui_content_width(), 72};
     return (EpdRect){UI_MARGIN, 330 + row * 100, ui_content_width(), 88};
 }
 
+static int network_rows(void) {
+    return s_land ? NETWORK_ROWS_LAND : NETWORK_ROWS;
+}
+
+// 底栏命中按当前朝向的底栏矩形算。/ Bar hit test follows the current orientation's bar rect.
+static int bar_hit(uint16_t x, uint16_t y, int cols) {
+    for (int i = 0; i < cols; ++i) if (ui_rect_hit(bar_rect(i, cols), x, y)) return i;
+    return -1;
+}
+
 static EpdRect keyboard_rect(int id) {
+    // 横版把 4 行键位压矮，下面还给特殊键与三个动作键留位置。
+    // Landscape compresses the four key rows so the special and action rows still fit.
+    if (s_land) return ui_grid_rect(id % 10, 10, id / 10, 272, 60);
     return ui_grid_rect(id % 10, 10, id / 10, 430, 88);
 }
 
+static EpdRect special_rect(int col) {
+    if (s_land) return ui_grid_rect(col, 4, 0, 544, 56);
+    return ui_row_rect(col, 4, 830, 84);
+}
+
 static EpdRect password_action_rect(int col) {
+    if (s_land) return ui_grid_rect(col, 3, 0, 608, 56);
     return ui_row_rect(col, 3, 930, 84);
 }
 
@@ -524,6 +782,30 @@ static void draw_row(uint8_t* fb, int y, const char* label, const char* value) {
     ui_text(fb, UI_MARGIN + 140, y, UI_PX_VALUE_SM, value, EPD_DRAW_ALIGN_LEFT, false);
 }
 
+// 三档循环的按钮文案。/ Button label for the three-gear cycle.
+static const char* orient_label(void) {
+    switch (s_gear) {
+        case APP_CANVAS_ORIENT_LANDSCAPE: return "朝向 横屏";
+        case APP_CANVAS_ORIENT_AUTO: return "朝向 自动";
+        default: return "朝向 竖屏";
+    }
+}
+
+// 朝向按钮与三个动作按钮的矩形随朝向变化，绘制与命中共用。
+// The orientation button and the three action buttons follow the orientation; drawing and hit testing share them.
+static EpdRect orient_button_rect(void) {
+    return s_land ? bar_rect(3, 4) : bar_rect(0, 2);
+}
+
+static EpdRect status_action_rect(int i) {
+    return s_land ? bar_rect(i, 4) : ui_row_rect(i, 3, 900, 84);
+}
+
+static EpdRect status_image_rect(void) {
+    return s_land ? (EpdRect){UI_MARGIN, 478, ui_content_width(), 60}
+                  : (EpdRect){UI_MARGIN, 800, ui_content_width(), 76};
+}
+
 static void age_text(char* out, size_t cap, int64_t last_ms, int64_t now_ms) {
     if (last_ms <= 0) {
         snprintf(out, cap, "尚未接收");
@@ -534,7 +816,107 @@ static void age_text(char* out, size_t cap, int64_t last_ms, int64_t now_ms) {
     else snprintf(out, cap, "%lld 分钟前", age_s / 60);
 }
 
+// 横版状态页：左列网络与会话，右列地址与提示，底部一行按钮。
+// Landscape status view: network and session on the left, address and hints on the right, one button row below.
+static void draw_status_view_landscape(uint8_t* fb) {
+    ui_clear_page(fb);
+    ui_text(fb, UI_MARGIN, UI_HEADER_TITLE_Y, UI_PX_TITLE, "无线屏幕", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text(fb, UI_MARGIN, UI_HEADER_SUB_Y, UI_PX_SUB, "传图 / 看板 / 听书", EPD_DRAW_ALIGN_LEFT, false);
+    ui_hairline(fb, UI_HEADER_RULE_Y, UI_MARGIN, ui_content_width(), UI_GRAY_BLACK);
+
+    char line[160];
+    const int y = UI_CONTENT_TOP + 8;
+    const int right_x = UI_MARGIN + 660;
+
+    if (s_start_error != ESP_OK) {
+        ui_text(fb, UI_MARGIN, y, UI_PX_LABEL, "无线屏幕服务未启动", EPD_DRAW_ALIGN_LEFT, false);
+        snprintf(line, sizeof(line), "%s", esp_err_to_name(s_start_error));
+        ui_text(fb, UI_MARGIN, y + 56, UI_PX_VALUE_SM, line, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, UI_MARGIN, y + 104, UI_PX_CAPTION, "轻点「配网」选择 WiFi，或切到设备热点。",
+                EPD_DRAW_ALIGN_LEFT, false);
+    } else {
+        ui_text(fb, UI_MARGIN, y, UI_PX_LABEL,
+                s_mode == READ_PICO_NET_MODE_AP ? "设备热点" : "已保存的 WiFi", EPD_DRAW_ALIGN_LEFT, false);
+        int ry = y + 56;
+        snprintf(line, sizeof(line), "%s", s_mode == READ_PICO_NET_MODE_AP
+                     ? (s_status.ssid[0] ? s_status.ssid : "ReadPico")
+                     : (s_status.wifi_ssid[0] ? s_status.wifi_ssid : "—"));
+        fit_label(line, UI_PX_VALUE_SM, 380);
+        draw_row(fb, ry, "网络", line);
+        snprintf(line, sizeof(line), "%s", s_status.network_ready
+                     ? (s_status.ip[0] ? s_status.ip : "已连接")
+                     : (s_status.last_error == ESP_ERR_TIMEOUT ? "连接超时" : "连接中…"));
+        fit_label(line, UI_PX_VALUE_SM, 380);
+        draw_row(fb, ry + 48, "地址", line);
+        if (s_page_count > 1) {
+            snprintf(line, sizeof(line), "%u 帧 · 失败 %u · %u 页", s_status.frames,
+                     s_status.failures, s_page_count);
+        } else {
+            snprintf(line, sizeof(line), "%u 帧 · 失败 %u", s_status.frames, s_status.failures);
+        }
+        fit_label(line, UI_PX_VALUE_SM, 380);
+        draw_row(fb, ry + 96, "接收", line);
+        age_text(line, sizeof(line), s_status.last_upload_ms, esp_timer_get_time() / 1000);
+        fit_label(line, UI_PX_VALUE_SM, 380);
+        draw_row(fb, ry + 144, "上次画面", line);
+        if (s_mode == READ_PICO_NET_MODE_STA) {
+            draw_row(fb, ry + 192, "设备名", s_status.mdns_started ? "readpico.local" : "—");
+        }
+
+        // 右列：地址与用法提示。/ Right column: address and usage hints.
+        if (s_status.network_ready && s_status.url[0]) {
+            copy_str(line, sizeof(line), s_status.url);
+            fit_label(line, UI_PX_BODY, page_width() - UI_MARGIN - right_x);
+            ui_text(fb, right_x, y, UI_PX_BODY, line, EPD_DRAW_ALIGN_LEFT, false);
+            snprintf(line, sizeof(line), "%s/image", s_status.url);
+            ui_text(fb, right_x, y + 48, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+        }
+        if (s_mode == READ_PICO_NET_MODE_AP) {
+            ui_text(fb, right_x, y + 104, UI_PX_CAPTION,
+                    "连接此热点后打开上面的地址。", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text(fb, right_x, y + 140, UI_PX_CAPTION,
+                    "口令 " READ_PICO_NET_AP_PASSWORD, EPD_DRAW_ALIGN_LEFT, false);
+            // 口令行占一格，投屏提示再下一行，两行不再叠在一起。
+            // The password occupies its own row; the casting hint moves one row down so they no longer overlap.
+            ui_text(fb, right_x, y + 176, UI_PX_CAPTION,
+                    "可传图或看板，也可从 Mac/iOS 投屏听书。", EPD_DRAW_ALIGN_LEFT, false);
+        } else {
+            ui_text(fb, right_x, y + 104, UI_PX_CAPTION,
+                    "用配套端传图或看板，也可从 Mac/iOS 投屏听书。", EPD_DRAW_ALIGN_LEFT, false);
+        }
+        if (s_frame_seq || s_has_saved_frame) {
+            snprintf(line, sizeof(line), "第 %u/%u 页 · 左右滑动或 KEY1/KEY3 翻页。",
+                     s_current_page + 1, s_page_count > s_current_page + 1 ? s_page_count : s_current_page + 1);
+            // 右列按 36px 行距排：104/140/176/212/248，末行底边到图片按钮仍余 18px。
+            // The right column follows a 36px rhythm: 104/140/176/212/248, leaving 18px above the image button.
+            ui_text(fb, right_x, y + 212, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+            ui_text(fb, right_x, y + 248, UI_PX_CAPTION,
+                    "轻点空白处或按 KEY2 在画面与状态间切换。", EPD_DRAW_ALIGN_LEFT, false);
+        }
+    }
+
+    if (s_frame_seq) {
+        ui_draw_button(fb, status_image_rect(), "整屏重绘当前页", false);
+    } else if (s_has_saved_frame) {
+        ui_draw_button(fb, status_image_rect(), "显示上次图片", false);
+    }
+    const char* labels[3] = {
+        "配网",
+        s_mode == READ_PICO_NET_MODE_AP
+            ? (s_configured ? "用已有 WiFi" : "无已保存网络")
+            : "切换热点",
+        s_mode == READ_PICO_NET_MODE_STA ? "重试连接" : "刷新状态",
+    };
+    for (int i = 0; i < 3; ++i) ui_draw_button(fb, status_action_rect(i), labels[i], false);
+    ui_draw_button(fb, orient_button_rect(), orient_label(), false);
+    draw_menu_handle(fb);
+}
+
 static void draw_status_view(uint8_t* fb) {
+    if (s_land) {
+        draw_status_view_landscape(fb);
+        return;
+    }
     ui_clear_page(fb);
     ui_text(fb, UI_MARGIN, UI_HEADER_TITLE_Y, UI_PX_TITLE, "无线屏幕", EPD_DRAW_ALIGN_LEFT, false);
     ui_text(fb, UI_MARGIN, UI_HEADER_SUB_Y, UI_PX_SUB, "传图 / 看板 / 听书", EPD_DRAW_ALIGN_LEFT, false);
@@ -591,7 +973,6 @@ static void draw_status_view(uint8_t* fb) {
         }
     }
 
-    const int button_y = 900;
     const char* labels[3] = {
         "配网",
         s_mode == READ_PICO_NET_MODE_AP
@@ -599,10 +980,10 @@ static void draw_status_view(uint8_t* fb) {
             : "切换热点",
         s_mode == READ_PICO_NET_MODE_STA ? "重试连接" : "刷新状态",
     };
-    for (int i = 0; i < 3; ++i) ui_draw_button(fb, ui_row_rect(i, 3, button_y, 84), labels[i], false);
+    for (int i = 0; i < 3; ++i) ui_draw_button(fb, status_action_rect(i), labels[i], false);
     // 接管三键后由本页提供整屏强刷入口。/ Owning the keys means this page offers its own full refresh.
     if (s_frame_seq) {
-        ui_draw_button(fb, (EpdRect){UI_MARGIN, 800, ui_content_width(), 76}, "整屏重绘当前页", false);
+        ui_draw_button(fb, status_image_rect(), "整屏重绘当前页", false);
         if (s_page_count > 1) {
             snprintf(line, sizeof(line), "第 %u/%u 页 · 左右滑动或 KEY1/KEY3 翻页。",
                      s_current_page + 1, s_page_count);
@@ -614,32 +995,37 @@ static void draw_status_view(uint8_t* fb) {
     } else if (s_has_saved_frame) {
         // 内存中暂无帧：提供一条从分区恢复上次画面当屏保的入口。
         // No frame in memory: offer restoring the last saved frame from the partition as a screen saver.
-        ui_draw_button(fb, (EpdRect){UI_MARGIN, 800, ui_content_width(), 76}, "显示上次图片", false);
+        ui_draw_button(fb, status_image_rect(), "显示上次图片", false);
         ui_text(fb, UI_MARGIN, 1010, UI_PX_CAPTION, "点按钮把上次保存的画面全屏显示。",
                 EPD_DRAW_ALIGN_LEFT, false);
     }
-    ui_draw_menu_handle(fb, false);
+    ui_draw_button(fb, orient_button_rect(), orient_label(), false);
+    draw_menu_handle(fb);
 }
 
 static void draw_networks(uint8_t* fb) {
     ui_clear_page(fb);
     ui_draw_header(fb, "选择 WiFi", "选择 2.4 GHz 网络，保存后回到无线屏幕");
+    const int hint_y = s_land ? 166 : 196;
+    const int status_y = s_land ? 198 : 250;
+    const int detail_dy = s_land ? 38 : 50;
     if (s_configured) {
         char saved[64];
         snprintf(saved, sizeof(saved), "已保存网络：%s", s_saved_ssid);
         fit_label(saved, UI_PX_CAPTION, ui_content_width());
-        ui_text(fb, UI_MARGIN, 196, UI_PX_CAPTION, saved, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, UI_MARGIN, hint_y, UI_PX_CAPTION, saved, EPD_DRAW_ALIGN_LEFT, false);
     } else {
-        ui_text(fb, UI_MARGIN, 196, UI_PX_CAPTION, "尚未保存 WiFi，点下方网络配网", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, UI_MARGIN, hint_y, UI_PX_CAPTION, "尚未保存 WiFi，点下方网络配网", EPD_DRAW_ALIGN_LEFT, false);
     }
     char count[64];
+    const int rows = network_rows();
     snprintf(count, sizeof(count), "%u 个网络 · 第 %u/%u 页", (unsigned)s_network_count,
-             (unsigned)s_network_page + 1, (unsigned)(s_network_count ? (s_network_count + NETWORK_ROWS - 1) / NETWORK_ROWS : 1));
-    ui_text(fb, UI_MARGIN, 250, UI_PX_CAPTION,
+             (unsigned)s_network_page + 1, (unsigned)(s_network_count ? (s_network_count + rows - 1) / rows : 1));
+    ui_text(fb, UI_MARGIN, status_y, UI_PX_CAPTION,
             s_scan_pending ? "正在扫描，请稍候…" : s_message[0] ? s_message : count,
             EPD_DRAW_ALIGN_LEFT, false);
-    for (int row = 0; row < NETWORK_ROWS; ++row) {
-        size_t index = s_network_page * NETWORK_ROWS + row;
+    for (int row = 0; row < rows; ++row) {
+        size_t index = s_network_page * (size_t)rows + row;
         if (index >= s_network_count) break;
         const read_pico_net_network_t* network = &s_networks[index];
         EpdRect rect = network_row_rect(row);
@@ -650,11 +1036,11 @@ static void draw_networks(uint8_t* fb) {
         ui_text(fb, rect.x + UI_PAD, rect.y + 8, UI_PX_BTN, name, EPD_DRAW_ALIGN_LEFT, false);
         snprintf(detail, sizeof(detail), "%d dBm · %s", network->rssi,
                  !network->supported ? "暂不支持" : network->requires_password ? "需要密码" : "开放网络");
-        ui_text(fb, rect.x + UI_PAD, rect.y + 50, UI_PX_CAPTION, detail, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text(fb, rect.x + UI_PAD, rect.y + detail_dy, UI_PX_CAPTION, detail, EPD_DRAW_ALIGN_LEFT, false);
     }
     const char* bar[4] = {"上一页", "重新扫描", "下一页", "返回画布"};
-    for (int i = 0; i < 4; ++i) ui_draw_button(fb, ui_bar_rect(i, 4), bar[i], false);
-    ui_draw_menu_handle(fb, false);
+    for (int i = 0; i < 4; ++i) ui_draw_button(fb, bar_rect(i, 4), bar[i], false);
+    draw_menu_handle(fb);
 }
 
 static void draw_password(uint8_t* fb) {
@@ -662,14 +1048,23 @@ static void draw_password(uint8_t* fb) {
     ui_draw_header(fb, "WiFi 密码", "输入完成后点连接，密码将保存在设备");
     char name[33];
     snprintf(name, sizeof(name), "%s", s_selected.ssid);
-    fit_label(name, UI_PX_BODY, ui_content_width());
-    ui_text(fb, UI_MARGIN, 176, UI_PX_BODY, name, EPD_DRAW_ALIGN_LEFT, false);
+    fit_label(name, UI_PX_BODY, s_land ? ui_content_width() / 2 : ui_content_width());
+    ui_text(fb, UI_MARGIN, s_land ? 162 : 176, UI_PX_BODY, name, EPD_DRAW_ALIGN_LEFT, false);
     char caption[80];
     size_t len = strlen(s_password);
     snprintf(caption, sizeof(caption), "%s · %u/%u", s_selected.requires_password ? "密码" : "开放网络，无需密码",
              (unsigned)len, PASSWORD_MAX);
-    ui_text(fb, UI_MARGIN, 240, UI_PX_CAPTION, caption, EPD_DRAW_ALIGN_LEFT, false);
-    EpdRect field = {UI_MARGIN, 288, ui_content_width(), 86};
+    if (s_land) {
+        char note[96];
+        snprintf(note, sizeof(note), "%s", s_message[0] ? s_message : caption);
+        const int note_x = UI_MARGIN + ui_content_width() / 2;
+        fit_label(note, UI_PX_CAPTION, page_width() - UI_MARGIN - note_x);
+        ui_text(fb, note_x, 172, UI_PX_CAPTION, note, EPD_DRAW_ALIGN_LEFT, false);
+    } else {
+        ui_text(fb, UI_MARGIN, 240, UI_PX_CAPTION, caption, EPD_DRAW_ALIGN_LEFT, false);
+    }
+    EpdRect field = s_land ? (EpdRect){UI_MARGIN, 206, ui_content_width(), 56}
+                           : (EpdRect){UI_MARGIN, 288, ui_content_width(), 86};
     ui_draw_round_rect(fb, field, UI_BTN_RADIUS, UI_GRAY_BLACK);
     char shown[PASSWORD_MAX + 1];
     if (s_password_visible) memcpy(shown, s_password, len + 1);
@@ -688,12 +1083,14 @@ static void draw_password(uint8_t* fb) {
         s_keyboard_mode == 0 ? "ABC" : s_keyboard_mode == 1 ? "#+=" : "abc",
         "空格", "退格", "取消",
     };
-    for (int i = 0; i < 4; ++i) ui_draw_button(fb, ui_row_rect(i, 4, 830, 84), special[i], false);
+    for (int i = 0; i < 4; ++i) ui_draw_button(fb, special_rect(i), special[i], false);
     const char* actions[3] = {s_password_visible ? "隐藏" : "显示", "连接", "返回"};
     for (int i = 0; i < 3; ++i) ui_draw_button(fb, password_action_rect(i), actions[i], false);
-    ui_text(fb, UI_MARGIN, 1030, UI_PX_CAPTION,
-            s_message[0] ? s_message : "支持字母、数字、符号和空格", EPD_DRAW_ALIGN_LEFT, false);
-    ui_draw_menu_handle(fb, false);
+    if (!s_land) {
+        ui_text(fb, UI_MARGIN, 1030, UI_PX_CAPTION,
+                s_message[0] ? s_message : "支持字母、数字、符号和空格", EPD_DRAW_ALIGN_LEFT, false);
+    }
+    draw_menu_handle(fb);
 }
 
 static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
@@ -706,7 +1103,7 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
         draw_password(fb);
         return;
     }
-    if (!s_show_status && s_frame_seq && s_frame_lock) {
+    if (!s_show_status && s_frame_seq && s_frame_lock && s_frame_land == s_land) {
         if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) == pdTRUE) {
             unsigned page = s_current_page;
             const uint8_t* source = page < READ_PICO_CANVAS_MAX_PAGES ? s_pages[page] : NULL;
@@ -721,33 +1118,36 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
 /* ---- 画布命中与动作 / Canvas hit testing and actions ---- */
 
 static int status_hit(uint16_t x, uint16_t y) {
-    for (int i = 0; i < 3; ++i) if (ui_rect_hit(ui_row_rect(i, 3, 900, 84), x, y)) return i;
-    EpdRect image_button = {UI_MARGIN, 800, ui_content_width(), 76};
-    if (s_frame_seq && ui_rect_hit(image_button, x, y)) return 3;
-    if (!s_frame_seq && s_has_saved_frame && ui_rect_hit(image_button, x, y)) return 4;
+    for (int i = 0; i < 3; ++i) if (ui_rect_hit(status_action_rect(i), x, y)) return i;
+    if (ui_rect_hit(status_image_rect(), x, y)) {
+        if (s_frame_seq) return 3;
+        if (s_has_saved_frame) return 4;
+    }
+    if (ui_rect_hit(orient_button_rect(), x, y)) return 5;
     return -1;
 }
 
 static int network_hit(uint16_t x, uint16_t y) {
-    for (int row = 0; row < NETWORK_ROWS; ++row) {
-        if (s_network_page * NETWORK_ROWS + (size_t)row >= s_network_count) break;
+    const int rows = network_rows();
+    for (int row = 0; row < rows; ++row) {
+        if (s_network_page * (size_t)rows + (size_t)row >= s_network_count) break;
         if (ui_rect_hit(network_row_rect(row), x, y)) return row;
     }
-    int bar = ui_bar_hit(x, y, 4);
+    int bar = bar_hit(x, y, 4);
     return bar >= 0 ? 10 + bar : -1;
 }
 
 static int password_hit(uint16_t x, uint16_t y) {
     for (int i = 0; i < KEY_COUNT; ++i) if (ui_rect_hit(keyboard_rect(i), x, y)) return i;
-    for (int i = 0; i < 4; ++i) if (ui_rect_hit(ui_row_rect(i, 4, 830, 84), x, y)) return 40 + i;
+    for (int i = 0; i < 4; ++i) if (ui_rect_hit(special_rect(i), x, y)) return 40 + i;
     for (int i = 0; i < 3; ++i) if (ui_rect_hit(password_action_rect(i), x, y)) return 50 + i;
     return -1;
 }
 
 static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y) {
-    (void)ctx;
     (void)x;
     (void)y;
+    if (id == 5) return cycle_orientation(ctx);
     if (id == 3) {
         s_show_status = false;
         return APP_REDRAW_FULL;
@@ -757,7 +1157,11 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
         // No frame in memory: load the last saved frame into page 0 and show it full screen as a screen saver.
         if (!s_frame_lock || !s_pages[0]) return APP_REDRAW_PAGE;
         if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) return APP_REDRAW_PAGE;
-        esp_err_t err = canvas_persist_load(s_pages[0], s_frame_bytes, epd_width(), epd_height());
+        // 入口已经按当前朝向筛过，这里直接用当前朝向的宽高校验。
+        // The entry is already filtered by the current orientation, so validate against it directly.
+        const int width = s_land ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH;
+        const int height = s_land ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT;
+        esp_err_t err = canvas_persist_load(s_pages[0], s_frame_bytes, width, height);
         xSemaphoreGive(s_frame_lock);
         if (err != ESP_OK) {
             // 分区内容已失效：收起入口，避免留下点了没反应的按钮。
@@ -769,6 +1173,7 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
         s_page_count = 1;
         s_current_page = 0;
         s_frame_seq = s_seen_seq = 1;
+        s_frame_land = s_land;
         s_last_ms = 0;
         s_show_status = false;
         return APP_REDRAW_FULL;
@@ -799,8 +1204,9 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
 }
 
 static app_redraw_t network_action(int id) {
-    if (id >= 0 && id < NETWORK_ROWS) {
-        size_t index = s_network_page * NETWORK_ROWS + (size_t)id;
+    const int rows = network_rows();
+    if (id >= 0 && id < rows) {
+        size_t index = s_network_page * (size_t)rows + (size_t)id;
         if (index >= s_network_count) return APP_REDRAW_NONE;
         s_selected = s_networks[index];
         if (!s_selected.supported) {
@@ -815,7 +1221,7 @@ static app_redraw_t network_action(int id) {
     }
     if (id == 10 && s_network_page) --s_network_page;
     else if (id == 11) { s_scan_pending = true; s_message[0] = 0; }
-    else if (id == 12 && (s_network_page + 1) * NETWORK_ROWS < s_network_count) ++s_network_page;
+    else if (id == 12 && (s_network_page + 1) * (size_t)rows < s_network_count) ++s_network_page;
     else if (id == 13) { return_to_status(); }
     return (s_view == CANVAS_NETWORKS) ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
 }
@@ -867,39 +1273,45 @@ static bool reading_mode(void) {
 // 跟读正文的固定矩形；排版与绘制共用，避免两种状态算成不同高度。
 // Fixed reading rect shared by layout and drawing, so both states cannot disagree on height.
 static EpdRect reading_rect(void) {
-    return (EpdRect){UI_MARGIN, LISTEN_READING_TOP, ui_content_width(),
-                     UI_BAR_TOP - 8 - LISTEN_READING_TOP};
+    const int top = s_land ? LISTEN_READING_TOP_LAND : LISTEN_READING_TOP;
+    return (EpdRect){UI_MARGIN, top, content_width(), bar_top() - 8 - top};
 }
 
 static EpdRect body_rect(void) {
     if (reading_mode()) return reading_rect();
-    int bottom = UI_BAR_TOP - 8 - LISTEN_STATUS_H;
-    return (EpdRect){UI_MARGIN, UI_CONTENT_TOP, ui_content_width(), bottom - UI_CONTENT_TOP};
+    int bottom = bar_top() - 8 - LISTEN_STATUS_H;
+    return (EpdRect){UI_MARGIN, UI_CONTENT_TOP, content_width(), bottom - UI_CONTENT_TOP};
 }
 
 static EpdRect status_rect(void) {
-    if (reading_mode()) return ui_bar_rect(0, 1);
-    return (EpdRect){UI_MARGIN, UI_BAR_TOP - 8 - LISTEN_STATUS_H, ui_content_width(), LISTEN_STATUS_H};
+    if (reading_mode()) return bar_rect(0, 1);
+    return (EpdRect){UI_MARGIN, bar_top() - 8 - LISTEN_STATUS_H, content_width(), LISTEN_STATUS_H};
 }
 
 // 等待页保留底部两格大按钮；跟读页把它们收进浮层工具条。
 // The waiting page keeps the two bottom cells; the reading page moves them into the overlay toolbar.
-static EpdRect play_rect(void) { return ui_bar_rect(0, 2); }
-static EpdRect full_rect(void) { return ui_bar_rect(1, 2); }
+static EpdRect play_rect(void) { return bar_rect(0, 2); }
+static EpdRect full_rect(void) { return bar_rect(1, 2); }
+
+// 横版把 2×3 的按钮网格转成 3×2，面板高度跟着减半。
+// Landscape turns the 2x3 button grid into 3x2, which halves the panel height.
+static int tool_cols(void) { return s_land ? 3 : LISTEN_TOOL_COLS; }
+static int tool_rows(void) { return s_land ? 2 : LISTEN_TOOL_ROWS; }
+static int tool_count(void) { return tool_cols() * tool_rows(); }
 
 static EpdRect toolbar_panel(void) {
-    int height = LISTEN_TOOL_HEAD_H + LISTEN_TOOL_ROWS * UI_BTN_H +
-                 (LISTEN_TOOL_ROWS - 1) * UI_GAP + UI_PAD;
-    return (EpdRect){UI_MARGIN - 8, UI_BAR_TOP - 8 - height, ui_content_width() + 16, height};
+    int height = LISTEN_TOOL_HEAD_H + tool_rows() * UI_BTN_H +
+                 (tool_rows() - 1) * UI_GAP + UI_PAD;
+    return (EpdRect){UI_MARGIN - 8, bar_top() - 8 - height, content_width() + 16, height};
 }
 
 static EpdRect tool_rect(int i) {
-    return ui_grid_rect(i % LISTEN_TOOL_COLS, LISTEN_TOOL_COLS, i / LISTEN_TOOL_COLS,
+    return ui_grid_rect(i % tool_cols(), tool_cols(), i / tool_cols(),
                         toolbar_panel().y + LISTEN_TOOL_HEAD_H, UI_BTN_H);
 }
 
 static int tool_hit(uint16_t x, uint16_t y) {
-    for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
+    for (int i = 0; i < tool_count(); ++i)
         if (ui_rect_hit(tool_rect(i), x, y)) return i;
     return -1;
 }
@@ -1354,7 +1766,7 @@ static void draw_toolbar(uint8_t* fb) {
             "KEY1 上页 / KEY2 播放暂停 / KEY3 下页", EPD_DRAW_ALIGN_LEFT, false);
     snprintf(line, sizeof(line), "长按正文或点状态栏收起 · 字号 %d px · %s×", s_listen_px, rate_label());
     ui_text(fb, UI_MARGIN, panel.y + 76, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
-    for (int i = 0; i < LISTEN_TOOL_COUNT; ++i)
+    for (int i = 0; i < tool_count(); ++i)
         ui_draw_button(fb, tool_rect(i), tool_label(i), false);
 }
 
@@ -1365,7 +1777,7 @@ static void listen_render(app_ctx_t* ctx, uint8_t* fb) {
         draw_body(fb);
         draw_status(fb);
         if (s_toolbar) draw_toolbar(fb);
-        ui_draw_menu_handle(fb, false);
+        draw_menu_handle(fb);
         return;
     }
     ui_draw_header(fb, "听书", subtitle_text());
@@ -1373,7 +1785,7 @@ static void listen_render(app_ctx_t* ctx, uint8_t* fb) {
     draw_status(fb);
     ui_draw_button(fb, play_rect(), s_playing ? "暂停" : "播放", false);
     ui_draw_button(fb, full_rect(), "重绘", false);
-    ui_draw_menu_handle(fb, false);
+    draw_menu_handle(fb);
 }
 
 /* ---- 听书输入 / Listen input ---- */
@@ -1463,7 +1875,6 @@ static void listen_reset(void) {
 }
 
 static void canvas_enter(app_ctx_t* ctx) {
-    (void)ctx;
     if (!s_frame_lock) s_frame_lock = xSemaphoreCreateMutex();
     if (!s_listen_lock) s_listen_lock = xSemaphoreCreateMutex();
     s_frame_bytes = (size_t)epd_width() * (size_t)epd_height() / 2;
@@ -1476,7 +1887,17 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_last_ms = 0;
     s_show_status = true;
     s_poll_ms = 0;
-    s_has_saved_frame = canvas_persist_has_frame();
+    // 档位决定起始朝向；自动档先把传感器打开，等 6D 判定自己去换。
+    // The gear picks the starting orientation; auto powers the sensor up and lets the 6D verdict turn it.
+    s_gear = app_settings_canvas_orient();
+    s_land = s_gear == APP_CANVAS_ORIENT_LANDSCAPE;
+    orient_arm(ctx, s_gear == APP_CANVAS_ORIENT_AUTO);
+    int saved_w = 0, saved_h = 0;
+    const bool saved_ok = canvas_persist_frame_size(&saved_w, &saved_h);
+    // 保存的帧只在朝向不矛盾时可恢复，否则按钮点了也显示不出来。
+    // A saved frame is offered only when its orientation agrees, otherwise the button could not show it.
+    s_has_saved_frame = saved_ok &&
+        ((saved_w == READ_PICO_CANVAS_LANDSCAPE_WIDTH) == s_land);
     memset(&s_status, 0, sizeof(s_status));
     s_view = CANVAS_STATUS;
     s_scan_pending = false;
@@ -1498,8 +1919,11 @@ static void canvas_enter(app_ctx_t* ctx) {
     // A multi-page set restores only the page that carried the retain header when received.
     if (!s_boot_restore_done) {
         s_boot_restore_done = true;
-        if (s_pages[0] &&
-            canvas_persist_load(s_pages[0], s_frame_bytes, epd_width(), epd_height()) == ESP_OK) {
+        const int width = s_land ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH;
+        const int height = s_land ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT;
+        if (s_pages[0] && s_has_saved_frame &&
+            canvas_persist_load(s_pages[0], s_frame_bytes, width, height) == ESP_OK) {
+            s_frame_land = s_land;
             s_frame_seq = s_seen_seq = 1;
             s_show_status = false;
             ESP_LOGI(TAG, "restored persisted frame");
@@ -1512,6 +1936,12 @@ static void canvas_enter(app_ctx_t* ctx) {
 }
 
 static void canvas_exit(app_ctx_t* ctx) {
+    // 离页必回竖屏：本页是唯一横屏页，菜单、锁屏和其他页都按竖屏画。
+    // Leaving means portrait: this is the only landscape page, and menus, the lock face and other pages draw portrait.
+    orient_arm(ctx, false);
+    s_gear = app_settings_canvas_orient();
+    s_land = false;
+    epd_set_rotation(EPD_ROT_INVERTED_PORTRAIT);
     // 先停服务：画布停止会先停 HTTP、解绑听书路由，之后才能释放正文与版面。
     // Stop first: canvas stop tears down HTTP and detaches listen routes before text and layout are freed.
     read_pico_canvas_stop();
@@ -1677,7 +2107,110 @@ static app_redraw_t listen_tick_ui(app_ctx_t* ctx, app_redraw_t redraw) {
     return redraw;
 }
 
-static app_redraw_t canvas_tick(app_ctx_t* ctx) {
+// 朝向变化必须整屏 GC16 定稿，不走 DU：本页自己画好并推屏，再告诉主循环已刷。
+// An orientation change must settle with a full GC16, never DU: paint and present here, then report done.
+static app_redraw_t present_orientation_change(app_ctx_t* ctx) {
+    const enum EpdRotation prev = enter_page_rotation();
+    render(ctx, ctx->fb);
+    leave_page_rotation(prev);
+    guard_draw_result(ctx->hl, update_display_full(ctx->hl));
+    return APP_REDRAW_DONE;
+}
+
+// 换向后按新的跟读矩形重排，保留当前朗读句（没有则用当前页首）。
+// After a turn, re-lay out for the new reading rect, keeping the current sentence (or the page start).
+static void relayout_after_orientation(void) {
+    if (!s_chapter.text) return;
+    size_t offset = book_layout_page_count() ? book_layout_page_start_offset(s_listen_page) : 0;
+    size_t start = 0, end = 0;
+    if (sentence_range(&start, &end)) offset = start;
+    if (book_layout_build(s_chapter.text, s_chapter.text_len, reading_rect(), s_listen_px)) {
+        s_listen_page = book_layout_page_for_offset(offset);
+        s_layout_failed = false;
+    } else {
+        s_layout_failed = true;
+        s_toolbar = false;
+    }
+    update_page_cache();
+}
+
+// 自动档：6D 判定稳定满 2 秒才换向，平躺（PZ/NZ）不参与。
+// Auto gear: turn only after the 6D verdict holds for 2 s; flat faces (PZ/NZ) never take part.
+static app_redraw_t orientation_tick(app_ctx_t* ctx) {
+    if (s_gear != APP_CANVAS_ORIENT_AUTO || !s_sensor_armed || !ctx->acc) return APP_REDRAW_NONE;
+    // 收帧与听书重排进行中不转，等本次呈现完成。
+    // Do not turn while a frame is landing or listen text is being laid out; wait for that present.
+    if (s_ingest || s_image_pending || s_pending_ready) {
+        s_auto_seen = SC7A20H_ORIENT_UNKNOWN;
+        return APP_REDRAW_NONE;
+    }
+    if (ctx->now_ms - s_auto_poll_ms < AUTO_ORIENT_POLL_MS) return APP_REDRAW_NONE;
+    s_auto_poll_ms = ctx->now_ms;
+
+    sc7a20h_aoi_src_t src;
+    if (sc7a20h_aoi_read(ctx->acc, SC7A20H_AOI1, &src) != ESP_OK) return APP_REDRAW_NONE;
+    sc7a20h_aoi_decode(read_pico_accel_map_aoi(src.src), &src);
+    const sc7a20h_orient_t now = sc7a20h_orientation(&src);
+    // SRC 读完即清，6D 又只在姿势切换瞬间锁存一次，所以 ia=0（UNKNOWN）是「没有新事件」，
+    // 不是「放弃候选」：保留 s_auto_seen 与计时，等下一个真事件。
+    // SRC clears on read and 6D latches only at a posture change, so ia=0 (UNKNOWN) means
+    // "no new event" rather than "drop the candidate": keep s_auto_seen and its timer running.
+    if (now == SC7A20H_ORIENT_UNKNOWN) return APP_REDRAW_NONE;
+    bool known = false;
+    const bool want_land = auto_wants_landscape(now, &known);
+    if (!known || want_land == s_land) {
+        // 平躺（PZ/NZ）或已经是对向：清掉候选，重新计时。
+        // Flat faces (PZ/NZ) or already at the wanted orientation: clear the candidate and restart the timer.
+        s_auto_seen = SC7A20H_ORIENT_UNKNOWN;
+        s_auto_since_ms = ctx->now_ms;
+        return APP_REDRAW_NONE;
+    }
+    if (now != s_auto_seen) {
+        s_auto_seen = now;
+        s_auto_since_ms = ctx->now_ms;
+        return APP_REDRAW_NONE;
+    }
+    if (ctx->now_ms - s_auto_since_ms < AUTO_ORIENT_HOLD_MS) return APP_REDRAW_NONE;
+
+    s_land = want_land;
+    s_auto_seen = now;
+    s_auto_since_ms = ctx->now_ms;
+    // 屏上那张帧属于另一种朝向，换向后不能继续显示，退回状态页或重新排版。
+    // The frame on screen belongs to the other orientation and cannot be shown after the turn.
+    if (s_screen == SCREEN_MODE_CANVAS) s_show_status = true;
+    relayout_after_orientation();
+    ESP_LOGI(TAG, "auto orientation -> %s", want_land ? "landscape" : "portrait");
+    return present_orientation_change(ctx);
+}
+
+// 页内朝向三档循环：竖 → 横 → 自动，持久化后整屏 GC16 重画。
+// Cycle the three in-page gears: portrait, landscape, auto; persist, then repaint with a full GC16.
+static app_redraw_t cycle_orientation(app_ctx_t* ctx) {
+    const app_canvas_orient_t next = (app_canvas_orient_t)(((int)s_gear + 1) % 3);
+    s_gear = next;
+    app_settings_set_canvas_orient(next);
+    orient_arm(ctx, next == APP_CANVAS_ORIENT_AUTO);
+    if (next != APP_CANVAS_ORIENT_AUTO) {
+        const bool land = next == APP_CANVAS_ORIENT_LANDSCAPE;
+        if (land != s_land) {
+            s_land = land;
+            // 屏上那张帧是另一种朝向的物理位图，换向后不能再显示，退回状态页。
+            // The frame on screen is a physical bitmap of the other orientation, so the page falls back to the status view.
+            s_show_status = true;
+        }
+        relayout_after_orientation();
+    }
+    ESP_LOGI(TAG, "orientation gear -> %s", next == APP_CANVAS_ORIENT_AUTO ? "auto"
+             : next == APP_CANVAS_ORIENT_LANDSCAPE ? "landscape" : "portrait");
+    return present_orientation_change(ctx);
+}
+
+static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
+    // 自动档先看朝向；换向时它自己刷完并结束本轮。
+    // Auto gear checks the orientation first; a turn presents itself and ends this tick.
+    const app_redraw_t turned = orientation_tick(ctx);
+    if (turned != APP_REDRAW_NONE) return turned;
+
     // 配网子视图先扫描；其余轮询让路。
     // The provisioning sub-view scans first; other polling yields.
     if (s_screen == SCREEN_MODE_CANVAS && s_view != CANVAS_STATUS) return provisioning_tick(ctx);
@@ -1750,14 +2283,27 @@ static app_redraw_t canvas_tick(app_ctx_t* ctx) {
     return redraw;
 }
 
+static app_redraw_t canvas_tick(app_ctx_t* ctx) {
+    // 本轮的几何计算与绘制都按本页朝向做，返回前恢复竖屏。
+    // This tick's geometry and painting follow the page orientation; portrait is restored before returning.
+    const enum EpdRotation prev = enter_page_rotation();
+    app_redraw_t redraw = canvas_tick_impl(ctx);
+    leave_page_rotation(prev);
+    return redraw;
+}
+
 /* ---- 绘制与输入 / Painting and input ---- */
 
 static void render(app_ctx_t* ctx, uint8_t* fb) {
+    // 朝向只在本页绘制和推屏期间生效；画完就恢复，菜单与锁屏仍按竖屏画。
+    // The orientation is live only while this page paints; it is restored afterwards so menus and the lock face stay portrait.
+    const enum EpdRotation prev = enter_page_rotation();
     if (s_screen == SCREEN_MODE_LISTEN) listen_render(ctx, fb);
     else canvas_render(ctx, fb);
+    leave_page_rotation(prev);
 }
 
-static app_redraw_t canvas_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+static app_redraw_t canvas_gesture_impl(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     if (s_screen == SCREEN_MODE_LISTEN) return listen_gesture(ctx, ev);
     if (s_view == CANVAS_STATUS) {
         if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
@@ -1773,6 +2319,16 @@ static app_redraw_t canvas_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev)
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     if (s_view == CANVAS_NETWORKS) return network_action(network_hit(ev->x0, ev->y0));
     return password_action(ctx, password_hit(ev->x0, ev->y0));
+}
+
+static app_redraw_t canvas_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+    // 报点是竖屏坐标，先换成本页朝向下的坐标与滑动方向。
+    // Reports arrive in portrait coordinates; convert to this page's orientation and swipe direction.
+    const enum EpdRotation prev = enter_page_rotation();
+    const ui_gesture_event_t local = orient_gesture(ev);
+    app_redraw_t redraw = canvas_gesture_impl(ctx, &local);
+    leave_page_rotation(prev);
+    return redraw;
 }
 
 // KEY1/KEY3 翻页；KEY2 在画面与状态间切换，长按交给菜单。听书模式改走听书按键。
@@ -1827,7 +2383,14 @@ static app_redraw_t canvas_key_long(app_ctx_t* ctx, int key) {
 static EpdRect area_hint(app_ctx_t* ctx) {
     (void)ctx;
     if (s_screen != SCREEN_MODE_LISTEN) return (EpdRect){0};
-    return s_listen_area;
+    EpdRect area = s_listen_area;
+    if (!s_land) return area;
+    // 横版的逻辑矩形就是物理矩形；主循环推屏时旋转已回到竖屏，
+    // 所以这里换成它在竖屏坐标里的对应位置，_inverse_rotated_area 会再换回同一块物理区。
+    // A landscape logical rect is already physical; the push runs under portrait, so return its
+    // portrait-coordinate image; _inverse_rotated_area maps it back to the same physical band.
+    return (EpdRect){READ_PICO_CANVAS_LANDSCAPE_HEIGHT - 1 - (area.y + area.height - 1), area.x,
+                     area.height, area.width};
 }
 
 const app_desc_t app_canvas = {

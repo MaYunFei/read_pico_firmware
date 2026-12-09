@@ -50,6 +50,46 @@ static bool s_net_started;
 
 /* ---- 状态 / State ---- */
 
+// 帧朝向标记；任意尺寸的 PNG 返回 UNKNOWN，由调用方回落到当前页面朝向。
+// Frame orientation tags; an arbitrary-size PNG returns UNKNOWN and the caller falls back to the page orientation.
+typedef enum {
+    FRAME_ORIENT_UNKNOWN = -1,
+    FRAME_ORIENT_PORTRAIT = 0,
+    FRAME_ORIENT_LANDSCAPE = 1,
+} frame_orient_t;
+
+static frame_orient_t frame_orientation(
+    const uint8_t* body, size_t len, read_pico_canvas_format_t format
+) {
+    if (format == READ_PICO_CANVAS_FORMAT_1BPP) {
+        if (len == READ_PICO_CANVAS_LANDSCAPE_BITMAP_BYTES) return FRAME_ORIENT_LANDSCAPE;
+        if (len == READ_PICO_CANVAS_BITMAP_BYTES) return FRAME_ORIENT_PORTRAIT;
+        return FRAME_ORIENT_UNKNOWN;
+    }
+    // PNG 的 IHDR 在前 24 字节内；尺寸就是画布尺寸时才算定朝向。
+    // The PNG IHDR sits in the first 24 bytes; only a canvas-sized image pins the orientation.
+    if (!body || len < 24 || memcmp(body + 12, "IHDR", 4) != 0) return FRAME_ORIENT_UNKNOWN;
+    const uint32_t width = ((uint32_t)body[16] << 24) | ((uint32_t)body[17] << 16) |
+                           ((uint32_t)body[18] << 8) | body[19];
+    const uint32_t height = ((uint32_t)body[20] << 24) | ((uint32_t)body[21] << 16) |
+                            ((uint32_t)body[22] << 8) | body[23];
+    if (width == READ_PICO_CANVAS_LANDSCAPE_WIDTH && height == READ_PICO_CANVAS_LANDSCAPE_HEIGHT)
+        return FRAME_ORIENT_LANDSCAPE;
+    if (width == READ_PICO_CANVAS_WIDTH && height == READ_PICO_CANVAS_HEIGHT)
+        return FRAME_ORIENT_PORTRAIT;
+    return FRAME_ORIENT_UNKNOWN;
+}
+
+// 页面报告的当前朝向与是否固定档。/ The page's current orientation and whether a manual gear pins it.
+static bool page_landscape(bool* fixed) {
+    if (fixed) *fixed = false;
+    if (!s_cfg.orientation) return false;
+    bool pinned = false;
+    const char* name = s_cfg.orientation(&pinned, s_cfg.sink_ctx);
+    if (fixed) *fixed = pinned;
+    return name && strcmp(name, "landscape") == 0;
+}
+
 static void set_error(esp_err_t err) {
     portENTER_CRITICAL(&s_lock);
     s_state.last_error = err;
@@ -169,8 +209,12 @@ static esp_err_t state_handler(httpd_req_t* req) {
     cJSON_AddStringToObject(json, "ssid", status.mode == READ_PICO_NET_MODE_AP ? status.ssid : status.wifi_ssid);
     cJSON_AddStringToObject(json, "ip", status.ip);
     cJSON_AddStringToObject(json, "url", status.url);
-    cJSON_AddNumberToObject(json, "width", READ_PICO_CANVAS_WIDTH);
-    cJSON_AddNumberToObject(json, "height", READ_PICO_CANVAS_HEIGHT);
+    // width/height 随当前朝报，配套端直接拿它当帧尺寸。
+    // width/height follow the current orientation so the companion can use them as the frame size.
+    const bool landscape = page_landscape(NULL);
+    cJSON_AddStringToObject(json, "orientation", landscape ? "landscape" : "portrait");
+    cJSON_AddNumberToObject(json, "width", landscape ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH);
+    cJSON_AddNumberToObject(json, "height", landscape ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT);
     cJSON_AddNumberToObject(json, "page_count", page_count);
     cJSON_AddNumberToObject(json, "page_index", page_index);
     cJSON_AddNumberToObject(json, "frames", frames);
@@ -237,7 +281,8 @@ static esp_err_t image_handler(httpd_req_t* req) {
     if (!end || *end || declared == 0) return send_error(req, "400 Bad Request");
     if (declared > READ_PICO_CANVAS_MAX_BYTES) return send_error(req, "413 Content Too Large");
     if (req->content_len != (size_t)declared) return send_error(req, "400 Bad Request");
-    if (format == READ_PICO_CANVAS_FORMAT_1BPP && declared != READ_PICO_CANVAS_BITMAP_BYTES) {
+    if (format == READ_PICO_CANVAS_FORMAT_1BPP && declared != READ_PICO_CANVAS_BITMAP_BYTES &&
+        declared != READ_PICO_CANVAS_LANDSCAPE_BITMAP_BYTES) {
         return send_error(req, "422 Unprocessable Content");
     }
 
@@ -278,11 +323,27 @@ static esp_err_t image_handler(httpd_req_t* req) {
     }
 
     int64_t started = esp_timer_get_time();
+    // 帧尺寸决定呈现朝向；手动档固定朝向时，另一朝向的帧直接 400，不进 sink。
+    // The frame size decides the orientation; while a manual gear pins it, a frame of the
+    // other orientation is refused with 400 and never reaches the sink.
+    const frame_orient_t orient = frame_orientation(req_body, got, format);
+    bool fixed = false;
+    const bool page_land = page_landscape(&fixed);
+    if (fixed && orient != FRAME_ORIENT_UNKNOWN &&
+        (orient == FRAME_ORIENT_LANDSCAPE) != page_land) {
+        free(req_body);
+        portENTER_CRITICAL(&s_lock);
+        ++s_state.failures;
+        s_state.last_error = ESP_ERR_INVALID_ARG;
+        portEXIT_CRITICAL(&s_lock);
+        return send_error(req, "400 Bad Request");
+    }
     read_pico_canvas_frame_t frame = {
         .data = req_body,
         .len = got,
         .format = format,
         .persist = persist,
+        .landscape = orient == FRAME_ORIENT_UNKNOWN ? page_land : orient == FRAME_ORIENT_LANDSCAPE,
         .page_index = page_number - 1,
         .page_count = page_count,
     };
@@ -306,7 +367,9 @@ static esp_err_t image_handler(httpd_req_t* req) {
     if (result != READ_PICO_CANVAS_SINK_OK) return send_error(req, "422 Unprocessable Content");
 
     char body[48];
-    snprintf(body, sizeof(body), "ok %dx%d %lldms\n", READ_PICO_CANVAS_WIDTH, READ_PICO_CANVAS_HEIGHT,
+    snprintf(body, sizeof(body), "ok %dx%d %lldms\n",
+             frame.landscape ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH,
+             frame.landscape ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT,
              (long long)elapsed);
     reason_text(req, "200 OK");
     if (page_count > 1) {

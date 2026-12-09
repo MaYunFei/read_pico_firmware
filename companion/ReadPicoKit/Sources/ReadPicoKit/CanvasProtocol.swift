@@ -19,6 +19,10 @@ public enum CanvasProtocol {
     public static let width = 684
     /// 逻辑画布高度（竖版）。/ Logical canvas height (portrait).
     public static let height = 1216
+    /// 逻辑画布宽度（横版）。/ Logical canvas width (landscape).
+    public static let landscapeWidth = 1216
+    /// 逻辑画布高度（横版）。/ Logical canvas height (landscape).
+    public static let landscapeHeight = 684
     /// 单次上传上限。/ Per-upload limit.
     public static let maxBytes = 2 * 1024 * 1024
     /// 设备留给一组多页帧的最大页数。/ Maximum pages a device keeps for one multi-page set.
@@ -73,6 +77,44 @@ public enum CanvasProtocol {
     }
 }
 
+/// 画布朝向。帧尺寸就是朝向，所以两种朝向的 1bpp 字节数不同。
+/// Canvas orientation. The frame size carries the orientation, so the two orientations differ in 1bpp bytes.
+public enum CanvasOrientation: String, Codable, Sendable, CaseIterable {
+    case portrait
+    case landscape
+
+    /// 逻辑宽 / logical width.
+    public var width: Int {
+        self == .landscape ? CanvasProtocol.landscapeWidth : CanvasProtocol.width
+    }
+
+    /// 逻辑高 / logical height.
+    public var height: Int {
+        self == .landscape ? CanvasProtocol.landscapeHeight : CanvasProtocol.height
+    }
+
+    /// 1bpp 行字节数 / 1bpp row bytes.
+    public var bitmapStride: Int { (width + 7) / 8 }
+
+    /// 1bpp 总字节数 / total 1bpp payload bytes.
+    public var bitmapBytes: Int { bitmapStride * height }
+
+    /// 竖版是默认；无法识别时回落到竖版，和旧固件的行为一致。
+    /// Portrait is the default; an unknown value falls back to portrait, matching older firmware.
+    public static func parse(_ raw: String?) -> CanvasOrientation {
+        guard let raw else { return .portrait }
+        return CanvasOrientation(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            ?? .portrait
+    }
+
+    /// 按宽高推朝向；只有 1216×684 算横版。
+    /// Orientation from a canvas size; only 1216x684 counts as landscape.
+    public static func forSize(width: Int, height: Int) -> CanvasOrientation {
+        width == CanvasProtocol.landscapeWidth && height == CanvasProtocol.landscapeHeight
+            ? .landscape : .portrait
+    }
+}
+
 public enum CanvasError: Error, Equatable, CustomStringConvertible {
     case invalidHost(String)
     case imageTooLarge(Int)
@@ -90,7 +132,7 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
         case .imageTooLarge(let bytes):
             return "编码后 \(bytes) 字节，超过 \(CanvasProtocol.maxBytes) 字节上限 / encoded image too large: \(bytes) bytes"
         case .bitmapSize(let bytes):
-            return "1bpp 长度 \(bytes) 字节，应为 \(CanvasProtocol.bitmapBytes) 字节 / invalid 1bpp length: \(bytes) bytes"
+            return "1bpp 长度 \(bytes) 字节，应为 \(CanvasProtocol.bitmapBytes)（竖版）或 \(CanvasOrientation.landscape.bitmapBytes)（横版）字节 / invalid 1bpp length: \(bytes) bytes"
         case .pageRange(let reason):
             return "页码无效 / invalid page range: \(reason)"
         case .imagePreparation(let reason):

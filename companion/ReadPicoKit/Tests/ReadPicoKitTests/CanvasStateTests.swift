@@ -178,4 +178,42 @@ final class CanvasStateTests: XCTestCase {
         XCTAssertEqual(try CanvasProtocol.url(for: "host", path: CanvasProtocol.statePath).absoluteString,
                        "http://host/state")
     }
+
+    /* ---- 朝向 / Orientation ---- */
+
+    func testLandscapeStateParsesOrientation() async throws {
+        let body = Self.stateJSON
+            .replacingOccurrences(of: "\"width\": 684", with: "\"width\": 1216")
+            .replacingOccurrences(of: "\"height\": 1216", with: "\"height\": 684")
+            .replacingOccurrences(of: "\"frames\": 3", with: "\"orientation\": \"landscape\", \"frames\": 3")
+        StubURLProtocol.handler = { _ in (200, [:], Data(body.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertEqual(state.orientation, .landscape)
+        XCTAssertEqual(state.canvasOrientation, .landscape)
+        XCTAssertEqual(state.width, CanvasProtocol.landscapeWidth)
+        XCTAssertEqual(state.height, CanvasProtocol.landscapeHeight)
+    }
+
+    func testOldFirmwareWithoutOrientationFallsBackToPortrait() async throws {
+        StubURLProtocol.handler = { _ in (200, [:], Data(Self.stateJSON.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertNil(state.orientation)
+        XCTAssertEqual(state.canvasOrientation, .portrait)
+    }
+
+    func testOrientationDerivesFromCanvasSizeWhenMissing() {
+        // 没有 orientation 字段时按宽高推：1216×684 才算横版。
+        // Without the orientation field the canvas size decides: only 1216x684 is landscape.
+        XCTAssertEqual(CanvasOrientation.forSize(width: 1216, height: 684), .landscape)
+        XCTAssertEqual(CanvasOrientation.forSize(width: 684, height: 1216), .portrait)
+        XCTAssertEqual(CanvasOrientation.forSize(width: 800, height: 600), .portrait)
+        XCTAssertEqual(CanvasOrientation.parse(nil), .portrait)
+        XCTAssertEqual(CanvasOrientation.parse("LAndscape"), .landscape)
+        XCTAssertEqual(CanvasOrientation.parse("sideways"), .portrait)
+
+        // 两种朝向的 1bpp 长度不同，设备靠长度就能认出朝向。
+        // The two orientations differ in 1bpp length, so the device can tell them apart by size alone.
+        XCTAssertEqual(CanvasOrientation.landscape.bitmapBytes, 152 * 684)
+        XCTAssertEqual(CanvasProtocol.bitmapBytes, 86 * 1216)
+    }
 }

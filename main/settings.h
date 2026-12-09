@@ -2,10 +2,11 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * NVS 里的用户设置：睡眠档、字体路径、上次唤醒/开机原因、拿起唤醒开关。
+ * NVS 里的用户设置：睡眠档、字体路径、上次唤醒/开机原因、拿起唤醒开关、
+ * 无线屏幕朝向档。
  *
  * User settings in NVS: sleep mode, font path, last wake/boot reason,
- * pickup-wake switch.
+ * pickup-wake switch, wireless-screen orientation gear.
  */
 
 #pragma once
@@ -37,6 +38,19 @@ void app_settings_set_last_boot(uint8_t reason);
 /// 浅睡拿起唤醒。默认关；有加速度计也不会自动开。/ Light-sleep pickup wake. Defaults off; an accelerometer does not turn it on.
 bool app_settings_pickup_wake(void);
 void app_settings_set_pickup_wake(bool on);
+/// 无线屏幕朝向档：竖屏、横屏、自动跟随加速度计。默认竖屏。
+/// / Wireless screen orientation gear: portrait, landscape, or auto-follow the accelerometer. Portrait by default.
+typedef enum {
+    APP_CANVAS_ORIENT_PORTRAIT = 0,
+    APP_CANVAS_ORIENT_LANDSCAPE = 1,
+    APP_CANVAS_ORIENT_AUTO = 2,
+} app_canvas_orient_t;
+
+/// 无线屏幕朝向档，掉电保留。/ Wireless screen orientation gear, kept across power loss.
+app_canvas_orient_t app_settings_canvas_orient(void);
+/// 越界值按竖屏保存。/ Out-of-range values are stored as portrait.
+void app_settings_set_canvas_orient(app_canvas_orient_t orient);
+
 /// 阅读默认字号，36..72、步长 4，默认 48。/ Default reading size, 36..72 in steps of 4, initially 48.
 uint8_t app_settings_book_px(void);
 /// 无效字号恢复 48。/ Invalid sizes fall back to 48.

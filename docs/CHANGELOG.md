@@ -3,6 +3,14 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-12-09
+
+- 无线屏幕横屏（M14）：「无线屏幕」页新增「朝向」三档（竖屏 / 横屏 / 自动），选择写入 NVS；横屏为面板原生 1216×684，状态页、配网列表、密码键盘与听书正文/工具条按朝向重排，菜单把手落在右上角；自动档每 200 ms 读一次加速度计 6D 判定，连续保持 2 s 才换向（平躺不参与），收帧与听书重排进行中不换。帧尺寸即朝向：`POST /image` 接受 684×1216 与 1216×684，手动档收到另一朝向的帧返回 400；`GET /state` 新增 `orientation` 并让 `width`/`height` 随朝向报；持久化帧头带宽高，两种朝向都能保存与恢复。配套端 `readpico-canvas send` / `dashboard` / `schedule install` 新增 `--landscape`，发送前用 `GET /state` 核对朝向；Mac 编辑器与 iOS 传图按设备当前朝向准备帧。
+  Wireless Screen landscape (M14): the Wireless Screen page gains a three-gear orientation control (portrait / landscape / auto) persisted in NVS; landscape is the panel's native 1216×684, with the status view, network list, password keyboard and Listen body/toolbar re-laid out and the menu handle in the top-right corner; the auto gear polls the accelerometer 6D verdict every 200 ms and only turns after the same verdict holds for 2 s (flat faces never count), never while a frame is landing or Listen text is re-laying out. Frame size carries the orientation: `POST /image` accepts 684×1216 and 1216×684 and answers 400 when a manual gear gets the other orientation; `GET /state` adds `orientation` and reports `width`/`height` for the current orientation; persisted frames store their size so both orientations save and restore. The companion adds `--landscape` to `readpico-canvas send` / `dashboard` / `schedule install` with a pre-send `GET /state` check, and the Mac editor and iOS uploader prepare frames for the device's current orientation.
+
+- 横屏时钟看板（M15）：看板新增时钟 / 月历 / 名言三种区块——特大等宽数字时钟（分钟跳变不左右抖）、当月月历（周一起首、今日反白方框）、按日稳定轮换的 93 条公版名言（可填自定义引文与作者）。横版 1216×684 下三卡整体一页；`readpico-canvas dashboard --clock` 把三张卡补到最前，Mac 编辑器「添加区块」同步支持，新增 `companion/examples/dashboard-clock.json` 示例。
+  Landscape clock board (M15): the board adds clock, calendar and quote blocks — a large tabular-figure clock whose minutes do not shift sideways, the current month with Monday-first weeks and today in an inverted box, and 93 public-domain quotes rotating stably by day (a custom quote and author override both). The three cards fit one 1216×684 page; `readpico-canvas dashboard --clock` prepends the missing cards, the Mac editor's add-block menu offers all three, and `companion/examples/dashboard-clock.json` ships as an example.
+
 ## 2026-11-30
 
 - 听书倍速与墨水屏倍速控制（M13）：配套端新增 `1.75×` 档位（0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0）；设备「无线屏幕」听书浮层工具条扩为 2×3，新增「倍速 −/+」并在说明行显示当前倍速，点击后本地步进并局部刷新面板，同时经 WS `control(set_rate)` 通知播放端切换并持久化；手机 / Mac 切换倍速时通过 `state.rate` 实时同步到墨水屏。

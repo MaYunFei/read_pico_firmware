@@ -4,6 +4,7 @@
  *
  * 中文：画布帧持久化实现。分区表里的 `canvas` 数据分区只由本文件使用；
  * 帧按原样保存，恢复时直接 memcpy 回 framebuffer，不需要重新解码或抖动。
+ * 帧头带宽高，竖版与横版共用同一套格式。
  *
  * English: Canvas frame persistence. The `canvas` data partition in the partition
  * table is used only here. Frames are stored verbatim and restored with a memcpy,
@@ -66,18 +67,33 @@ bool canvas_persist_available(void) {
 }
 
 bool canvas_persist_has_frame(void) {
+    int width = 0, height = 0;
+    return canvas_persist_frame_size(&width, &height);
+}
+
+bool canvas_persist_frame_size(int* width, int* height) {
     const esp_partition_t* part = canvas_partition();
     if (!part || CANVAS_PERSIST_HEADER_SIZE + CANVAS_PERSIST_FRAME_BYTES > part->size) return false;
     uint8_t header[CANVAS_PERSIST_HEADER_SIZE];
     if (esp_partition_read(part, 0, header, sizeof(header)) != ESP_OK) return false;
     // 与 load 相同的头校验，用来决定是否显示恢复入口；CRC 留给真正加载。
     // Same header contract as load, deciding whether to offer restore; the CRC check waits for the actual load.
-    return memcmp(header, s_magic, sizeof(s_magic)) == 0 &&
-           get_u16(header + 4) == CANVAS_PERSIST_VERSION &&
-           get_u16(header + 6) == (uint16_t)READ_PICO_CANVAS_WIDTH &&
-           get_u16(header + 8) == (uint16_t)READ_PICO_CANVAS_HEIGHT &&
-           header[10] == CANVAS_PERSIST_FORMAT_4BPP &&
-           get_u32(header + 12) == (uint32_t)CANVAS_PERSIST_FRAME_BYTES;
+    if (memcmp(header, s_magic, sizeof(s_magic)) != 0 ||
+        get_u16(header + 4) != CANVAS_PERSIST_VERSION ||
+        header[10] != CANVAS_PERSIST_FORMAT_4BPP) {
+        return false;
+    }
+    const int w = (int)get_u16(header + 6);
+    const int h = (int)get_u16(header + 8);
+    // 帧长必须与宽高自洽，且是竖版或横版之一，否则当作没有保存。
+    // The frame length must agree with the dimensions and be one of the two canvas sizes, else there is no saved frame.
+    const bool portrait = w == READ_PICO_CANVAS_WIDTH && h == READ_PICO_CANVAS_HEIGHT;
+    const bool landscape = w == READ_PICO_CANVAS_LANDSCAPE_WIDTH && h == READ_PICO_CANVAS_LANDSCAPE_HEIGHT;
+    if (!portrait && !landscape) return false;
+    if (get_u32(header + 12) != (uint32_t)((size_t)w * (size_t)h / 2)) return false;
+    if (width) *width = w;
+    if (height) *height = h;
+    return true;
 }
 
 esp_err_t canvas_persist_save(const uint8_t* frame, size_t len, int width, int height) {

@@ -111,6 +111,13 @@ final class CanvasUploadModel: ObservableObject {
         }
     }
 
+    /// 当前设备朝向；读不到状态时按竖版。图片与看板都按它准备帧尺寸，避免手动档 400。
+    /// Current device orientation, portrait when the state is unknown. Images and boards are
+    /// prepared for it so a fixed gear cannot answer 400.
+    var deviceOrientation: CanvasOrientation {
+        deviceState?.canvasOrientation ?? .portrait
+    }
+
     private let client: CanvasClient
     private let stateClient: StateClient
     private var sendTask: Task<Void, Never>?
@@ -264,22 +271,31 @@ final class CanvasUploadModel: ObservableObject {
         guard !isBusy else { return }
         do {
             let document = try DashboardDocument.decode(Data(contentsOf: url))
-            sendDashboardDocument(document, bitmap: false, source: "看板 \(url.lastPathComponent)")
+            sendDashboardDocument(document, bitmap: false, orientation: deviceOrientation,
+                                  source: "看板 \(url.lastPathComponent)")
         } catch {
             fail(Self.describe(error))
         }
     }
 
     /// 发送编辑器里的看板；`bitmap` 为真时走 1bpp 直传。内容超出一页时按顺序发送整组页。
-    /// Send the editor's dashboard; `bitmap` selects the 1bpp direct frame. Overflowing content sends the whole page set in order.
-    func sendDashboardDocument(_ document: DashboardDocument, bitmap: Bool, source: String) {
+    /// 朝向以设备状态为准，读不到时用 `orientation`。
+    /// Send the editor's dashboard; `bitmap` selects the 1bpp direct frame. Overflowing content
+    /// sends the whole page set in order. The device state wins the orientation; `orientation` is the fallback.
+    func sendDashboardDocument(
+        _ document: DashboardDocument,
+        bitmap: Bool,
+        orientation: CanvasOrientation = .portrait,
+        source: String
+    ) {
         var stamped = document
         if stamped.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
             stamped.updated = DashboardDocument.timestamp()
         }
         let output = stamped
+        let canvas = deviceState?.canvasOrientation ?? orientation
         upload(source: source) {
-            let renderer = DashboardRenderer()
+            let renderer = DashboardRenderer(orientation: canvas)
             let pages = renderer.pageCount(output)
             guard pages <= CanvasProtocol.maxPages else {
                 throw CanvasError.pageRange(
@@ -310,8 +326,9 @@ final class CanvasUploadModel: ObservableObject {
     /// 发送内存里的图片数据，拖拽入口用；图片永远是单页。/ Send in-memory image data; images are always one page.
     func send(data: Data, source: String) {
         let fastMono = self.fastMono
+        let canvas = deviceOrientation
         upload(source: source) {
-            try Self.imageUpload(data: data, fastMono: fastMono)
+            try Self.imageUpload(data: data, fastMono: fastMono, orientation: canvas)
         }
     }
 
@@ -329,6 +346,7 @@ final class CanvasUploadModel: ObservableObject {
         }
 
         let fastMono = self.fastMono
+        let canvas = deviceOrientation
         phase = .busy("正在读取\(source)…")
         setIcon(.busy)
         sendTask = Task { [weak self] in
@@ -338,7 +356,7 @@ final class CanvasUploadModel: ObservableObject {
                 }.value
                 guard !Task.isCancelled else { return }
                 self?.startUpload(target: target, source: source) {
-                    try Self.imageUpload(data: data, fastMono: fastMono)
+                    try Self.imageUpload(data: data, fastMono: fastMono, orientation: canvas)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -349,23 +367,27 @@ final class CanvasUploadModel: ObservableObject {
 
     /// 单张内存图片的准备负载：1bpp 直传或 16 级灰阶 PNG。
     /// Prepared payload for one in-memory image: a 1bpp direct frame or a 16-level grayscale PNG.
-    nonisolated private static func imageUpload(data: Data, fastMono: Bool) throws -> PreparedUpload {
+    nonisolated private static func imageUpload(
+        data: Data,
+        fastMono: Bool,
+        orientation: CanvasOrientation
+    ) throws -> PreparedUpload {
         if fastMono {
             // 极速黑白模式：预抖动 1bpp 直传，旧固件不支持时回退 PNG。
             // Fast monochrome mode: pre-dithered 1bpp direct upload, falling back to PNG on older firmware.
             return PreparedUpload(
                 pages: [PreparedPage(
-                    payload: try ImagePreparer().prepareBitmap(data: data),
+                    payload: try ImagePreparer().prepareBitmap(data: data, orientation: orientation),
                     isBitmap: true
                 )],
-                fallbackPNG: { [try ImagePreparer().prepare(data: data)] }
+                fallbackPNG: { [try ImagePreparer().prepare(data: data, orientation: orientation)] }
             )
         }
         // 默认 16 级灰阶 PNG：保留完整灰阶层次，照片清晰无白点。
         // Default 16-level grayscale PNG: preserves full grayscale tones without coarse dots.
         return PreparedUpload(
             pages: [PreparedPage(
-                payload: try ImagePreparer().prepare(data: data),
+                payload: try ImagePreparer().prepare(data: data, orientation: orientation),
                 isBitmap: false
             )],
             fallbackPNG: nil

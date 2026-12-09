@@ -73,6 +73,12 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         case list
         /// 卡片列表 / a list of cards.
         case cards
+        /// 特大数字时钟；时间取渲染时刻的系统本地时钟 / big clock card; the time is the render-time local clock.
+        case clock
+        /// 当月月历，今日反白方框 / current-month calendar with today in an inverted box.
+        case calendar
+        /// 每日名言，按日稳定轮换 / a daily quote that stays stable within one day.
+        case quote
     }
 
     /// 一个区块 / one block.
@@ -85,6 +91,9 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         public var heading: String?
         /// `text` 区块的正文 / body of a `text` block.
         public var body: String?
+        /// `quote` 区块的作者，留空则跟随内置库；其它类型忽略。
+        /// Author of a `quote` block, following the library when empty; ignored by other kinds.
+        public var author: String?
         /// `list` / `cards` 区块的条目 / entries of a `list` or `cards` block.
         public var items: [Item]
 
@@ -92,11 +101,13 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
             type: String = Kind.text.rawValue,
             heading: String? = nil,
             body: String? = nil,
+            author: String? = nil,
             items: [Item] = []
         ) {
             self.type = type
             self.heading = heading
             self.body = body
+            self.author = author
             self.items = items
         }
 
@@ -106,6 +117,7 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
             lhs.type == rhs.type
                 && lhs.heading == rhs.heading
                 && lhs.body == rhs.body
+                && lhs.author == rhs.author
                 && lhs.items == rhs.items
         }
     }
@@ -204,7 +216,7 @@ extension DashboardDocument {
 
 extension DashboardDocument.Block {
     enum CodingKeys: String, CodingKey {
-        case type, heading, body, items
+        case type, heading, body, author, items
     }
 
     public init(from decoder: Decoder) throws {
@@ -212,7 +224,29 @@ extension DashboardDocument.Block {
         type = try container.decodeIfPresent(String.self, forKey: .type) ?? DashboardDocument.Kind.text.rawValue
         heading = try container.decodeIfPresent(String.self, forKey: .heading)
         body = try container.decodeIfPresent(String.self, forKey: .body)
+        author = try container.decodeIfPresent(String.self, forKey: .author)
         items = try container.decodeIfPresent([DashboardDocument.Item].self, forKey: .items) ?? []
+    }
+}
+
+// 时钟看板的缺省排版只改区块结构，不碰时间、不联网。
+// The clock board's default shape only edits block structure: no clock, no network.
+extension DashboardDocument {
+    /// 补齐时钟看板的三张卡：缺哪张补哪张，按「时钟 / 月历 / 名言」排在最前面；
+    /// 已有同类型卡片保持原位置，其余区块顺序不变。重复调用没有副作用。
+    /// Fill in the clock board's three cards: only the missing kinds, placed first in
+    /// clock / calendar / quote order. A card that already exists keeps its position, the
+    /// other blocks keep their order, and a second call changes nothing.
+    public func addingClockCards() -> DashboardDocument {
+        let order: [Kind] = [.clock, .calendar, .quote]
+        let present = Set(blocks.map { $0.type.lowercased() })
+        let missing = order
+            .filter { !present.contains($0.rawValue) }
+            .map { Block(type: $0.rawValue) }
+        guard !missing.isEmpty else { return self }
+        var output = self
+        output.blocks.insert(contentsOf: missing, at: 0)
+        return output
     }
 }
 

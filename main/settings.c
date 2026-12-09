@@ -26,6 +26,7 @@
 #define NVS_KEY_BOOK_PX "bk_px"
 #define NVS_KEY_BOOK_LSPACE "bk_lspace"
 #define NVS_KEY_BOOK_SHAKE "bk_shake"
+#define NVS_KEY_CANVAS_ORIENT "cv_orient"
 #define FONT_PATH_MAX 160
 
 static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
@@ -36,6 +37,7 @@ static bool s_pickup_wake;
 static uint8_t s_book_px = 48;
 static uint8_t s_book_line_spacing = 150;
 static bool s_book_shake;
+static app_canvas_orient_t s_canvas_orient = APP_CANVAS_ORIENT_PORTRAIT;
 
 static uint8_t valid_book_px(uint8_t px) {
     return px >= 36 && px <= 72 && (px - 36) % 4 == 0 ? px : 48;
@@ -82,6 +84,9 @@ void app_settings_init(void) {
     uint8_t book_lspace = 150;
     if (nvs_get_u8(h, NVS_KEY_BOOK_LSPACE, &book_lspace) == ESP_OK && book_lspace >= 120 && book_lspace <= 220)
         s_book_line_spacing = book_lspace;
+    uint8_t orient = APP_CANVAS_ORIENT_PORTRAIT;
+    if (nvs_get_u8(h, NVS_KEY_CANVAS_ORIENT, &orient) == ESP_OK && orient <= APP_CANVAS_ORIENT_AUTO)
+        s_canvas_orient = (app_canvas_orient_t)orient;
     nvs_close(h);
     ESP_LOGI(
         TAG, "sleep mode %s, font %s",
@@ -185,6 +190,17 @@ void app_settings_set_book_line_spacing(uint8_t percent) {
     if (s_book_line_spacing == percent) return;
     s_book_line_spacing = percent;
     nvs_put_u8(NVS_KEY_BOOK_LSPACE, percent);
+}
+
+app_canvas_orient_t app_settings_canvas_orient(void) {
+    return s_canvas_orient;
+}
+
+void app_settings_set_canvas_orient(app_canvas_orient_t orient) {
+    if (orient > APP_CANVAS_ORIENT_AUTO) orient = APP_CANVAS_ORIENT_PORTRAIT;
+    if (s_canvas_orient == orient) return;
+    s_canvas_orient = orient;
+    nvs_put_u8(NVS_KEY_CANVAS_ORIENT, (uint8_t)orient);
 }
 
 bool app_settings_book_shake(void) {

@@ -24,6 +24,9 @@ DerivedData/
 # Build artifacts and directories
 **/build/
 build/
+# 开发者侧独立构建目录，避免与验收构建互相干扰。
+# Developer-side separate build tree so it never fights the acceptance build.
+build-impl/
 .build/
 **/.build/
 *.o

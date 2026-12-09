@@ -82,6 +82,50 @@ final class ImagePreparerTests: XCTestCase {
         XCTAssertThrowsError(try ImagePreparer().prepare(data: Data([0x00, 0x01, 0x02])))
     }
 
+    /* ---- 横版 / Landscape ---- */
+
+    func testLandscapeFitUsesLandscapeCanvas() throws {
+        let source = try solidImage(width: 40, height: 20, gray: 0)
+        let png = try ImagePreparer().renderPNG(source, orientation: .landscape)
+        let decoded = try decodeGray(png)
+        XCTAssertEqual(decoded.width, CanvasProtocol.landscapeWidth)
+        XCTAssertEqual(decoded.height, CanvasProtocol.landscapeHeight)
+        let width = decoded.width
+        let height = decoded.height
+
+        // 40:20 铺满宽度后高 608，上下各留 38 行白边。
+        // 40:20 fills the width at 608 tall, leaving a 38-row white band on each side.
+        for y in 0..<20 {
+            for x in stride(from: 0, to: width, by: 97) {
+                XCTAssertEqual(decoded.pixels[y * width + x], 255, "top band must be white")
+            }
+        }
+        for x in stride(from: 0, to: width, by: 97) {
+            XCTAssertLessThan(decoded.pixels[(height / 2) * width + x], 32, "center must stay dark")
+        }
+        for y in (height - 20)..<height {
+            for x in stride(from: 0, to: width, by: 97) {
+                XCTAssertEqual(decoded.pixels[y * width + x], 255, "bottom band must be white")
+            }
+        }
+    }
+
+    func testLandscapeBitmapHasLandscapeBytes() throws {
+        let source = try solidImage(width: 1216, height: 684, gray: 1)
+        let png = try ImagePreparer().encodePNG(source)
+        let bitmap = try ImagePreparer().prepareBitmap(data: png, orientation: .landscape)
+        XCTAssertEqual(bitmap.count, CanvasOrientation.landscape.bitmapBytes)
+        // 纯白图每一个采样位都应是白。
+        // A pure white image must read as white at every sampled bit.
+        let rowBytes = CanvasOrientation.landscape.bitmapStride
+        for y in stride(from: 0, to: CanvasProtocol.landscapeHeight, by: 29) {
+            for x in stride(from: 0, to: CanvasProtocol.landscapeWidth, by: 31) {
+                let byte = bitmap[y * rowBytes + (x >> 3)]
+                XCTAssertNotEqual(byte & (UInt8(0x80) >> UInt8(x & 7)), 0, "white stays white")
+            }
+        }
+    }
+
     /// 读取 1bpp 帧的一位；越界坐标不应调用。
     /// Read one bit from a 1bpp frame; callers stay inside the canvas.
     private func bit(_ data: Data, x: Int, y: Int) -> Bool {

@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：把任意图片等比缩放、白底留白，编码成画布 PNG 或预抖动 1bpp 直传帧。
+ * 画布默认竖版 684×1216，传 orientation 即换成横版 1216×684。
  *
  * English: Scale any image preserving aspect ratio onto a white canvas, then encode
- * it as a canvas PNG or a pre-dithered 1bpp direct frame.
+ * it as a canvas PNG or a pre-dithered 1bpp direct frame. The canvas is portrait
+ * 684x1216 by default; pass an orientation for landscape 1216x684.
  *
  * 冻结：不调整方向以外的内容；不使用 AppKit，保持 iOS 可复用。
  * Frozen: Change nothing but orientation; no AppKit so iOS can reuse this.
@@ -19,33 +21,33 @@ import UniformTypeIdentifiers
 public struct ImagePreparer {
     public init() {}
 
-    /// 读取文件数据并输出 684×1216 的 8 位灰度 PNG。
-    /// Read encoded image data and produce a 684x1216 8-bit grayscale PNG.
-    public func prepare(data: Data) throws -> Data {
-        try renderPNG(loadImage(data))
+    /// 读取文件数据并输出画布尺寸的 8 位灰度 PNG。
+    /// Read encoded image data and produce an 8-bit grayscale PNG of the canvas size.
+    public func prepare(data: Data, orientation: CanvasOrientation = .portrait) throws -> Data {
+        try renderPNG(loadImage(data, orientation: orientation), orientation: orientation)
     }
 
-    /// 读取文件数据并输出 684×1216 的 1bpp 直传帧（MSB 先，1 为白）。
-    /// Read encoded image data and produce a 684x1216 1bpp direct frame (MSB first, 1 = white).
-    public func prepareBitmap(data: Data) throws -> Data {
-        let gray = try renderGray(loadImage(data))
+    /// 读取文件数据并输出 1bpp 直传帧（MSB 先，1 为白）。
+    /// Read encoded image data and produce a 1bpp direct frame (MSB first, 1 = white).
+    public func prepareBitmap(data: Data, orientation: CanvasOrientation = .portrait) throws -> Data {
+        let gray = try renderGray(loadImage(data, orientation: orientation), orientation: orientation)
         return OneBitDither.pack(
             gray: gray,
-            width: CanvasProtocol.width,
-            height: CanvasProtocol.height
+            width: orientation.width,
+            height: orientation.height
         )
     }
 
     /// 先按 EXIF 方向转正，同时把过大的图降采样到画布最长边。
     /// Apply EXIF orientation and downsample oversized images to the canvas long edge.
-    private func loadImage(_ data: Data) throws -> CGImage {
+    private func loadImage(_ data: Data, orientation: CanvasOrientation) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             throw CanvasError.imagePreparation("无法识别的图片格式 / unrecognized image data")
         }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(CanvasProtocol.width, CanvasProtocol.height),
+            kCGImageSourceThumbnailMaxPixelSize: max(orientation.width, orientation.height),
             kCGImageSourceShouldCacheImmediately: true,
         ]
         let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
@@ -57,9 +59,9 @@ public struct ImagePreparer {
 
     /// 等比放进画布，四周填白，输出灰度 PNG。
     /// Fit into the canvas with white margins and encode as grayscale PNG.
-    func renderPNG(_ image: CGImage) throws -> Data {
-        let context = try makePageContext()
-        drawFit(image, into: context)
+    func renderPNG(_ image: CGImage, orientation: CanvasOrientation = .portrait) throws -> Data {
+        let context = try makePageContext(orientation)
+        drawFit(image, into: context, orientation: orientation)
         guard let output = context.makeImage() else {
             throw CanvasError.imagePreparation("渲染失败 / cannot render canvas")
         }
@@ -82,23 +84,23 @@ public struct ImagePreparer {
         return data as Data
     }
 
-    /// 等比放进画布，四周填白，输出 684×1216 的 8 位灰度。
-    /// Fit into the canvas with white margins and return 684x1216 8-bit gray.
-    func renderGray(_ image: CGImage) throws -> [UInt8] {
-        let context = try makePageContext()
-        drawFit(image, into: context)
+    /// 等比放进画布，四周填白，输出画布尺寸的 8 位灰度。
+    /// Fit into the canvas with white margins and return 8-bit gray of the canvas size.
+    func renderGray(_ image: CGImage, orientation: CanvasOrientation = .portrait) throws -> [UInt8] {
+        let context = try makePageContext(orientation)
+        drawFit(image, into: context, orientation: orientation)
         guard let data = context.data else {
             throw CanvasError.imagePreparation("渲染失败 / cannot read canvas")
         }
-        let pixels = data.bindMemory(to: UInt8.self, capacity: CanvasProtocol.width * CanvasProtocol.height)
-        return Array(UnsafeBufferPointer(start: pixels, count: CanvasProtocol.width * CanvasProtocol.height))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: orientation.width * orientation.height)
+        return Array(UnsafeBufferPointer(start: pixels, count: orientation.width * orientation.height))
     }
 
     /// 画布上下文；bytesPerRow 显式等于宽度，保证像素连续。
     /// Page context; bytesPerRow is exactly the width so pixels stay contiguous.
-    private func makePageContext() throws -> CGContext {
-        let width = CanvasProtocol.width
-        let height = CanvasProtocol.height
+    private func makePageContext(_ orientation: CanvasOrientation) throws -> CGContext {
+        let width = orientation.width
+        let height = orientation.height
         guard let context = CGContext(
             data: nil,
             width: width,
@@ -113,9 +115,9 @@ public struct ImagePreparer {
         return context
     }
 
-    private func drawFit(_ image: CGImage, into context: CGContext) {
-        let width = CanvasProtocol.width
-        let height = CanvasProtocol.height
+    private func drawFit(_ image: CGImage, into context: CGContext, orientation: CanvasOrientation) {
+        let width = orientation.width
+        let height = orientation.height
         context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.interpolationQuality = .high

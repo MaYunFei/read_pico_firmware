@@ -34,6 +34,9 @@ public struct CanvasState: Codable, Equatable, Sendable {
     /// 逻辑画布宽高 / logical canvas size.
     public let width: Int
     public let height: Int
+    /// 设备当前朝向；旧固件没有这个字段，按宽高回落。
+    /// Current device orientation; older firmware omits it and the canvas size decides.
+    public let orientation: CanvasOrientation?
     /// 多页组的页数与当前页索引（0 基）；旧固件没有这两个字段。
     /// Multi-page set size and zero-based current page; older firmware omits both.
     public let pageCount: Int?
@@ -51,6 +54,11 @@ public struct CanvasState: Codable, Equatable, Sendable {
     public let listen: ListenStatus?
 
     public var isHotspot: Bool { mode == "ap" }
+
+    /// 设备当前朝向，缺字段时按宽高推。/ Current orientation, derived from the canvas size when the field is absent.
+    public var canvasOrientation: CanvasOrientation {
+        orientation ?? CanvasOrientation.forSize(width: width, height: height)
+    }
 
     /// 除设备开机毫秒数外是否与另一状态一致；轮询用它避免每两秒的无意义刷新。
     /// Whether every field except device uptime matches; polling uses it to skip a redraw every two seconds.
@@ -72,6 +80,7 @@ public struct CanvasState: Codable, Equatable, Sendable {
             url: url,
             width: width,
             height: height,
+            orientation: orientation,
             pageCount: pageCount,
             pageIndex: pageIndex,
             frames: frames,
@@ -85,7 +94,7 @@ public struct CanvasState: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case protocolVersion = "protocol"
-        case page, mode, ready, mdns, ssid, ip, url, width, height, frames, failures
+        case page, mode, ready, mdns, ssid, ip, url, width, height, frames, failures, orientation
         case pageCount = "page_count"
         case pageIndex = "page_index"
         case lastMs = "last_ms"

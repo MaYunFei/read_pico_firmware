@@ -380,4 +380,290 @@ final class DashboardRendererTests: XCTestCase {
         let pixels = try DashboardRenderer().renderGray(document)
         XCTAssertTrue(pixels.contains { $0 < 128 })
     }
+
+    /* ---- 横版 / Landscape ---- */
+
+    func testLandscapeRendererUsesLandscapeCanvas() throws {
+        let renderer = DashboardRenderer(orientation: .landscape)
+        let width = CanvasProtocol.landscapeWidth
+        let height = CanvasProtocol.landscapeHeight
+        let pixels = try renderer.renderGray(shortDocument())
+        XCTAssertEqual(pixels.count, width * height)
+
+        // 页脚沿底部长边：页脚线以上的 12 px 留白同样存在。
+        // The footer runs along the bottom long edge, so the same 12 px gap above it stays white.
+        for y in (height - 56)..<(height - 47) {
+            for x in stride(from: 0, to: width, by: 13) {
+                XCTAssertEqual(pixels[y * width + x], 255, "footer gap must stay white at y=\(y)")
+            }
+        }
+        XCTAssertTrue(pixels.contains { $0 < 128 })
+    }
+
+    func testLandscapeBitmapMatchesLandscapeCanvas() throws {
+        let renderer = DashboardRenderer(orientation: .landscape)
+        let bits = try renderer.renderBitmap(shortDocument())
+        XCTAssertEqual(bits.count, CanvasOrientation.landscape.bitmapBytes)
+        XCTAssertNotEqual(bits.count, CanvasProtocol.bitmapBytes)
+
+        let png = try renderer.renderPNG(shortDocument())
+        let decoded = try decodeGray(png)
+        XCTAssertEqual(decoded.width, CanvasProtocol.landscapeWidth)
+        XCTAssertEqual(decoded.height, CanvasProtocol.landscapeHeight)
+    }
+
+    func testLandscapePaginatesLongerContent() throws {
+        let document = longDocument()
+        let portrait = DashboardRenderer()
+        let landscape = DashboardRenderer(orientation: .landscape)
+        // 横版可见高度不到竖版一半，同样的内容不可能分得更少页。
+        // Landscape shows less than half the rows, so the same content cannot need fewer pages.
+        XCTAssertGreaterThanOrEqual(
+            landscape.pageCount(document),
+            portrait.pageCount(document)
+        )
+        for page in 0..<landscape.pageCount(document) {
+            let pixels = try landscape.renderGray(document, page: page)
+            XCTAssertEqual(pixels.count, CanvasProtocol.landscapeWidth * CanvasProtocol.landscapeHeight)
+        }
+    }
+
+    func testPortraitRendererStaysTheDefault() throws {
+        let pixels = try DashboardRenderer().renderGray(shortDocument())
+        XCTAssertEqual(pixels.count, CanvasProtocol.width * CanvasProtocol.height)
+        XCTAssertEqual(DashboardRenderer().orientation, .portrait)
+    }
+
+    /* ---- 时钟看板 / Clock board ---- */
+
+    /// 固定时区的格里历，保证日期断言与机器时区无关。
+    /// A fixed-zone Gregorian calendar so the date assertions never depend on the machine's zone.
+    private func gregorianCalendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        calendar.locale = Locale(identifier: "zh_CN")
+        return calendar
+    }
+
+    private func moment(_ string: String) -> Date {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.date(from: string) ?? Date()
+    }
+
+    /// 与 examples/dashboard-clock.json 同形：时钟 + 月历 + 名言 + 两条任务。
+    /// The same shape as examples/dashboard-clock.json: clock, calendar, quote and two tasks.
+    private func clockBoardDocument() -> DashboardDocument {
+        DashboardDocument(
+            title: "今天",
+            footer: "时钟看板",
+            blocks: [
+                DashboardDocument.Block(type: "clock"),
+                DashboardDocument.Block(type: "calendar"),
+                DashboardDocument.Block(type: "quote"),
+                DashboardDocument.Block(
+                    type: "list",
+                    items: [
+                        DashboardDocument.Item(text: "回复邮件", detail: "14:00 前"),
+                        DashboardDocument.Item(text: "整理书架"),
+                    ]
+                ),
+            ]
+        )
+    }
+
+    func testDecodesClockCalendarAndQuoteBlocks() throws {
+        let json = """
+        {
+          "title": "时钟",
+          "blocks": [
+            { "type": "clock" },
+            { "type": "calendar", "heading": "本月" },
+            { "type": "quote", "body": "路漫漫其修远兮。", "author": "屈原" },
+            { "type": "list", "items": [{ "text": "一项" }] }
+          ]
+        }
+        """
+        let document = try DashboardDocument.decode(Data(json.utf8))
+        XCTAssertEqual(document.blocks.map(\.type), ["clock", "calendar", "quote", "list"])
+        XCTAssertEqual(document.blocks[1].heading, "本月")
+        XCTAssertEqual(document.blocks[2].body, "路漫漫其修远兮。")
+        XCTAssertEqual(document.blocks[2].author, "屈原")
+        XCTAssertNil(document.blocks[0].author)
+        XCTAssertTrue(document.blocks[0].items.isEmpty)
+        // 旧 JSON 没有 author 也照旧解码。/ Older JSON without `author` still decodes.
+        let legacy = try DashboardDocument.decode(Data(
+            #"{"title":"旧","blocks":[{"type":"list","items":[{"text":"a"}]}]}"#.utf8
+        ))
+        XCTAssertNil(legacy.blocks[0].author)
+        XCTAssertEqual(legacy.blocks[0].type, "list")
+    }
+
+    func testClockTextUsesTheInjectedDate() {
+        let calendar = gregorianCalendar()
+        let moment = moment("2026-08-08 09:05")
+        XCTAssertEqual(DashboardClockBoard.clockText(now: moment, calendar: calendar), "09:05")
+        XCTAssertEqual(
+            DashboardClockBoard.dateLine(now: moment, calendar: calendar),
+            "2026 年 8 月 8 日 · 周六"
+        )
+        XCTAssertEqual(
+            DashboardClockBoard.monthTitle(now: moment, calendar: calendar),
+            "2026 年 8 月"
+        )
+    }
+
+    func testCalendarGridStartsOnMondayAndMarksOnlyToday() {
+        let calendar = gregorianCalendar()
+        let weeks = DashboardClockBoard.weeks(now: moment("2026-08-08 09:05"), calendar: calendar)
+        XCTAssertEqual(weeks.count, 6)
+        XCTAssertTrue(weeks.allSatisfy { $0.count == 7 })
+        let marked = weeks.flatMap { $0 }.filter(\.isToday)
+        XCTAssertEqual(marked.count, 1)
+        XCTAssertEqual(marked.first?.label, "8")
+        // 周一起首：1 号是周六，落在第 5 列。
+        // Monday first: the 1st is a Saturday, so it lands in column 5.
+        XCTAssertEqual(weeks[0][0].label, "")
+        XCTAssertEqual(weeks[0][5].label, "1")
+        XCTAssertEqual(DashboardClockBoard.weekdays.count, 7)
+    }
+
+    func testQuoteIsStableWithinADayAndRotatesAcrossDays() {
+        let calendar = gregorianCalendar()
+        let morning = DashboardQuotes.quote(for: moment("2026-08-08 07:00"), calendar: calendar)
+        let evening = DashboardQuotes.quote(for: moment("2026-08-08 23:59"), calendar: calendar)
+        XCTAssertEqual(morning, evening)
+        let tomorrow = DashboardQuotes.quote(for: moment("2026-08-09 07:00"), calendar: calendar)
+        XCTAssertNotEqual(morning.text, tomorrow.text)
+        XCTAssertGreaterThanOrEqual(DashboardQuotes.all.count, 60)
+        for quote in DashboardQuotes.all {
+            XCTAssertFalse(quote.text.isEmpty)
+            XCTAssertFalse(quote.author.isEmpty)
+        }
+    }
+
+    func testAddingClockCardsFillsOnlyTheMissingKinds() {
+        let document = DashboardDocument(
+            title: "看板",
+            blocks: [
+                DashboardDocument.Block(type: "list", items: [DashboardDocument.Item(text: "一件")]),
+                DashboardDocument.Block(type: "quote", body: "手写引文", author: "某人"),
+            ]
+        )
+        let filled = document.addingClockCards()
+        XCTAssertEqual(filled.blocks.map(\.type), ["clock", "calendar", "list", "quote"])
+        XCTAssertEqual(filled.blocks[3].body, "手写引文")
+        // 再跑一次不添东西。/ A second pass adds nothing.
+        XCTAssertEqual(filled.addingClockCards(), filled)
+    }
+
+    func testClockBoardFitsOnePageInBothOrientations() throws {
+        let document = clockBoardDocument()
+        let calendar = gregorianCalendar()
+        let at = moment("2026-08-08 09:05")
+        let portrait = DashboardRenderer(now: at, calendar: calendar)
+        let landscape = DashboardRenderer(orientation: .landscape, now: at, calendar: calendar)
+        // 8 月是 6 行的月历，最占高度。/ August needs six calendar rows, the tallest case.
+        XCTAssertEqual(portrait.pageCount(document), 1)
+        XCTAssertEqual(landscape.pageCount(document), 1)
+        // 同一日期与时刻重复渲染逐字节一致。/ The same date and time render byte for byte the same.
+        XCTAssertEqual(
+            try landscape.renderBitmap(document),
+            try landscape.renderBitmap(document)
+        )
+        let pixels = try landscape.renderGray(document)
+        XCTAssertEqual(pixels.count, CanvasProtocol.landscapeWidth * CanvasProtocol.landscapeHeight)
+        XCTAssertTrue(pixels.contains { $0 < 128 })
+    }
+
+    func testClockDigitsAreCentred() throws {
+        let renderer = DashboardRenderer(
+            orientation: .landscape,
+            now: moment("2026-08-08 09:05"),
+            calendar: gregorianCalendar()
+        )
+        let pixels = try renderer.renderGray(clockBoardDocument())
+        let width = CanvasProtocol.landscapeWidth
+        let height = CanvasProtocol.landscapeHeight
+        // 墨量最大的一行就是时钟数字；它的墨迹应当居中。
+        // The row with the most ink is the clock digits, and their ink should be centred.
+        var bestRow = 0
+        var bestCount = 0
+        for y in 0..<height {
+            var count = 0
+            for x in 0..<width where pixels[y * width + x] < 128 { count += 1 }
+            if count > bestCount {
+                bestCount = count
+                bestRow = y
+            }
+        }
+        XCTAssertGreaterThan(bestCount, 100)
+        var left = width
+        var right = 0
+        for x in 0..<width where pixels[bestRow * width + x] < 128 {
+            left = min(left, x)
+            right = max(right, x)
+        }
+        XCTAssertEqual(Double(left + right) / 2, Double(width) / 2, accuracy: 12)
+    }
+
+    func testTodayCellIsAnInvertedBox() throws {        let document = clockBoardDocument()
+        let renderer = DashboardRenderer(
+            orientation: .landscape,
+            now: moment("2026-08-08 09:05"),
+            calendar: gregorianCalendar()
+        )
+        let pixels = try renderer.renderGray(document)
+        let width = CanvasProtocol.landscapeWidth
+        let height = CanvasProtocol.landscapeHeight
+        // 今日反白格是一块黑底白字的方块：找一块大部分黑、里面又有白像素的小窗。
+        // 纯黑方块（区块小标题的方点）没有白像素，空心方框（清单勾选框）黑得不够多。
+        // Today's inverted cell is a black tile with white digits: look for a small window that
+        // is mostly black yet still holds white pixels. A solid bar has no white inside, and the
+        // hollow checklist box is nowhere near that dark.
+        let side = 14
+        let area = side * side
+        var found = false
+        for y in stride(from: 0, through: height - side, by: 1) where !found {
+            for x in stride(from: 0, through: width - side, by: 1) where !found {
+                var black = 0
+                var white = 0
+                for dy in 0..<side {
+                    for dx in 0..<side {
+                        let value = pixels[(y + dy) * width + x + dx]
+                        if value < 32 { black += 1 }
+                        if value > 224 { white += 1 }
+                    }
+                }
+                found = black * 100 >= area * 55 && white >= 2
+            }
+        }
+        XCTAssertTrue(found, "today should be an inverted black box")
+    }
+
+    func testLongQuoteWrapsToMoreLines() throws {
+        let renderer = DashboardRenderer(now: moment("2026-08-08 09:05"), calendar: gregorianCalendar())
+        func inkBottom(_ text: String) throws -> Int {
+            let document = DashboardDocument(
+                title: "名言",
+                blocks: [DashboardDocument.Block(type: "quote", body: text, author: "某人")]
+            )
+            let pixels = try renderer.renderGray(document)
+            var bottom = 0
+            for y in 0..<CanvasProtocol.height {
+                for x in stride(from: 0, to: CanvasProtocol.width, by: 2)
+                where pixels[y * CanvasProtocol.width + x] < 128 {
+                    bottom = max(bottom, y)
+                }
+            }
+            return bottom
+        }
+        let short = try inkBottom("短句。")
+        let long = try inkBottom(String(repeating: "这是一段用来验证名言折行的长句子，", count: 8))
+        // 折行越多，作者行被推得越低。/ More wrapped lines push the author line further down.
+        XCTAssertGreaterThan(long, short + 40)
+    }
 }

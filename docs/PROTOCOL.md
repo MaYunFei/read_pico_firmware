@@ -89,9 +89,9 @@ X-Canvas-Client: <可选 / optional, 客户端标识 / client id>
 
 | 项 / Item | 要求 / Requirement |
 | --- | --- |
-| `image/png` | 8 位 PNG（灰度、RGB、调色板均可）；正好 684 × 1216 时全分辨率解码，其它尺寸 ≤ 1M 像素时设备端缩放 / 8-bit PNG (gray, RGB or palette); exact 684 × 1216 uses full-resolution decoding, other sizes are scaled on-device when ≤ 1M pixels |
-| `image/x-readpico-1bpp` | 预抖动直传；正好 `ceil(684/8) × 1216 = 104576` 字节 / pre-dithered direct payload; exactly `ceil(684/8) × 1216 = 104576` bytes |
-| 1bpp 布局 / 1bpp layout | 竖版 684 × 1216，逐行从上到下、从左到右，每字节 MSB 先，`1` 为白、`0` 为黑；每行末尾补零 / portrait 684 × 1216, rows top to bottom, MSB first, `1` = white and `0` = black; rows are padded with zero bits |
+| `image/png` | 8 位 PNG（灰度、RGB、调色板均可）；正好等于当前画布（684 × 1216 或 1216 × 684）时全分辨率解码，其它尺寸 ≤ 1M 像素时设备端缩放 / 8-bit PNG (gray, RGB or palette); an exact canvas match (684 × 1216 or 1216 × 684) uses full-resolution decoding, other sizes are scaled on-device when ≤ 1M pixels |
+| `image/x-readpico-1bpp` | 预抖动直传；长度决定朝向：竖版 `ceil(684/8) × 1216 = 104576` 字节，横版 `ceil(1216/8) × 684 = 103968` 字节 / pre-dithered direct payload; the length picks the orientation: portrait `ceil(684/8) × 1216 = 104576` bytes, landscape `ceil(1216/8) × 684 = 103968` bytes |
+| 1bpp 布局 / 1bpp layout | 竖版 684 × 1216 或横版 1216 × 684，逐行从上到下、从左到右，每字节 MSB 先，`1` 为白、`0` 为黑；每行末尾补零 / portrait 684 × 1216 or landscape 1216 × 684, rows top to bottom, MSB first, `1` = white and `0` = black; rows are padded with zero bits |
 | 体积 / Body size | ≤ 2 MiB |
 | Content-Length | 必须提供 / required |
 
@@ -111,8 +111,8 @@ In a multi-page set only the page carrying `X-Canvas-Persist: 1` is written; the
 
 ### 多页 / Multi-page
 
-看板内容超出一屏时，配套端按页渲染成多张 684 × 1216 画面，用同一组头逐页发送：
-When board content overflows one screen the companion renders several 684 × 1216 frames and sends them page by page with the same set of headers:
+看板内容超出一屏时，配套端按页渲染成多张等大画面，用同一组头逐页发送：
+When board content overflows one screen the companion renders several same-size frames and sends them page by page with the same set of headers:
 
 ```
 X-Canvas-Pages: 3
@@ -140,6 +140,7 @@ The device caches the whole set page by page in PSRAM, up to 8 pages (about 416 
 | KEY1 / KEY3 | 上一页 / 下一页 / previous / next page |
 | KEY2 | 画面与状态视图切换 / toggle between the image and the status view |
 | 状态视图「整屏重绘当前页」/ full-refresh button in the status view | 当前页整屏 GC16 / full-screen GC16 of the current page |
+| 状态视图「朝向」/ orientation button in the status view | 竖屏 → 横屏 → 自动 循环，选择写 NVS；切向后整屏 GC16 / cycles portrait → landscape → auto, persists the choice in NVS and settles with a full GC16 |
 
 单页组下左右滑动与 KEY1/KEY3 不翻页。状态视图底部提示当前页，例如 `第 2/3 页 · 左右滑动或 KEY1/KEY3 翻页。`
 With a single page, swipes and KEY1/KEY3 do not page. The status view shows the position, e.g. `第 2/3 页 · 左右滑动或 KEY1/KEY3 翻页。`
@@ -149,7 +150,7 @@ With a single page, swipes and KEY1/KEY3 do not page. The status view shows the 
 | 状态 / Status | 含义 / Meaning |
 | --- | --- |
 | `200` | 已接收并排队刷新 / accepted and queued for refresh；正文 `<ok> <W>x<H> <处理毫秒>ms` |
-| `400` | 请求不完整 / malformed request |
+| `400` | 请求不完整，或固定档收到另一朝向的帧 / malformed request, or a frame of the other orientation while a manual gear is pinned |
 | `408` | 接收超时或中断 / receive timeout or aborted body |
 | `411` | 缺少 Content-Length / missing Content-Length |
 | `413` | 超过 2 MiB / body too large |
@@ -201,7 +202,8 @@ On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and 
 | `ssid` | string | 当前网络名；AP 模式为热点名 / current SSID; the hotspot name in AP mode |
 | `ip` | string | 点分地址；AP 模式为空 / dotted address; empty in AP mode |
 | `url` | string | 可访问基地址 / reachable base URL |
-| `width`, `height` | number | 逻辑画布尺寸，684 × 1216 / logical canvas size |
+| `width`, `height` | number | 当前画布尺寸：竖版 684 × 1216，横版 1216 × 684 / current canvas size: 684 × 1216 in portrait, 1216 × 684 in landscape |
+| `orientation` | string | 当前呈现朝向 `portrait` 或 `landscape`；旧固件没有该字段 / current orientation, `portrait` or `landscape`; older firmware omits it |
 | `page_count` | number | 设备缓存的页数，至少 1 / cached pages, at least 1 |
 | `page_index` | number | 当前显示页，0 基 / page on screen, zero-based |
 | `frames` | number | 成功接收的帧数 / accepted frames |
@@ -215,7 +217,7 @@ On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and 
 ```json
 {"protocol":1,"page":"canvas","mode":"sta","ready":true,"mdns":true,
  "ssid":"Home","ip":"192.168.1.50","url":"http://192.168.1.50",
- "width":684,"height":1216,"page_count":3,"page_index":1,
+ "orientation":"portrait","width":684,"height":1216,"page_count":3,"page_index":1,
  "frames":3,"failures":0,
  "last_ms":238,"last_upload_ms":120000,"uptime_ms":500000}
 ```
@@ -234,8 +236,10 @@ The companion keys its indicator off `ready`: `true` means uploads work; a faile
 
 ## 5. 客户端行为 / Client behaviour
 
-1. 读取图片，按 684:1216 比例等比缩放，不足处填白。
-   Load the image, scale preserving aspect ratio into 684:1216, fill the remainder white.
+1. 读取图片，按当前朝向的画布比例（竖版 684:1216，横版 1216:684）等比缩放，不足处填白。
+   Load the image, scale preserving aspect ratio into the current canvas (684:1216 portrait, 1216:684 landscape), fill the remainder white.
+1. 发送前读一次 `GET /state`：`orientation` 决定帧尺寸；固定档朝向与要发的帧不一致时设备会返回 `400`。
+   Read `GET /state` once before sending: `orientation` decides the frame size; when a manual gear disagrees the device answers `400`.
 2. 首选预抖动成 1bpp（行首对齐、MSB 先、1 为白），以 `image/x-readpico-1bpp` 发送；需要兼容时改用 8 位 PNG。
    Prefer dithering to 1bpp (row-aligned, MSB first, 1 = white) and sending `image/x-readpico-1bpp`; fall back to 8-bit PNG for compatibility.
 3. `POST` 到 `http://<设备 IP>/image`，带 `Content-Length`；需要重启后保留时加 `X-Canvas-Persist: 1`。

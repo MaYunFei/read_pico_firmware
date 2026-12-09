@@ -86,6 +86,16 @@ struct DashboardEditorView: View {
                 .font(.caption)
                 .disabled(upload.isBusy)
                 .help("勾选后发送 1bpp 直传，预览同步变成黑白；看板文字建议保持灰阶。")
+            // 只换预览与发送的画布宽高，分页仍由 DashboardRenderer 决定。
+            // Only the canvas size changes; pagination still belongs to DashboardRenderer.
+            Picker("", selection: $editor.orientation) {
+                Text("竖版").tag(CanvasOrientation.portrait)
+                Text("横版").tag(CanvasOrientation.landscape)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 116)
+            .disabled(upload.isBusy)
+            .help("预览与发送的版面朝向；设备当前朝向优先于这里的设置。")
             Button("导入 JSON…") { importJSON() }
             Button("导出 JSON…") { exportJSON() }
                 .help("导出后可给 readpico-canvas schedule 使用")
@@ -261,7 +271,7 @@ struct DashboardEditorView: View {
                 Text("实时预览")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("\(CanvasProtocol.width) × \(CanvasProtocol.height)")
+                Text("\(editor.orientation.width) × \(editor.orientation.height)")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 if editor.isRenderingPreview {
@@ -364,8 +374,10 @@ struct DashboardEditorView: View {
     }
 
     private func fitPreview(_ image: NSImage, in size: CGSize) -> some View {
-        let width = CGFloat(CanvasProtocol.width)
-        let height = CGFloat(CanvasProtocol.height)
+        // 画布宽高随朝向变，缩放也跟随，否则横版会被拉成竖版比例。
+        // The canvas size follows the orientation, so the scaling must too, or landscape would stretch to the portrait aspect.
+        let width = CGFloat(editor.orientation.width)
+        let height = CGFloat(editor.orientation.height)
         let scale = max(0, min((size.width - 24) / width, (size.height - 24) / height))
         return Image(nsImage: image)
             .resizable()
@@ -379,7 +391,18 @@ struct DashboardEditorView: View {
     /// 按当前显示器的物理毫米尺寸把设备画布画成真实大小。
     /// Draw the device canvas at its real size using the display's physical millimetres.
     private func physicalPreview(_ image: NSImage) -> some View {
-        let size = PhysicalScreen.deviceCanvasSize()
+        // 面板物理毫米尺寸是竖版定的，横版把长边横过来。
+        // The panel's millimetres are defined portrait; landscape lays the long edge sideways.
+        let portrait = PhysicalScreen.deviceCanvasSize()
+        let landscape = editor.orientation == .landscape
+        let size = landscape
+            ? CGSize(width: portrait.height, height: portrait.width)
+            : portrait
+        let millimetres = landscape
+            ? CGSize(width: CanvasProtocol.physicalHeightMillimeters,
+                     height: CanvasProtocol.physicalWidthMillimeters)
+            : CGSize(width: CanvasProtocol.physicalWidthMillimeters,
+                     height: CanvasProtocol.physicalHeightMillimeters)
         return ScrollView([.horizontal, .vertical]) {
             VStack(spacing: 6) {
                 Image(nsImage: image)
@@ -390,8 +413,8 @@ struct DashboardEditorView: View {
                     .overlay(Rectangle().stroke(Color.secondary.opacity(0.35)))
                 Text(String(
                     format: "%.0f × %.0f mm · %.0f × %.0f pt",
-                    CanvasProtocol.physicalWidthMillimeters,
-                    CanvasProtocol.physicalHeightMillimeters,
+                    millimetres.width,
+                    millimetres.height,
                     size.width,
                     size.height
                 ))
@@ -463,6 +486,7 @@ struct DashboardEditorView: View {
         upload.sendDashboardDocument(
             editor.outputDocument(),
             bitmap: editor.useMono1bpp,
+            orientation: editor.orientation,
             source: "看板"
         )
     }
@@ -582,6 +606,10 @@ private struct OtherBlocksEditor: View {
                 Button("正文") { editor.addBlock(.text) }
                 Button("清单") { editor.addBlock(.list) }
                 Button("卡片") { editor.addBlock(.cards) }
+                Divider()
+                Button("时钟") { editor.addBlock(.clock) }
+                Button("月历") { editor.addBlock(.calendar) }
+                Button("名言") { editor.addBlock(.quote) }
             } label: {
                 Label("添加区块", systemImage: "plus")
             }
@@ -634,6 +662,12 @@ private struct BlockEditorCard: View {
                 listEditor
             case .cards:
                 cardsEditor
+            case .clock:
+                note("按发送时刻显示 HH:MM 与日期行，无需填写。")
+            case .calendar:
+                note("自动排当月日历，今日反白方框。")
+            case .quote:
+                quoteEditor
             }
         }
         .padding(12)
@@ -676,6 +710,38 @@ private struct BlockEditorCard: View {
         case .text: return "正文"
         case .list: return "清单"
         case .cards: return "卡片"
+        case .clock: return "时钟"
+        case .calendar: return "月历"
+        case .quote: return "名言"
+        }
+    }
+
+    /// 不必填写的卡片只给一句说明 / a card with nothing to fill in gets one line of explanation.
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    /// 名言卡：引文留空则按日期从内置库挑，当天不变。
+    /// Quote card: an empty line lets the built-in library pick by date, stable within the day.
+    private var quoteEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("作者（留空跟随内置库）", text: optionalString($block.author))
+                .textFieldStyle(.roundedBorder)
+            TextEditor(text: optionalString($block.body))
+                .font(.body)
+                .frame(minHeight: 64)
+                .padding(6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.3))
+                )
+            note("引文留空时按日期从内置名言库挑一条，同一天不变，跨天换条。")
         }
     }
 

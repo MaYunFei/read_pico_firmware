@@ -55,14 +55,14 @@ enum ScheduleCommand {
         FileHandle.standardError.write(Data(
             """
             用法 / usage:
-              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒>] [--1bpp] [--font-size small|standard|large|xlarge] [--dry-run]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒>] [--1bpp] [--landscape] [--font-size small|standard|large|xlarge] [--dry-run]
               readpico-canvas schedule status
               readpico-canvas schedule remove
 
             install 复制当前可执行文件到 ~/Library/Application Support/ReadPico/，
             再写入 ~/Library/LaunchAgents/\(label).plist 并启动。
             --every 默认 \(defaultInterval) 秒，范围 \(intervalRange.lowerBound)–\(intervalRange.upperBound)。--dry-run 只打印 plist。
-            默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。
+            默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。--landscape 按 1216×684 横版分页。
             内容超出一页时会自动分页并整组发送。
             定时任务不写闪存：它不传 --persist；需要重启后保留请先手动发一次 --persist。
             install copies the current executable to ~/Library/Application Support/ReadPico/,
@@ -102,6 +102,7 @@ enum ScheduleCommand {
         var useBitmap = false
         var fontSize: DashboardFontSize?
         var dryRun = false
+        var landscape = false
 
         var index = 0
         while index < arguments.count {
@@ -130,6 +131,8 @@ enum ScheduleCommand {
                 fontSize = size
             case "--1bpp", "--mono":
                 useBitmap = true
+            case "--landscape":
+                landscape = true
             case "--png":
                 // 兼容旧脚本；PNG 已是默认。
                 // Kept for older scripts; PNG is the default now.
@@ -162,6 +165,7 @@ enum ScheduleCommand {
             interval: interval,
             useBitmap: useBitmap,
             fontSize: fontSize,
+            landscape: landscape,
             binary: installedBinary
         )
         let data: Data
@@ -210,7 +214,7 @@ enum ScheduleCommand {
         }
 
         print("已安装并启动 / installed and started: \(plistURL.path)")
-        print("每 \(interval) 秒刷新 / refreshes every \(interval)s: \(host) <- \(specURL.path)\(useBitmap ? " (1bpp)" : " (PNG)")\(fontSize.map { " [\($0.rawValue)]" } ?? "")")
+        print("每 \(interval) 秒刷新 / refreshes every \(interval)s: \(host) <- \(specURL.path)\(useBitmap ? " (1bpp)" : " (PNG)")\(landscape ? " [landscape]" : "") \(fontSize.map { "[\($0.rawValue)]" } ?? "")")
         print("日志 / log: \(logURL.path)")
         print("设备需要停留在「画布」页；离开页面服务会停止。/ Keep the device on the Canvas page; leaving it stops the service.")
     }
@@ -221,10 +225,12 @@ enum ScheduleCommand {
         interval: Int,
         useBitmap: Bool,
         fontSize: DashboardFontSize?,
+        landscape: Bool,
         binary: URL
     ) -> [String: Any] {
         var program = [binary.path, "dashboard", host, spec.path]
         if useBitmap { program.append("--1bpp") }
+        if landscape { program.append("--landscape") }
         if let fontSize { program.append(contentsOf: ["--font-size", fontSize.rawValue]) }
         return [
             "Label": label,

@@ -4,14 +4,14 @@
  *
  * 中文：看板编辑器状态。持有可编辑的 DashboardDocument，自动保存到
  * ~/Library/Application Support/ReadPico/dashboard-editor.json，并双写同步目录的
- * Dashboard/dashboard.json；同时生成 684×1216 实时预览。预览在后台渲染，连续输入
- * 只渲染最后一次。Mac 编辑器与 iOS 任务页共用。
+ * Dashboard/dashboard.json；同时生成竖版 684×1216 或横版 1216×684 实时预览。
+ * 预览在后台渲染，连续输入只渲染最后一次。Mac 编辑器与 iOS 任务页共用。
  *
  * English: Dashboard editor state. It owns the editable DashboardDocument, autosaves
  * it under Application Support, mirrors it into the sync folder's
- * Dashboard/dashboard.json, and renders a live 684x1216 preview. Rendering happens
- * off the main thread and coalesces bursts of typing. Shared by the Mac editor and
- * the iOS tasks tab.
+ * Dashboard/dashboard.json, and renders a live portrait 684x1216 or landscape
+ * 1216x684 preview. Rendering happens off the main thread and coalesces bursts of
+ * typing. Shared by the Mac editor and the iOS tasks tab.
  *
  * 冻结：不碰网络，发送交给 CanvasUploadModel；预览与发送共用 DashboardRenderer，
  * 1bpp 预览直接展开直传帧，保证和屏幕一致。
@@ -49,6 +49,7 @@ enum DashboardPreviewScale: String, CaseIterable, Identifiable {
 final class DashboardEditorModel: ObservableObject {
     private static let monoKey = "dashboard.editor.mono1bpp"
     private static let scaleKey = "dashboard.editor.previewScale"
+    private static let orientationKey = "dashboard.editor.orientation"
 
     /// 当前编辑内容 / the document being edited.
     @Published var document: DashboardDocument {
@@ -70,6 +71,15 @@ final class DashboardEditorModel: ObservableObject {
     /// 预览缩放方式 / preview zoom mode.
     @Published var previewScale: DashboardPreviewScale {
         didSet { UserDefaults.standard.set(previewScale.rawValue, forKey: Self.scaleKey) }
+    }
+    /// 预览画布朝向；只影响宽高，分页仍由 DashboardRenderer 决定。
+    /// Preview canvas orientation; it only changes the canvas size, pagination still belongs to DashboardRenderer.
+    @Published var orientation: CanvasOrientation {
+        didSet {
+            UserDefaults.standard.set(orientation.rawValue, forKey: Self.orientationKey)
+            previewPage = 0
+            schedulePreview()
+        }
     }
     /// 当前预览页（0 基）/ page shown in the preview (zero-based).
     @Published private(set) var previewPage = 0
@@ -106,6 +116,8 @@ final class DashboardEditorModel: ObservableObject {
         useMono1bpp = UserDefaults.standard.bool(forKey: Self.monoKey)
         previewScale = UserDefaults.standard.string(forKey: Self.scaleKey)
             .flatMap(DashboardPreviewScale.init(rawValue:)) ?? .fit
+        orientation = UserDefaults.standard.string(forKey: Self.orientationKey)
+            .flatMap(CanvasOrientation.init(rawValue:)) ?? .portrait
         // 先读合并结果：云端更新时直接采用，避免启动后用旧本地覆盖对端任务。
         // Load the merged result first, so a newer shared board is adopted instead of overwritten.
         if var loaded = syncStore.loadSnapshot()?.document {
@@ -189,6 +201,7 @@ final class DashboardEditorModel: ObservableObject {
         isRenderingPreview = true
         let output = outputDocument()
         let monochrome = useMono1bpp
+        let orientation = self.orientation
         let requestedPage = previewPage
         previewTask = Task { [weak self] in
             // 60 ms 防抖，打字时只在停顿时真正渲染。
@@ -197,7 +210,7 @@ final class DashboardEditorModel: ObservableObject {
             guard !Task.isCancelled else { return }
             let result = await Task.detached(priority: .userInitiated) {
                 Result {
-                    let renderer = DashboardRenderer()
+                    let renderer = DashboardRenderer(orientation: orientation)
                     let count = renderer.pageCount(output)
                     let page = min(max(requestedPage, 0), max(count - 1, 0))
                     let image = try renderer.renderImage(output, page: page, monochrome: monochrome)
@@ -375,7 +388,7 @@ final class DashboardEditorModel: ObservableObject {
             block.items = [DashboardDocument.Item(text: "新任务")]
         case .cards:
             block.items = [DashboardDocument.Item(text: "新卡片")]
-        case .text:
+        case .text, .clock, .calendar, .quote:
             break
         }
         document.blocks.append(block)
@@ -468,11 +481,12 @@ final class DashboardEditorModel: ObservableObject {
     }
 
     /// 把未知或单数类型统一成编辑器能显示的三类，并让已完成项沉底。
-    /// Coerce unknown or singular block types into the three the editor offers, and sink finished tasks.
+    /// Coerce unknown or singular block types into the kinds the editor offers, and sink finished tasks.
     private static func normalize(_ document: inout DashboardDocument) {
         for index in document.blocks.indices {
             switch document.blocks[index].type.lowercased() {
-            case "text", "list":
+            case "text", "list",
+                 "clock", "calendar", "quote":
                 document.blocks[index].type = document.blocks[index].type.lowercased()
             case "cards", "card":
                 document.blocks[index].type = DashboardDocument.Kind.cards.rawValue

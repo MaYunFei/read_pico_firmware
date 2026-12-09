@@ -24,22 +24,25 @@ enum DashboardCommand {
         FileHandle.standardError.write(Data(
             """
             用法 / usage:
-              readpico-canvas dashboard <设备地址或IP / host> <看板 JSON> [--1bpp] [--persist]
+              readpico-canvas dashboard <设备地址或IP / host> <看板 JSON> [--1bpp] [--persist] [--landscape] [--clock]
                                         [--font-size small|standard|large|xlarge]
                                         [--preview <PNG>] [--page <第几页 / page>]
-              readpico-canvas dashboard <看板 JSON> --render [--preview <PNG>] [--page <n>]
+              readpico-canvas dashboard <看板 JSON> --render [--landscape] [--clock] [--preview <PNG>] [--page <n>]
 
             默认发送 16 级灰阶 PNG；--1bpp（或 --mono）改用极速黑白直传。
             内容超出一页时自动分页并整组发送；--preview 只写所选页，默认第 1 页。
             --font-size 覆盖 JSON 里的 font_size；JSON 没写时用「标准」。
             --preview 额外写一份本地 PNG；--render 只写预览，不访问设备。
+            --landscape 按 1216×684 横版分页；发送前先用 GET /state 核对设备朝向。
+            --clock 在 JSON 前补齐时钟 / 月历 / 名言三张卡，其余区块照旧。
             JSON 里的 updated 为空时自动填当前时间。
             Sends a 16-level grayscale PNG by default; --1bpp (or --mono) uses the
             fast monochrome direct frame. Overflowing content paginates and sends the
             whole set; --preview writes only the chosen page (page 1 by default).
             --font-size overrides the JSON font_size (standard when absent). --preview
             also writes a local PNG; --render only writes the preview and never contacts
-            the device. An empty updated label is filled with the current time.
+            the device. --clock puts the clock, calendar and quote cards in front of the
+            JSON's own blocks. An empty updated label is filled with the current time.
 
             示例 / example:
               readpico-canvas dashboard readpico.local companion/examples/dashboard.json --preview /tmp/board.png
@@ -57,7 +60,8 @@ enum DashboardCommand {
         var previewPath: String?
         var fontSize: DashboardFontSize?
         var previewPage = 1
-
+        var landscape = false
+        var clockBoard = false
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
@@ -70,6 +74,10 @@ enum DashboardCommand {
                 useBitmap = false
             case "--persist":
                 persist = true
+            case "--landscape":
+                landscape = true
+            case "--clock":
+                clockBoard = true
             case "--render":
                 renderOnly = true
             case "--preview":
@@ -125,8 +133,12 @@ enum DashboardCommand {
         if document.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
             document.updated = DashboardDocument.timestamp()
         }
+        if clockBoard {
+            document = document.addingClockCards()
+        }
 
-        let renderer = DashboardRenderer()
+        let orientation = CanvasOrientationOption.orientation(landscape: landscape)
+        let renderer = DashboardRenderer(orientation: orientation)
         let pageCount = renderer.pageCount(document, fontSize: fontSize)
 
         if let previewPath {
@@ -147,6 +159,7 @@ enum DashboardCommand {
         }
 
         let client = CanvasClient()
+        await CanvasOrientationOption.check(host: host, orientation: orientation)
         do {
             var lastBody = ""
             for page in 0..<pageCount {
@@ -155,7 +168,7 @@ enum DashboardCommand {
                     : try renderer.renderPNG(document, fontSize: fontSize, page: page)
                 let kind = useBitmap ? "1bpp" : "16 级灰阶 PNG / 16-level grayscale PNG"
                 let pageLabel = pageCount > 1 ? "第 \(page + 1)/\(pageCount) 页 / page" : "单页 / single page"
-                print("已转换 / prepared: \(pageLabel) \(CanvasProtocol.width)x\(CanvasProtocol.height) \(kind), \(payload.count) 字节 / bytes")
+                print("已转换 / prepared: \(pageLabel) \(orientation.width)x\(orientation.height) \(orientation.rawValue) \(kind), \(payload.count) 字节 / bytes")
 
                 let response = useBitmap
                     ? try await client.send(

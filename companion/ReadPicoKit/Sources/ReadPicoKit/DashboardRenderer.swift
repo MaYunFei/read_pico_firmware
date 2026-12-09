@@ -24,7 +24,22 @@ import Foundation
 import ImageIO
 
 public struct DashboardRenderer {
-    public init() {}
+    /// 朝向只影响画布宽高与由它推出来的分页；页脚始终沿底部长边。
+    /// `now` 与 `calendar` 是时钟看板的取数来源：渲染时刻的系统本地时间，
+    /// 定时任务每次运行重渲染，时钟自然走字；测试可注入固定日期。
+    /// The orientation only changes the canvas size and the pagination derived from it;
+    /// the footer always runs along the bottom long edge. `now` and `calendar` feed the clock
+    /// board: the local clock at render time, which a scheduled run refreshes each time, and
+    /// a fixed date can be injected for tests.
+    public init(
+        orientation: CanvasOrientation = .portrait,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
+        self.orientation = orientation
+        self.now = now
+        self.calendar = calendar
+    }
 
     /// 按字号档位排版后的总页数，至少 1。/ Total pages at the chosen type scale, at least 1.
     public func pageCount(
@@ -45,8 +60,8 @@ public struct DashboardRenderer {
         guard let data = context.data else {
             throw DashboardError.rendering("无法读取画布 / cannot read canvas")
         }
-        let pixels = data.bindMemory(to: UInt8.self, capacity: Self.canvasWidth * Self.canvasHeight)
-        return Array(UnsafeBufferPointer(start: pixels, count: Self.canvasWidth * Self.canvasHeight))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: canvasWidth * canvasHeight)
+        return Array(UnsafeBufferPointer(start: pixels, count: canvasWidth * canvasHeight))
     }
 
     /// 指定页的 8 位灰度 PNG。/ 8-bit grayscale PNG of one page.
@@ -91,20 +106,27 @@ public struct DashboardRenderer {
     ) throws -> Data {
         OneBitDither.pack(
             gray: try renderGray(document, fontSize: fontSize, page: page),
-            width: Self.canvasWidth,
-            height: Self.canvasHeight
+            width: canvasWidth,
+            height: canvasHeight
         )
     }
 
     /* ---- 画布常量 / Canvas constants ---- */
 
-    static let canvasWidth = CanvasProtocol.width
-    static let canvasHeight = CanvasProtocol.height
-    private static let margin: CGFloat = 44
-    private static let topMargin: CGFloat = 40
-    private static let contentWidth = CGFloat(canvasWidth) - margin * 2
-    private static let footerLineTop = CGFloat(canvasHeight) - 46
-    private static let contentBottom = footerLineTop - 12
+    /// 该渲染器的画布朝向；默认竖版 684×1216，传 .landscape 得 1216×684。
+    /// Canvas orientation of this renderer; portrait 684x1216 by default, 1216x684 with .landscape.
+    public let orientation: CanvasOrientation
+    /// 时钟看板的取数时刻 / the instant the clock board reads.
+    private let now: Date
+    /// 时钟看板的日历与周首日 / the clock board's calendar and its first weekday.
+    private let calendar: Calendar
+    var canvasWidth: Int { orientation.width }
+    var canvasHeight: Int { orientation.height }
+    private var margin: CGFloat { 44 }
+    private var topMargin: CGFloat { 40 }
+    private var contentWidth: CGFloat { CGFloat(canvasWidth) - margin * 2 }
+    private var footerLineTop: CGFloat { CGFloat(canvasHeight) - 46 }
+    private var contentBottom: CGFloat { footerLineTop - 12 }
 
     /// 当前档位的字号与间距 / sizes and gaps for one scale.
     struct Metrics {
@@ -123,17 +145,17 @@ public struct DashboardRenderer {
     private func makeContext() throws -> CGContext {
         guard let context = CGContext(
             data: nil,
-            width: Self.canvasWidth,
-            height: Self.canvasHeight,
+            width: canvasWidth,
+            height: canvasHeight,
             bitsPerComponent: 8,
-            bytesPerRow: Self.canvasWidth,
+            bytesPerRow: canvasWidth,
             space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else {
             throw DashboardError.rendering("无法创建画布 / cannot create canvas context")
         }
         context.setFillColor(gray: 1, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: Self.canvasWidth, height: Self.canvasHeight))
+        context.fill(CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight))
         return context
     }
 
@@ -144,14 +166,14 @@ public struct DashboardRenderer {
         guard let data = context.data else {
             throw DashboardError.rendering("无法读取画布 / cannot read canvas")
         }
-        let pixels = data.bindMemory(to: UInt8.self, capacity: Self.canvasWidth * Self.canvasHeight)
+        let pixels = data.bindMemory(to: UInt8.self, capacity: canvasWidth * canvasHeight)
         bits.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-            for y in 0..<Self.canvasHeight {
+            for y in 0..<canvasHeight {
                 let row = y * CanvasProtocol.bitmapStride
-                for x in 0..<Self.canvasWidth {
+                for x in 0..<canvasWidth {
                     let white = base[row + (x >> 3)] & UInt8(0x80 >> (x & 7)) != 0
-                    pixels[y * Self.canvasWidth + x] = white ? 255 : 0
+                    pixels[y * canvasWidth + x] = white ? 255 : 0
                 }
             }
         }
@@ -170,7 +192,13 @@ public struct DashboardRenderer {
         case text(String)
         case listItem(DashboardDocument.Item)
         case card(DashboardDocument.Item)
-        case spacer
+        /// 时钟卡：`HH:MM` 与日期行 / clock card: `HH:MM` and the date line.
+        case clock(time: String, date: String)
+        /// 月历卡：月份标题与按周分组的格子 / calendar card: the month title and week rows.
+        case calendar(title: String, weeks: [[DashboardClockBoard.Day]])
+        /// 名言卡：引文与作者 / quote card: the line and its author.
+        case quote(text: String, author: String?)
+        case spacer(CGFloat)
     }
 
     /// 流里的一个单元；`section` 用于断页后重复区块小标题。
@@ -196,9 +224,9 @@ public struct DashboardRenderer {
         context.saveGState()
         context.clip(to: CGRect(
             x: 0,
-            y: CGFloat(Self.canvasHeight) - Self.contentBottom,
-            width: CGFloat(Self.canvasWidth),
-            height: Self.contentBottom
+            y: CGFloat(canvasHeight) - contentBottom,
+            width: CGFloat(canvasWidth),
+            height: contentBottom
         ))
         for placed in pages[index] {
             draw(placed.segment, top: placed.top, metrics: metrics, context: context)
@@ -224,7 +252,7 @@ public struct DashboardRenderer {
                 updated: first ? document.updated : nil
             )
             placed = []
-            top = Self.topMargin
+            top = topMargin
             placed.append((header, top))
             top += height(header, metrics: metrics)
         }
@@ -240,21 +268,21 @@ public struct DashboardRenderer {
 
             // 块尾间距不单独开页，也不占新页的第一行。
             // Block tails never open a page and never sit at the very top of a fresh one.
-            if case .spacer = item.segment {
-                if placed.count > 1, top + itemHeight <= Self.contentBottom {
+            if case .spacer(_) = item.segment {
+                if placed.count > 1, top + itemHeight <= contentBottom {
                     placed.append((item.segment, top))
                     top += itemHeight
                 }
                 continue
             }
 
-            if top + itemHeight > Self.contentBottom && placed.count > 1 {
+            if top + itemHeight > contentBottom && placed.count > 1 {
                 endPage()
                 beginPage()
                 if let section = item.section, !section.isEmpty {
                     let heading = Segment.section(section)
                     let headingHeight = height(heading, metrics: metrics)
-                    if top + headingHeight + itemHeight <= Self.contentBottom {
+                    if top + headingHeight + itemHeight <= contentBottom {
                         placed.append((heading, top))
                         top += headingHeight
                     }
@@ -299,13 +327,31 @@ public struct DashboardRenderer {
                 for item in block.items {
                     items.append(FlowItem(segment: .card(item), section: section))
                 }
+            case DashboardDocument.Kind.clock.rawValue:
+                items.append(FlowItem(
+                    segment: .clock(
+                        time: DashboardClockBoard.clockText(now: now, calendar: calendar),
+                        date: DashboardClockBoard.dateLine(now: now, calendar: calendar)
+                    ),
+                    section: section
+                ))
+            case DashboardDocument.Kind.calendar.rawValue:
+                items.append(FlowItem(
+                    segment: .calendar(
+                        title: DashboardClockBoard.monthTitle(now: now, calendar: calendar),
+                        weeks: DashboardClockBoard.weeks(now: now, calendar: calendar)
+                    ),
+                    section: section
+                ))
+            case DashboardDocument.Kind.quote.rawValue:
+                items.append(FlowItem(segment: quoteSegment(block), section: section))
             default:
                 if let body = block.body, !body.isEmpty {
                     // 同一区块的小标题会在断页后重复，所以正文片段的可用高度还要扣掉它。
                     // The block heading repeats after a break, so the chunk height must reserve it too.
                     let sectionReserve = section == nil ? 0 : sectionHeight(heading, metrics: metrics)
                     let maxTextHeight = max(
-                        Self.contentBottom - Self.topMargin - headerReserve - sectionReserve - metrics.gap(6),
+                        contentBottom - topMargin - headerReserve - sectionReserve - metrics.gap(6),
                         metrics.size(21)
                     )
                     // 长正文按可见行切成单页内放得下的块。/ Split long body text at visible lines.
@@ -313,14 +359,14 @@ public struct DashboardRenderer {
                         body,
                         font: bodyFont,
                         lineSpacing: bodySpacing,
-                        width: Self.contentWidth,
+                        width: contentWidth,
                         maxHeight: maxTextHeight
                     ) {
                         items.append(FlowItem(segment: .text(chunk), section: section))
                     }
                 }
             }
-            items.append(FlowItem(segment: .spacer, section: nil))
+            items.append(FlowItem(segment: .spacer(tailGap(for: block)), section: nil))
         }
         return items
     }
@@ -391,15 +437,21 @@ public struct DashboardRenderer {
                 body,
                 font: font(size: metrics.size(21)),
                 lineSpacing: metrics.gap(5),
-                width: Self.contentWidth
+                width: contentWidth
             )
         case let .listItem(item):
             let layout = listRowLayout(item, metrics: metrics)
             return layout.rowHeight + metrics.gap(5) + metrics.gap(10)
         case let .card(item):
             return cardLayout(item, metrics: metrics).height + metrics.gap(14)
-        case .spacer:
-            return metrics.gap(26)
+        case let .clock(time, _):
+            return clockHeight(time, metrics: metrics)
+        case let .calendar(_, weeks):
+            return calendarHeight(weeks, metrics: metrics)
+        case let .quote(text, author):
+            return quoteHeight(text, author: author, metrics: metrics)
+        case let .spacer(base):
+            return metrics.gap(base)
         }
     }
 
@@ -415,7 +467,7 @@ public struct DashboardRenderer {
                 title,
                 font: font(size: metrics.size(44), bold: true),
                 lineSpacing: 0,
-                width: Self.contentWidth
+                width: contentWidth
             )
         }
         if let subtitle, !subtitle.isEmpty {
@@ -423,7 +475,7 @@ public struct DashboardRenderer {
                 subtitle,
                 font: font(size: metrics.size(22)),
                 lineSpacing: 0,
-                width: Self.contentWidth
+                width: contentWidth
             )
         }
         if let updated, !updated.isEmpty {
@@ -453,10 +505,10 @@ public struct DashboardRenderer {
         let detail = (item.detail ?? item.status).flatMap { $0.isEmpty ? nil : $0 }
         let detailFont = font(size: metrics.size(17))
         let detailWidth = detail.map {
-            min(measureLine($0, font: detailFont), Self.contentWidth * 0.45) + metrics.gap(16)
+            min(measureLine($0, font: detailFont), contentWidth * 0.45) + metrics.gap(16)
         } ?? 0
-        let textLeft = Self.margin + box + boxGap
-        let textWidth = max(metrics.gap(120), Self.contentWidth - box - boxGap - detailWidth)
+        let textLeft = margin + box + boxGap
+        let textWidth = max(metrics.gap(120), contentWidth - box - boxGap - detailWidth)
         let textHeight = measureParagraph(
             item.text,
             font: font(size: metrics.size(21)),
@@ -491,8 +543,8 @@ public struct DashboardRenderer {
         let statusWidth = status.isEmpty
             ? 0
             : min(measureLine(status, font: font(size: metrics.size(17), bold: true)),
-                  Self.contentWidth * 0.4) + metrics.gap(16)
-        let titleWidth = max(metrics.gap(120), Self.contentWidth - padding * 2 - statusWidth)
+                  contentWidth * 0.4) + metrics.gap(16)
+        let titleWidth = max(metrics.gap(120), contentWidth - padding * 2 - statusWidth)
         let titleHeight = measureParagraph(
             item.text,
             font: font(size: metrics.size(26), bold: true),
@@ -506,7 +558,7 @@ public struct DashboardRenderer {
                 detail,
                 font: font(size: metrics.size(20)),
                 lineSpacing: metrics.gap(3),
-                width: Self.contentWidth - padding * 2
+                width: contentWidth - padding * 2
             )
         } else {
             detailHeight = 0
@@ -539,8 +591,8 @@ public struct DashboardRenderer {
                 font: font(size: metrics.size(21)),
                 color: gray(0.12),
                 lineSpacing: metrics.gap(5),
-                left: Self.margin,
-                width: Self.contentWidth,
+                left: margin,
+                width: contentWidth,
                 top: top,
                 context: context
             )
@@ -548,6 +600,12 @@ public struct DashboardRenderer {
             drawListItem(item, top: top, metrics: metrics, context: context)
         case let .card(item):
             drawCard(item, top: top, metrics: metrics, context: context)
+        case let .clock(time, date):
+            drawClockCard(time: time, date: date, top: top, metrics: metrics, context: context)
+        case let .calendar(title, weeks):
+            drawCalendarCard(title: title, weeks: weeks, top: top, metrics: metrics, context: context)
+        case let .quote(text, author):
+            drawQuoteCard(text: text, author: author, top: top, metrics: metrics, context: context)
         case .spacer:
             break
         }
@@ -568,8 +626,8 @@ public struct DashboardRenderer {
                 font: font(size: metrics.size(44), bold: true),
                 color: gray(0),
                 lineSpacing: 0,
-                left: Self.margin,
-                width: Self.contentWidth,
+                left: margin,
+                width: contentWidth,
                 top: y,
                 context: context
             )
@@ -581,8 +639,8 @@ public struct DashboardRenderer {
                 font: font(size: metrics.size(22)),
                 color: gray(0.30),
                 lineSpacing: 0,
-                left: Self.margin,
-                width: Self.contentWidth,
+                left: margin,
+                width: contentWidth,
                 top: y,
                 context: context
             )
@@ -594,16 +652,16 @@ public struct DashboardRenderer {
                 font: font(size: metrics.size(17)),
                 color: gray(0.45),
                 alignment: .right,
-                left: Self.margin,
-                width: Self.contentWidth,
+                left: margin,
+                width: contentWidth,
                 top: y,
                 context: context
             )
         }
         y += metrics.gap(18)
         drawLine(
-            left: Self.margin,
-            width: Self.contentWidth,
+            left: margin,
+            width: contentWidth,
             top: y,
             thickness: metrics.gap(3),
             color: gray(0),
@@ -619,7 +677,7 @@ public struct DashboardRenderer {
     ) {
         let bar = metrics.gap(12)
         drawRect(
-            left: Self.margin,
+            left: margin,
             top: top + metrics.gap(4),
             width: bar,
             height: bar,
@@ -631,8 +689,8 @@ public struct DashboardRenderer {
             font: font(size: metrics.size(24), bold: true),
             color: gray(0),
             alignment: .left,
-            left: Self.margin + bar + metrics.gap(10),
-            width: Self.contentWidth - bar - metrics.gap(10),
+            left: margin + bar + metrics.gap(10),
+            width: contentWidth - bar - metrics.gap(10),
             top: top,
             context: context
         )
@@ -657,7 +715,7 @@ public struct DashboardRenderer {
         )
         drawCheckbox(
             done: item.done,
-            left: Self.margin,
+            left: margin,
             top: top + (layout.rowHeight - layout.box) / 2,
             side: layout.box,
             metrics: metrics,
@@ -670,15 +728,15 @@ public struct DashboardRenderer {
                 font: detailFont,
                 color: gray(0.42),
                 alignment: .right,
-                left: Self.margin,
-                width: Self.contentWidth,
+                left: margin,
+                width: contentWidth,
                 top: top + (layout.rowHeight - lineHeight(detailFont)) / 2,
                 context: context
             )
         }
         drawLine(
-            left: Self.margin,
-            width: Self.contentWidth,
+            left: margin,
+            width: contentWidth,
             top: top + layout.rowHeight + metrics.gap(5),
             thickness: max(1, metrics.gap(1)),
             color: gray(0.76),
@@ -699,9 +757,9 @@ public struct DashboardRenderer {
         let statusFont = font(size: metrics.size(17), bold: true)
 
         fillRoundedRect(
-            left: Self.margin,
+            left: margin,
             top: top,
-            width: Self.contentWidth,
+            width: contentWidth,
             height: layout.height,
             radius: layout.radius,
             fill: gray(1),
@@ -714,7 +772,7 @@ public struct DashboardRenderer {
             font: titleFont,
             color: gray(0.05),
             lineSpacing: metrics.gap(2),
-            left: Self.margin + layout.padding,
+            left: margin + layout.padding,
             width: layout.titleWidth,
             top: top + layout.padding,
             context: context
@@ -725,8 +783,8 @@ public struct DashboardRenderer {
                 font: detailFont,
                 color: gray(0.36),
                 lineSpacing: metrics.gap(3),
-                left: Self.margin + layout.padding,
-                width: Self.contentWidth - layout.padding * 2,
+                left: margin + layout.padding,
+                width: contentWidth - layout.padding * 2,
                 top: top + layout.padding + layout.titleHeight + layout.sideGap,
                 context: context
             )
@@ -737,9 +795,319 @@ public struct DashboardRenderer {
                 font: statusFont,
                 color: gray(0.05),
                 alignment: .right,
-                left: Self.margin + layout.padding,
-                width: Self.contentWidth - layout.padding * 2,
+                left: margin + layout.padding,
+                width: contentWidth - layout.padding * 2,
                 top: top + layout.padding + metrics.gap(2),
+                context: context
+            )
+        }
+    }
+
+    /* ---- 时钟看板 / Clock board ---- */
+
+    /// 时钟、月历、名言三张卡的排版常量；只在这里定义一次。
+    /// Layout constants for the clock, calendar and quote cards; defined once here.
+    private enum ClockBoard {
+        /// 卡片内边距与圆角、描边 / padding, corner radius and border width of a card.
+        static let cardPadding: CGFloat = 9
+        static let radius: CGFloat = 10
+        static let borderWidth: CGFloat = 2
+        /// 三张卡的块尾间距，比普通区块小。/ Tail gap after these cards, tighter than an ordinary block.
+        static let blockGap: CGFloat = 8
+        /// 时钟数字的放大上限、缩到的下限与页面高度占比。
+        /// 实际字号取「撑满内宽」与「不超过页面高度份额」里较小的一个：竖版能撑到接近两侧，
+        /// 横版不会把一页撑爆。
+        /// Upper bound, lower bound and page-height share of the clock digits. The size used is
+        /// the smaller of what fills the inner width and what the height share allows, so
+        /// portrait can reach both edges while landscape never overflows a page.
+        static let clockMaximumSize: CGFloat = 200
+        static let clockMinimumSize: CGFloat = 30
+        static let clockHeightShare: CGFloat = 0.17
+        /// 时钟数字与日期行之间 / between the clock digits and the date line.
+        static let clockGap: CGFloat = 2
+        static let dateSize: CGFloat = 15
+        /// 月历的月份标题、周首行、日号与行高 / the calendar's month title, week header, day number and row height.
+        static let calendarTitleSize: CGFloat = 16
+        static let calendarWeekSize: CGFloat = 11
+        static let calendarDaySize: CGFloat = 15
+        static let calendarCellHeight: CGFloat = 18
+        static let calendarGap: CGFloat = 3
+        /// 名言正文、行距与作者 / the quote text, its line spacing and the author.
+        static let quoteSize: CGFloat = 17
+        static let quoteLineSpacing: CGFloat = 4
+        static let quoteAuthorSize: CGFloat = 13
+    }
+
+    /// 三张卡共用的圆角边框 / the rounded border shared by the three cards.
+    private func drawClockCardFrame(
+        top: CGFloat,
+        height: CGFloat,
+        metrics: Metrics,
+        context: CGContext
+    ) {
+        fillRoundedRect(
+            left: margin,
+            top: top,
+            width: contentWidth,
+            height: height,
+            radius: metrics.gap(ClockBoard.radius),
+            fill: gray(1),
+            stroke: gray(0),
+            lineWidth: max(1, metrics.gap(ClockBoard.borderWidth)),
+            context: context
+        )
+    }
+
+    /// 时钟数字缩到内宽放得下、且不超过页面高度份额为止。
+    /// Shrink the clock digits until they fit the inner width and the page-height share.
+    private func clockTextSize(_ time: String, metrics: Metrics) -> CGFloat {
+        let inner = contentWidth - metrics.gap(ClockBoard.cardPadding) * 2
+        let minimum = metrics.size(ClockBoard.clockMinimumSize)
+        let heightCap = (contentBottom - topMargin) * ClockBoard.clockHeightShare
+        var size = metrics.size(ClockBoard.clockMaximumSize)
+        while size > minimum {
+            let font = clockFont(size: size)
+            if measureLine(time, font: font) <= inner, lineHeight(font) <= heightCap {
+                return size
+            }
+            size -= 2
+        }
+        return minimum
+    }
+
+    /// 时钟数字用等宽数字，分钟一变整行也不左右跳。
+    /// Clock digits use tabular figures, so a new minute does not shift the line sideways.
+    private func clockFont(size: CGFloat) -> CTFont {
+        let base = font(size: size, bold: true)
+        let features: [[String: Any]] = [[
+            kCTFontFeatureTypeIdentifierKey as String: 6,
+            kCTFontFeatureSelectorIdentifierKey as String: 0,
+        ]]
+        let descriptor = CTFontDescriptorCreateWithAttributes([
+            kCTFontFeatureSettingsAttribute as String: features,
+        ] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(base, size, nil, descriptor)
+    }
+
+    private func clockHeight(_ time: String, metrics: Metrics) -> CGFloat {
+        let padding = metrics.gap(ClockBoard.cardPadding)
+        return padding * 2
+            + lineHeight(clockFont(size: clockTextSize(time, metrics: metrics)))
+            + metrics.gap(ClockBoard.clockGap)
+            + lineHeight(font(size: metrics.size(ClockBoard.dateSize)))
+    }
+
+    /// 月历格高至少放得下一个日号 / a calendar row is at least as tall as one day number.
+    private func calendarCellHeight(metrics: Metrics) -> CGFloat {
+        max(
+            metrics.gap(ClockBoard.calendarCellHeight),
+            lineHeight(font(size: metrics.size(ClockBoard.calendarDaySize)))
+        )
+    }
+
+    private func calendarHeight(_ weeks: [[DashboardClockBoard.Day]], metrics: Metrics) -> CGFloat {
+        let padding = metrics.gap(ClockBoard.cardPadding)
+        let title = lineHeight(font(size: metrics.size(ClockBoard.calendarTitleSize), bold: true))
+        let week = lineHeight(font(size: metrics.size(ClockBoard.calendarWeekSize)))
+        return padding * 2
+            + title
+            + metrics.gap(ClockBoard.calendarGap)
+            + week
+            + CGFloat(weeks.count) * calendarCellHeight(metrics: metrics)
+    }
+
+    private func quoteHeight(_ text: String, author: String?, metrics: Metrics) -> CGFloat {
+        let padding = metrics.gap(ClockBoard.cardPadding)
+        let inner = contentWidth - padding * 2
+        var height = padding * 2 + measureParagraph(
+            text,
+            font: font(size: metrics.size(ClockBoard.quoteSize)),
+            lineSpacing: metrics.gap(ClockBoard.quoteLineSpacing),
+            width: inner
+        )
+        if let author, !author.isEmpty {
+            height += metrics.gap(ClockBoard.calendarGap)
+                + lineHeight(font(size: metrics.size(ClockBoard.quoteAuthorSize)))
+        }
+        return height
+    }
+
+    /// 名言卡的取数：JSON 写了引文就用它，否则按渲染日期从内置库取；作者同理。
+    /// Quote-card data: an explicit line in the JSON wins, otherwise the built-in library picks
+    /// by date; the author follows the same rule.
+    private func quoteSegment(_ block: DashboardDocument.Block) -> Segment {
+        let text = block.body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let author = block.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard text.isEmpty else {
+            return .quote(text: text, author: author.isEmpty ? nil : author)
+        }
+        let picked = DashboardQuotes.quote(for: now, calendar: calendar)
+        return .quote(text: picked.text, author: author.isEmpty ? picked.author : author)
+    }
+
+    /// 三张时钟卡后面的间距比普通区块小，省下一屏的高度。
+    /// The three clock cards sit closer together than ordinary blocks, saving vertical room.
+    private func tailGap(for block: DashboardDocument.Block) -> CGFloat {
+        switch block.type.lowercased() {
+        case DashboardDocument.Kind.clock.rawValue,
+             DashboardDocument.Kind.calendar.rawValue,
+             DashboardDocument.Kind.quote.rawValue:
+            return ClockBoard.blockGap
+        default:
+            return 26
+        }
+    }
+
+    private func drawClockCard(
+        time: String,
+        date: String,
+        top: CGFloat,
+        metrics: Metrics,
+        context: CGContext
+    ) {
+        let padding = metrics.gap(ClockBoard.cardPadding)
+        drawClockCardFrame(
+            top: top,
+            height: clockHeight(time, metrics: metrics),
+            metrics: metrics,
+            context: context
+        )
+        let inner = contentWidth - padding * 2
+        let timeHeight = drawLineText(
+            time,
+            font: clockFont(size: clockTextSize(time, metrics: metrics)),
+            color: gray(0),
+            alignment: .center,
+            left: margin + padding,
+            width: inner,
+            top: top + padding,
+            context: context
+        )
+        _ = drawLineText(
+            date,
+            font: font(size: metrics.size(ClockBoard.dateSize)),
+            color: gray(0.38),
+            alignment: .center,
+            left: margin + padding,
+            width: inner,
+            top: top + padding + timeHeight + metrics.gap(ClockBoard.clockGap),
+            context: context
+        )
+    }
+
+    private func drawCalendarCard(
+        title: String,
+        weeks: [[DashboardClockBoard.Day]],
+        top: CGFloat,
+        metrics: Metrics,
+        context: CGContext
+    ) {
+        let padding = metrics.gap(ClockBoard.cardPadding)
+        drawClockCardFrame(
+            top: top,
+            height: calendarHeight(weeks, metrics: metrics),
+            metrics: metrics,
+            context: context
+        )
+        let innerLeft = margin + padding
+        let inner = contentWidth - padding * 2
+        let titleFont = font(size: metrics.size(ClockBoard.calendarTitleSize), bold: true)
+        let weekFont = font(size: metrics.size(ClockBoard.calendarWeekSize))
+        let dayFont = font(size: metrics.size(ClockBoard.calendarDaySize))
+        var y = top + padding
+        y += drawLineText(
+            title,
+            font: titleFont,
+            color: gray(0),
+            alignment: .left,
+            left: innerLeft,
+            width: inner,
+            top: y,
+            context: context
+        )
+        y += metrics.gap(ClockBoard.calendarGap)
+        let cellWidth = inner / 7
+        let cellHeight = calendarCellHeight(metrics: metrics)
+        for (column, label) in DashboardClockBoard.weekdays.enumerated() {
+            _ = drawLineText(
+                label,
+                font: weekFont,
+                color: gray(0.45),
+                alignment: .center,
+                left: innerLeft + CGFloat(column) * cellWidth,
+                width: cellWidth,
+                top: y,
+                context: context
+            )
+        }
+        y += lineHeight(weekFont)
+        let dayHeight = lineHeight(dayFont)
+        for row in weeks {
+            for (column, day) in row.enumerated() where !day.label.isEmpty {
+                let left = innerLeft + CGFloat(column) * cellWidth
+                let dayTop = y + (cellHeight - dayHeight) / 2
+                if day.isToday {
+                    // 今日反白方框：黑底白字，和纸面反色一致。
+                    // Today is an inverted box: white on black, matching paper inversion.
+                    let side = min(cellWidth, cellHeight) - metrics.gap(4)
+                    drawRect(
+                        left: left + (cellWidth - side) / 2,
+                        top: y + (cellHeight - side) / 2,
+                        width: side,
+                        height: side,
+                        color: gray(0),
+                        context: context
+                    )
+                }
+                _ = drawLineText(
+                    day.label,
+                    font: dayFont,
+                    color: day.isToday ? gray(1) : gray(0.15),
+                    alignment: .center,
+                    left: left,
+                    width: cellWidth,
+                    top: dayTop,
+                    context: context
+                )
+            }
+            y += cellHeight
+        }
+    }
+
+    private func drawQuoteCard(
+        text: String,
+        author: String?,
+        top: CGFloat,
+        metrics: Metrics,
+        context: CGContext
+    ) {
+        let padding = metrics.gap(ClockBoard.cardPadding)
+        drawClockCardFrame(
+            top: top,
+            height: quoteHeight(text, author: author, metrics: metrics),
+            metrics: metrics,
+            context: context
+        )
+        let inner = contentWidth - padding * 2
+        let textHeight = drawParagraph(
+            text,
+            font: font(size: metrics.size(ClockBoard.quoteSize)),
+            color: gray(0.10),
+            lineSpacing: metrics.gap(ClockBoard.quoteLineSpacing),
+            left: margin + padding,
+            width: inner,
+            top: top + padding,
+            context: context
+        )
+        if let author, !author.isEmpty {
+            _ = drawLineText(
+                "—— \(author)",
+                font: font(size: metrics.size(ClockBoard.quoteAuthorSize)),
+                color: gray(0.42),
+                alignment: .right,
+                left: margin + padding,
+                width: inner,
+                top: top + padding + textHeight + metrics.gap(ClockBoard.calendarGap),
                 context: context
             )
         }
@@ -754,22 +1122,22 @@ public struct DashboardRenderer {
     ) {
         let footerMetrics = Metrics(scale: 1)
         drawLine(
-            left: Self.margin,
-            width: Self.contentWidth,
-            top: Self.footerLineTop,
+            left: margin,
+            width: contentWidth,
+            top: footerLineTop,
             thickness: 1,
             color: gray(0.70),
             context: context
         )
-        let textTop = Self.footerLineTop + footerMetrics.gap(10)
+        let textTop = footerLineTop + footerMetrics.gap(10)
         if let footer = document.footer, !footer.isEmpty {
             drawLineText(
                 footer,
                 font: font(size: footerMetrics.size(15)),
                 color: gray(0.45),
                 alignment: .left,
-                left: Self.margin,
-                width: Self.contentWidth * 0.72,
+                left: margin,
+                width: contentWidth * 0.72,
                 top: textTop,
                 context: context
             )
@@ -782,8 +1150,8 @@ public struct DashboardRenderer {
             font: font(size: footerMetrics.size(15)),
             color: gray(0.45),
             alignment: .right,
-            left: Self.margin,
-            width: Self.contentWidth,
+            left: margin,
+            width: contentWidth,
             top: textTop,
             context: context
         )
@@ -893,7 +1261,7 @@ public struct DashboardRenderer {
         if let context {
             let rect = CGRect(
                 x: left,
-                y: CGFloat(Self.canvasHeight) - top - height,
+                y: CGFloat(canvasHeight) - top - height,
                 width: width,
                 height: height
             )
@@ -949,7 +1317,7 @@ public struct DashboardRenderer {
             context.saveGState()
             context.textPosition = CGPoint(
                 x: x,
-                y: CGFloat(Self.canvasHeight) - top - CTFontGetAscent(font)
+                y: CGFloat(canvasHeight) - top - CTFontGetAscent(font)
             )
             CTLineDraw(drawLine, context)
             context.restoreGState()
@@ -966,7 +1334,7 @@ public struct DashboardRenderer {
         context: CGContext?
     ) {
         guard let context else { return }
-        let y = CGFloat(Self.canvasHeight) - top
+        let y = CGFloat(canvasHeight) - top
         context.saveGState()
         context.setStrokeColor(color)
         context.setLineWidth(thickness)
@@ -989,7 +1357,7 @@ public struct DashboardRenderer {
         context.setFillColor(color)
         context.fill(CGRect(
             x: left,
-            y: CGFloat(Self.canvasHeight) - top - height,
+            y: CGFloat(canvasHeight) - top - height,
             width: width,
             height: height
         ))
@@ -1009,7 +1377,7 @@ public struct DashboardRenderer {
     ) {
         let rect = CGRect(
             x: left,
-            y: CGFloat(Self.canvasHeight) - top - height,
+            y: CGFloat(canvasHeight) - top - height,
             width: width,
             height: height
         )
@@ -1041,7 +1409,7 @@ public struct DashboardRenderer {
         guard let context else { return }
         let box = CGRect(
             x: left,
-            y: CGFloat(Self.canvasHeight) - top - side,
+            y: CGFloat(canvasHeight) - top - side,
             width: side,
             height: side
         )
@@ -1067,5 +1435,85 @@ public struct DashboardRenderer {
 
     private func gray(_ value: CGFloat) -> CGColor {
         CGColor(gray: value, alpha: 1)
+    }
+}
+
+/* ---- 时钟看板的取数 / Clock-board derivation ---- */
+
+/// 时钟看板的取数：`HH:MM`、日期行、月份标题与当月网格。只读注入的日期与日历，
+/// 不碰系统状态，渲染与测试共用。
+/// Clock-board derivation: `HH:MM`, the date line, the month title and the current-month
+/// grid. It reads only the injected date and calendar, never system state, and the renderer
+/// and the tests share it.
+enum DashboardClockBoard {
+    /// 月历里的一格；空白格 `label` 为空串。/ One calendar cell; a blank cell has an empty `label`.
+    struct Day: Equatable, Sendable {
+        /// 日号，空白格为空 / the day number, empty for a blank cell.
+        let label: String
+        /// 是否今日 / whether the cell is today.
+        let isToday: Bool
+    }
+
+    /// 周首行的列序，周一起首 / the week header, starting on Monday.
+    static let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+
+    /// 星期名，下标 0 是周日 / weekday names; index 0 is Sunday.
+    private static let weekdayNames = ["日", "一", "二", "三", "四", "五", "六"]
+
+    /// 24 小时制 `HH:MM` / 24-hour `HH:MM`.
+    static func clockText(now: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.hour, .minute], from: now)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    /// 日期行，例如「2026 年 12 月 8 日 · 周二」。
+    /// The date line, for example「2026 年 12 月 8 日 · 周二」.
+    static func dateLine(now: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day, .weekday], from: now)
+        let index = min(max((parts.weekday ?? 1) - 1, 0), weekdayNames.count - 1)
+        return String(
+            format: "%d 年 %d 月 %d 日 · 周%@",
+            parts.year ?? 0,
+            parts.month ?? 0,
+            parts.day ?? 0,
+            weekdayNames[index]
+        )
+    }
+
+    /// 月份标题，例如「2026 年 12 月」/ the month title, for example「2026 年 12 月」.
+    static func monthTitle(now: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month], from: now)
+        return String(format: "%d 年 %d 月", parts.year ?? 0, parts.month ?? 0)
+    }
+
+    /// 当月网格，每行 7 格、周一为首列；首尾不足的格留空，今日那格 `isToday` 为真。
+    /// The current-month grid, seven cells per row starting on Monday; the head and tail stay
+    /// blank and today's cell sets `isToday`.
+    static func weeks(now: Date, calendar: Calendar) -> [[Day]] {
+        let parts = calendar.dateComponents([.year, .month], from: now)
+        let year = parts.year ?? 1
+        let month = parts.month ?? 1
+        var first = DateComponents()
+        first.year = year
+        first.month = month
+        first.day = 1
+        guard let firstDate = calendar.date(from: first),
+              let days = calendar.range(of: .day, in: .month, for: firstDate) else {
+            return []
+        }
+        // 周一起首：周日排在第 6 列。/ Monday first, so Sunday lands in column 6.
+        let leading = (calendar.component(.weekday, from: firstDate) + 5) % 7
+        let today = calendar.dateComponents([.year, .month, .day], from: now)
+        let inThisMonth = today.year == year && today.month == month
+        var cells = Array(repeating: Day(label: "", isToday: false), count: leading)
+        for day in days {
+            cells.append(Day(label: String(day), isToday: inThisMonth && today.day == day))
+        }
+        while cells.count % 7 != 0 {
+            cells.append(Day(label: "", isToday: false))
+        }
+        return stride(from: 0, to: cells.count, by: 7).map { start in
+            Array(cells[start..<min(start + 7, cells.count)])
+        }
     }
 }

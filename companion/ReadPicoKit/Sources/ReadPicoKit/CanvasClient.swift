@@ -52,8 +52,10 @@ public struct CanvasClient {
         )
     }
 
-    /// 发送预抖动 1bpp 直传帧；长度必须正好是画布 1bpp 字节数。
-    /// Send a pre-dithered 1bpp direct frame; its length must equal the canvas 1bpp size.
+    /// 发送预抖动 1bpp 直传帧；长度必须正好是竖版或横版画布的 1bpp 字节数。
+    /// 帧尺寸就是朝向，所以不另带请求头。
+    /// Send a pre-dithered 1bpp direct frame; its length must equal the portrait or landscape
+    /// canvas 1bpp size. The size carries the orientation, so no extra header is sent.
     public func send(
         bitmap: Data,
         to host: String,
@@ -62,7 +64,8 @@ public struct CanvasClient {
         pageCount: Int = 1,
         page: Int = 1
     ) async throws -> CanvasResponse {
-        guard bitmap.count == CanvasProtocol.bitmapBytes else {
+        guard bitmap.count == CanvasProtocol.bitmapBytes
+            || bitmap.count == CanvasOrientation.landscape.bitmapBytes else {
             throw CanvasError.bitmapSize(bitmap.count)
         }
         return try await post(

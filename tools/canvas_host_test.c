@@ -22,6 +22,11 @@
 #define PW 1216
 #define PH 684
 #define BIT_STRIDE ((LW + 7) / 8)
+// 横版画布就是面板原生尺寸，行字节数另算。
+// The landscape canvas matches the panel's native frame and needs its own row stride.
+#define LAND_W PW
+#define LAND_H PH
+#define LAND_BIT_STRIDE ((LAND_W + 7) / 8)
 
 static uint8_t* alloc_gray(void) {
     uint8_t* p = malloc((size_t)LW * LH);
@@ -188,6 +193,49 @@ static void test_bitmap_rejects_bad_shape(void) {
     free(bits); free(fb);
 }
 
+/* ---- 横版 / Landscape ---- */
+
+// 横版就是面板原生朝向：逻辑 (lx, ly) 直落物理 (px = lx, py = ly)，不做轴交换。
+// Landscape is the panel's native frame: logical (lx, ly) lands on physical (px = lx, py = ly).
+static void test_landscape_identity_4bpp(void) {
+    uint8_t* nib = alloc_gray();
+    uint8_t* fb = alloc_fb();
+    memset(nib, 0x00, (size_t)LAND_W * LAND_H / 2);
+    memset(fb, 0xFF, (size_t)PW * PH / 2);
+    // 点亮 (0,0)、(0,1) 与最后一个像素；其余为黑（ nibble 0），fb 先铺白好验证覆盖。
+    // Light up (0,0), (0,1) and the very last pixel; everything else is 0 (black) over a white fb.
+    nib[0] = 0xF0;
+    nib[(size_t)LAND_W / 2] = 0xF0;
+    nib[(size_t)LAND_W * LAND_H / 2 - 1] = 0x0F;
+
+    canvas_blit_landscape_4bpp(nib, LAND_W, LAND_H, fb, PW, PH);
+    assert(fb_pixel(fb, 0, 0) == 15);
+    assert(fb_pixel(fb, 0, 1) == 15);
+    assert(fb_pixel(fb, PW - 1, PH - 1) == 15);
+    assert(fb_pixel(fb, 1, 0) == 0);
+    assert(fb_pixel(fb, 2, 0) == 0);
+    assert(fb_pixel(fb, 0, 2) == 0);
+    free(nib); free(fb);
+}
+
+static void test_landscape_1bpp_identity(void) {
+    uint8_t* bits = alloc_bits();
+    uint8_t* fb = alloc_fb();
+    memset(bits, 0xFF, (size_t)LAND_BIT_STRIDE * LAND_H);
+    memset(fb, 0x00, (size_t)PW * PH / 2);
+    canvas_blit_landscape_1bpp(bits, LAND_BIT_STRIDE, LAND_W, LAND_H, fb, PW, PH);
+    for (size_t i = 0; i < (size_t)PW * PH / 2; ++i) assert(fb[i] == 0xFF);
+
+    // 竖版尺寸或行字节不足时必须被拒绝，不能静默写入。
+    // A portrait size or a short row stride must be rejected, never silently written.
+    memset(fb, 0xAA, (size_t)PW * PH / 2);
+    canvas_blit_landscape_1bpp(bits, BIT_STRIDE, LW, LH, fb, PW, PH);
+    canvas_blit_landscape_1bpp(bits, LAND_BIT_STRIDE - 1, LAND_W, LAND_H, fb, PW, PH);
+    canvas_blit_landscape_4bpp(bits, LW, LH, fb, PW, PH);
+    for (size_t i = 0; i < (size_t)PW * PH / 2; ++i) assert(fb[i] == 0xAA);
+    free(bits); free(fb);
+}
+
 static void test_fit_letterbox(void) {
     uint8_t src[4 * 2];
     uint8_t out[8 * 8];
@@ -236,6 +284,8 @@ int main(void) {
     test_bitmap_white_black();
     test_bitmap_rotation_mapping();
     test_bitmap_rejects_bad_shape();
+    test_landscape_identity_4bpp();
+    test_landscape_1bpp_identity();
     test_fit_letterbox();
     test_fit_downscale_average();
     test_fit_exact_copy();

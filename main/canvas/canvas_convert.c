@@ -128,6 +128,48 @@ void canvas_blit_portrait_1bpp(
     }
 }
 
+void canvas_blit_landscape_4bpp(
+    const uint8_t* nibbles, int width, int height,
+    uint8_t* framebuffer, int phys_width, int phys_height
+) {
+    if (!nibbles || !framebuffer) return;
+    // 横版就是面板原生朝向，没有轴交换；尺寸不符交给调用方报错。
+    // Landscape is the panel's native frame with no axis swap; mismatched sizes are the caller's error.
+    if (width != phys_width || height != phys_height) return;
+
+    const int stride = phys_width / 2;
+    for (int py = 0; py < phys_height; ++py) {
+        uint8_t* row = framebuffer + (size_t)py * (size_t)stride;
+        const int base = py * width;
+        for (int bx = 0; bx < stride; ++bx) {
+            // epdiy 横屏不做旋转：物理行、字节内高半字节都直接对应逻辑左右。
+            // epdiy landscape does no rotation: the physical row and the high nibble map straight to logical left/right.
+            const int a = get_nibble(nibbles, base + bx * 2);
+            const int b = get_nibble(nibbles, base + bx * 2 + 1);
+            row[bx] = (uint8_t)((a << 4) | b);
+        }
+    }
+}
+
+void canvas_blit_landscape_1bpp(
+    const uint8_t* bits, int stride, int width, int height,
+    uint8_t* framebuffer, int phys_width, int phys_height
+) {
+    if (!bits || !framebuffer) return;
+    if (width != phys_width || height != phys_height) return;
+    if (stride < (width + 7) / 8) return;
+
+    const int fb_stride = phys_width / 2;
+    for (int py = 0; py < phys_height; ++py) {
+        uint8_t* row = framebuffer + (size_t)py * (size_t)fb_stride;
+        for (int bx = 0; bx < fb_stride; ++bx) {
+            const uint8_t a = bit_at(bits, stride, bx * 2, py) ? 0x0F : 0x00;
+            const uint8_t b = bit_at(bits, stride, bx * 2 + 1, py) ? 0x0F : 0x00;
+            row[bx] = (uint8_t)((a << 4) | b);
+        }
+    }
+}
+
 /* ---- 等比缩放 / Aspect-fit scaling ---- */
 
 static uint8_t area_sample(
