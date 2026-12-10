@@ -1,16 +1,26 @@
 {
   "title": "今天",
-  "footer": "时钟看板",
   "font_size": "standard",
   "blocks": [
     { "type": "clock" },
-    { "type": "calendar" },
+    {
+      "type": "weather",
+      "place": "保定·徐水",
+      "temperature": 3,
+      "high": 7,
+      "low": -4,
+      "code": 1
+    },
     { "type": "quote" },
     {
       "type": "list",
       "items": [
-        { "text": "回复邮件", "detail": "14:00 前" },
-        { "text": "整理书架" }
+        { "text": "回复邮件", "detail": "14:00 前", "due": "2026-12-09" },
+        { "text": "整理书架", "due": "2026-12-08" },
+        { "text": "给父母打电话", "due": "2026-12-06" },
+        { "text": "交电费", "due": "2026-12-09" },
+        { "text": "读完第三章", "due": "2026-12-20" },
+        { "text": "浇花", "done": true, "due": "2026-12-09" }
       ]
     }
   ]

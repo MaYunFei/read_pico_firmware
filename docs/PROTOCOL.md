@@ -246,25 +246,28 @@ The companion keys its indicator off `ready`: `true` means uploads work; a faile
    `POST` to `http://<device IP>/image` with `Content-Length`; add `X-Canvas-Persist: 1` to keep the frame across reboots.
 4. 读响应正文；非 200 时把状态码和正文原样报给用户。
    Read the body; on non-200, surface the status and body to the user unchanged.
-5. 任务看板由配套端把 JSON 渲染成 684 × 1216 的 16 级灰阶 PNG（可选 1bpp），再按上面的接口发送；设备不需要知道看板结构，也没有新增端点。配套端默认 PNG，`--1bpp` 才改黑白。
-   The companion renders a task-board JSON into a 684 × 1216 16-level grayscale PNG (or an optional 1bpp frame) and sends it through the endpoint above; the device does not know the board structure, and no new endpoint was added. The companion defaults to PNG and only uses monochrome with `--1bpp`.
-6. 内容超出一屏时配套端自动分页，按 1→N 顺序发送整组并带 `X-Canvas-Pages` / `X-Canvas-Page`；页数上限 8。字号档位与页数由看板 JSON 的 `font_size` 与渲染结果决定，客户端只负责预览与发送。
+5. 任务看板由配套端把 JSON 渲染成 684 × 1216 的 16 级灰阶 PNG（可选 1bpp），再按上面的接口发送；设备不需要知道看板结构，也没有新增端点。配套端默认 PNG，`--1bpp` 才改黑白。渲染输出在送出前量化到 16 级（每个像素值都是 17 的整数倍），所以设备端的 4bpp 抖动成为空操作，文字边缘保持稳定。
+   The companion renders a task-board JSON into a 684 × 1216 16-level grayscale PNG (or an optional 1bpp frame) and sends it through the endpoint above; the device does not know the board structure, and no new endpoint was added. The companion defaults to PNG and only uses monochrome with `--1bpp`. The render is quantized to 16 levels before it goes out (every pixel value is a multiple of 17), so the device's 4bpp dithering becomes a no-op and glyph edges stay stable.
+6. 横版且在 JSON 里有 `clock` 区块时，配套端按定稿两栏版式输出**单页**：左栏时间 / 日期 / 天气，右栏名言 / 今日任务，边距 44，不画页眉页脚，也不分页。天气取自 Open-Meteo（默认保定·徐水 `39.02, 115.66`），取数失败时回落看板 JSON 里 `weather` 区块存的上一次值，再没有就画「—」。今日任务只看 `due` 为今天或更早、且未勾选的条目，最多三条，超出只报「还有 N 项」。这些全部是客户端行为，协议不变。
+   With landscape plus a `clock` block in the JSON the companion writes a **single page** in the finished two-column layout: time / date / weather on the left, quote and today's tasks on the right, a 44 px margin, no header and no footer, and no pagination. The weather comes from Open-Meteo (保定·徐水 `39.02, 115.66` by default); when the fetch fails it falls back to the values stored in the board's `weather` block and then to「—」. Today's tasks are the undone rows whose `due` is today or earlier, at most three, with the rest reported as「还有 N 项」. All of that is client behaviour; the protocol is unchanged.
+7. 内容超出一屏时配套端自动分页，按 1→N 顺序发送整组并带 `X-Canvas-Pages` / `X-Canvas-Page`；页数上限 8。字号档位与页数由看板 JSON 的 `font_size` 与渲染结果决定，客户端只负责预览与发送。
    When content overflows one screen the companion paginates automatically, sends the whole set 1→N with `X-Canvas-Pages` / `X-Canvas-Page`, and caps the set at 8 pages. The `font_size` field in the board JSON and the renderer decide the type scale and page count; the client only previews and sends.
-7. 多页整组发送不是事务：中途失败时设备可能已缓存前几页。客户端应把失败报给用户；重发整组即可覆盖旧缓存。
+8. 多页整组发送不是事务：中途失败时设备可能已缓存前几页。客户端应把失败报给用户；重发整组即可覆盖旧缓存。
    Sending a multi-page set is not transactional: a mid-set failure can leave the device holding earlier pages. Surface the failure; re-sending the whole set replaces the old cache.
 
 命令行 / CLI:
 
 ```sh
 readpico-canvas send 192.168.1.50 photo.jpg
-readpico-canvas send 192.168.1.50 photo.jpg --persist
-readpico-canvas send 192.168.1.50 photo.jpg --png
+readpico-canvas send 192.168.1.50 photo.jpg --1bpp --persist
 readpico-canvas dashboard 192.168.1.50 board.json --font-size large
+readpico-canvas dashboard 192.168.1.50 board.json --landscape --city 北京
 readpico-canvas dashboard board.json --render --page 2 --preview page2.png
+readpico-canvas schedule install --host 192.168.1.50 --spec board.json --yes --landscape --every 900
 ```
 
-`send` 默认 1bpp，`--png` 改走 PNG，`--persist` 请求设备重启后保留。`dashboard` 默认 16 级灰阶 PNG，自动分页并整组发送；`--font-size` 覆盖 JSON 的 `font_size`（`small` / `standard` / `large` / `xlarge`），`--page` 只影响本地预览页。
-`send` uses 1bpp by default; `--png` uses PNG and `--persist` keeps the frame across reboots. `dashboard` sends 16-level grayscale PNG, paginates automatically and sends the whole set; `--font-size` overrides the JSON `font_size` (`small` / `standard` / `large` / `xlarge`), and `--page` only selects the local preview page.
+`send` 默认 16 级灰阶 PNG，`--1bpp` 改走预抖动直传，`--persist` 请求设备重启后保留（`--png` 仍被接受，已是默认）。`dashboard` 默认 16 级灰阶 PNG，自动分页并整组发送；`--font-size` 覆盖 JSON 的 `font_size`（`small` / `standard` / `large` / `xlarge`），`--page` 只影响本地预览页。`--city` 指定天气城市（也读 JSON 里 `weather` 区块的 `place`），`--no-weather` 不联网，`--save-weather` 把本次取到的天气写回 JSON 供下次离线回退。`schedule install` 需要 `--yes` 确认，安装的是 launchd 任务，会在 App 未运行时继续推送；Mac App 内的「看板定时推送」是另一条路径，用 App 进程里的 Timer，退出即停，不写 LaunchAgent。
+`send` sends a 16-level grayscale PNG by default; `--1bpp` takes the pre-dithered direct frame and `--persist` keeps the frame across reboots (`--png` is still accepted and is now the default). `dashboard` sends 16-level grayscale PNG, paginates automatically and sends the whole set; `--font-size` overrides the JSON `font_size` (`small` / `standard` / `large` / `xlarge`), and `--page` only selects the local preview page. `--city` sets the weather city (the `weather` block's `place` is read too), `--no-weather` skips the network, and `--save-weather` writes this run's reading back into the JSON so a later offline render can fall back. `schedule install` requires `--yes`; it installs a launchd job that keeps pushing while the app is not running. The Mac app's “看板定时推送” is a separate path: it uses a timer inside the app process, stops on quit and never writes a LaunchAgent.
 
 ---
 

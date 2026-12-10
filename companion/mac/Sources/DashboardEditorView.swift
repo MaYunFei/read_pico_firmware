@@ -155,6 +155,8 @@ struct DashboardEditorView: View {
                     TextField("页脚（可选）", text: optionalString($editor.document.footer))
                     TextField("更新时间（留空自动填）", text: optionalString($editor.document.updated))
                 }
+                Divider()
+                autoPushSettings
             }
             .textFieldStyle(.roundedBorder)
             .padding(.top, 8)
@@ -163,6 +165,30 @@ struct DashboardEditorView: View {
                 .font(.subheadline.weight(.semibold))
         }
         .padding(12)
+    }
+
+    /// 定时推送：开关与间隔；Timer 只在 App 进程里，退出即停，不写 LaunchAgent。
+    /// Auto-push: switch and interval. The timer lives only in the app process, so quitting
+    /// stops it and no LaunchAgent is ever written.
+    private var autoPushSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("看板定时推送", isOn: $editor.autoPushEnabled)
+                .toggleStyle(.switch)
+            HStack(spacing: 8) {
+                Text("间隔")
+                Picker("间隔", selection: $editor.autoPushMinutes) {
+                    ForEach(DashboardEditorModel.autoPushIntervals, id: \.self) { minutes in
+                        Text("\(minutes) 分钟").tag(minutes)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .disabled(!editor.autoPushEnabled)
+            }
+            Text("App 运行期间按间隔推送，退出即停；不写 LaunchAgent。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var taskList: some View {
@@ -668,6 +694,8 @@ private struct BlockEditorCard: View {
                 note("自动排当月日历，今日反白方框。")
             case .quote:
                 quoteEditor
+            case .weather:
+                weatherEditor
             }
         }
         .padding(12)
@@ -713,6 +741,7 @@ private struct BlockEditorCard: View {
         case .clock: return "时钟"
         case .calendar: return "月历"
         case .quote: return "名言"
+        case .weather: return "天气"
         }
     }
 
@@ -803,6 +832,36 @@ private struct BlockEditorCard: View {
         Binding(
             get: { binding.wrappedValue ?? "" },
             set: { binding.wrappedValue = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    /// 天气卡：地名给取数用，其余数值由取数写回或手填。
+    /// Weather card: the place drives the fetch; the numbers come from a fetch or are typed by hand.
+    private var weatherEditor: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("地名（取数城市，留空用保定·徐水）", text: optionalString($block.place))
+                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                numberField("温度", text: optionalNumber($block.temperature))
+                numberField("最高", text: optionalNumber($block.high))
+                numberField("最低", text: optionalNumber($block.low))
+                numberField("天气码", text: optionalNumber($block.code))
+            }
+            note("取数失败时用这里存的上一次值；天气码按 WMO 表映射成中文与图标。")
+        }
+    }
+
+    private func numberField(_ title: String, text: Binding<String>) -> some View {
+        TextField(title, text: text)
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 84)
+    }
+
+    /// Int? 与文本互转；空串写回 nil。/ Bridge Int? and text; an empty field writes nil.
+    private func optionalNumber(_ binding: Binding<Int?>) -> Binding<String> {
+        Binding(
+            get: { binding.wrappedValue.map(String.init) ?? "" },
+            set: { binding.wrappedValue = Int($0.trimmingCharacters(in: .whitespaces)) }
         )
     }
 }

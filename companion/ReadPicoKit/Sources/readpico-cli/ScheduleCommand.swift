@@ -55,20 +55,22 @@ enum ScheduleCommand {
         FileHandle.standardError.write(Data(
             """
             用法 / usage:
-              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> [--every <秒>] [--1bpp] [--landscape] [--font-size small|standard|large|xlarge] [--dry-run]
+              readpico-canvas schedule install --host <设备地址或IP> --spec <看板 JSON> --yes [--every <秒>] [--1bpp] [--landscape] [--font-size small|standard|large|xlarge] [--city <地名>] [--dry-run]
               readpico-canvas schedule status
               readpico-canvas schedule remove
 
             install 复制当前可执行文件到 ~/Library/Application Support/ReadPico/，
-            再写入 ~/Library/LaunchAgents/\(label).plist 并启动。
+            再写入 ~/Library/LaunchAgents/\(label).plist 并启动。必须先给 --yes。
             --every 默认 \(defaultInterval) 秒，范围 \(intervalRange.lowerBound)–\(intervalRange.upperBound)。--dry-run 只打印 plist。
             默认发送 16 级灰阶 PNG；--1bpp 改用黑白直传。--landscape 按 1216×684 横版分页。
+            --city 把天气城市传给每次定时运行（缺省保定·徐水）。
             内容超出一页时会自动分页并整组发送。
             定时任务不写闪存：它不传 --persist；需要重启后保留请先手动发一次 --persist。
             install copies the current executable to ~/Library/Application Support/ReadPico/,
-            writes ~/Library/LaunchAgents/\(label).plist and starts it.
+            writes ~/Library/LaunchAgents/\(label).plist and starts it. It requires --yes.
             --every defaults to \(defaultInterval) s and accepts \(intervalRange.lowerBound)–\(intervalRange.upperBound). --dry-run only prints the plist.
             It sends a 16-level grayscale PNG by default; --1bpp switches to monochrome.
+            --city hands the weather city to every scheduled run (保定·徐水 by default).
             Overflowing boards paginate and send the whole set.
             The job never writes flash: it does not pass --persist. For a frame that survives
             reboots, send one --persist update by hand.
@@ -103,6 +105,8 @@ enum ScheduleCommand {
         var fontSize: DashboardFontSize?
         var dryRun = false
         var landscape = false
+        var city: String?
+        var confirmed = false
 
         var index = 0
         while index < arguments.count {
@@ -139,6 +143,12 @@ enum ScheduleCommand {
                 useBitmap = false
             case "--dry-run":
                 dryRun = true
+            case "--city":
+                index += 1
+                guard index < arguments.count else { fail("--city 缺少值 / missing value") }
+                city = arguments[index]
+            case "--yes":
+                confirmed = true
             default:
                 fail("未知参数 / unknown option: \(arguments[index])")
             }
@@ -147,6 +157,12 @@ enum ScheduleCommand {
 
         guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
             fail("缺少 --host / missing --host")
+        }
+        // 装任务会写 LaunchAgent 并立刻启动；括号内说明 App 退出后仍会推送，所以要 --yes。
+        // Installing writes a LaunchAgent and starts it at once; the note says it keeps pushing after
+        // the app quits, so it waits for --yes.
+        guard confirmed || dryRun else {
+            fail("install 需要 --yes 确认：App 未运行也会推送（launchd 定时任务）/ install needs --yes: it keeps pushing when the app is not running")
         }
         guard let specPath else { fail("缺少 --spec / missing --spec") }
         let specURL = URL(fileURLWithPath: specPath).standardizedFileURL
@@ -166,6 +182,7 @@ enum ScheduleCommand {
             useBitmap: useBitmap,
             fontSize: fontSize,
             landscape: landscape,
+            city: city,
             binary: installedBinary
         )
         let data: Data
@@ -214,7 +231,8 @@ enum ScheduleCommand {
         }
 
         print("已安装并启动 / installed and started: \(plistURL.path)")
-        print("每 \(interval) 秒刷新 / refreshes every \(interval)s: \(host) <- \(specURL.path)\(useBitmap ? " (1bpp)" : " (PNG)")\(landscape ? " [landscape]" : "") \(fontSize.map { "[\($0.rawValue)]" } ?? "")")
+        print("App 未运行也会推送：这是 launchd 定时任务。/ It pushes even when the app is not running: this is a launchd job.")
+        print("每 \(interval) 秒刷新 / refreshes every \(interval)s: \(host) <- \(specURL.path)\(useBitmap ? " (1bpp)" : " (PNG)")\(landscape ? " [landscape]" : "") \(fontSize.map { "[\($0.rawValue)]" } ?? "")\(city.map { " [\($0)]" } ?? "") ")
         print("日志 / log: \(logURL.path)")
         print("设备需要停留在「画布」页；离开页面服务会停止。/ Keep the device on the Canvas page; leaving it stops the service.")
     }
@@ -226,12 +244,14 @@ enum ScheduleCommand {
         useBitmap: Bool,
         fontSize: DashboardFontSize?,
         landscape: Bool,
+        city: String?,
         binary: URL
     ) -> [String: Any] {
         var program = [binary.path, "dashboard", host, spec.path]
         if useBitmap { program.append("--1bpp") }
         if landscape { program.append("--landscape") }
         if let fontSize { program.append(contentsOf: ["--font-size", fontSize.rawValue]) }
+        if let city, !city.isEmpty { program.append(contentsOf: ["--city", city]) }
         return [
             "Label": label,
             "ProgramArguments": program,

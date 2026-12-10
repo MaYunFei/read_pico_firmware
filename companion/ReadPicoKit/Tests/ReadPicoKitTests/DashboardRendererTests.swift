@@ -588,13 +588,20 @@ final class DashboardRendererTests: XCTestCase {
         let pixels = try renderer.renderGray(clockBoardDocument())
         let width = CanvasProtocol.landscapeWidth
         let height = CanvasProtocol.landscapeHeight
-        // 墨量最大的一行就是时钟数字；它的墨迹应当居中。
-        // The row with the most ink is the clock digits, and their ink should be centred.
+        // 左栏（44 起，宽 530）里墨量最大的一行就是时钟数字；数字的墨迹应在左栏内居中。
+        // 右栏文字可能与这一行同高，所以取行和量墨迹都只在左栏范围内做。
+        // Inside the left column (starting at 44, 530 wide) the row with the most ink is the clock
+        // digits, and that ink should be centred in the column. Right-column text can share the
+        // row, so both the search and the measurement stay inside the left column.
+        let columnLeft = 44
+        let columnWidth = 530
         var bestRow = 0
         var bestCount = 0
         for y in 0..<height {
             var count = 0
-            for x in 0..<width where pixels[y * width + x] < 128 { count += 1 }
+            for x in columnLeft..<(columnLeft + columnWidth) where pixels[y * width + x] < 128 {
+                count += 1
+            }
             if count > bestCount {
                 bestCount = count
                 bestRow = y
@@ -603,11 +610,15 @@ final class DashboardRendererTests: XCTestCase {
         XCTAssertGreaterThan(bestCount, 100)
         var left = width
         var right = 0
-        for x in 0..<width where pixels[bestRow * width + x] < 128 {
+        for x in columnLeft..<(columnLeft + columnWidth) where pixels[bestRow * width + x] < 128 {
             left = min(left, x)
             right = max(right, x)
         }
-        XCTAssertEqual(Double(left + right) / 2, Double(width) / 2, accuracy: 12)
+        XCTAssertEqual(
+            Double(left + right) / 2,
+            Double(columnLeft) + Double(columnWidth) / 2,
+            accuracy: 12
+        )
     }
 
     func testTodayCellIsAnInvertedBox() throws {        let document = clockBoardDocument()

@@ -26,6 +26,7 @@ enum DashboardCommand {
             用法 / usage:
               readpico-canvas dashboard <设备地址或IP / host> <看板 JSON> [--1bpp] [--persist] [--landscape] [--clock]
                                         [--font-size small|standard|large|xlarge]
+                                        [--city <地名 / city>] [--no-weather] [--save-weather]
                                         [--preview <PNG>] [--page <第几页 / page>]
               readpico-canvas dashboard <看板 JSON> --render [--landscape] [--clock] [--preview <PNG>] [--page <n>]
 
@@ -35,6 +36,10 @@ enum DashboardCommand {
             --preview 额外写一份本地 PNG；--render 只写预览，不访问设备。
             --landscape 按 1216×684 横版分页；发送前先用 GET /state 核对设备朝向。
             --clock 在 JSON 前补齐时钟 / 月历 / 名言三张卡，其余区块照旧。
+            --city 指定天气城市（默认保定·徐水，也读 JSON 里 weather 区块的 place）。
+            --no-weather 不联网取天气，直接用 JSON 里存的上一次值。
+            --save-weather 把本次取到的天气写回 JSON，供下次离线回退。
+            横版且文档含 clock 区块时，按定稿两栏时钟看板单页渲染。
             JSON 里的 updated 为空时自动填当前时间。
             Sends a 16-level grayscale PNG by default; --1bpp (or --mono) uses the
             fast monochrome direct frame. Overflowing content paginates and sends the
@@ -42,7 +47,11 @@ enum DashboardCommand {
             --font-size overrides the JSON font_size (standard when absent). --preview
             also writes a local PNG; --render only writes the preview and never contacts
             the device. --clock puts the clock, calendar and quote cards in front of the
-            JSON's own blocks. An empty updated label is filled with the current time.
+            JSON's own blocks. --city sets the weather city (保定·徐水 by default; the
+            weather block's place is read too). --no-weather skips the fetch and uses the
+            stored values. --save-weather writes this run's values back into the JSON so a
+            later offline render has a fallback. Landscape plus a clock block renders the
+            finished two-column clock board as a single page.
 
             示例 / example:
               readpico-canvas dashboard readpico.local companion/examples/dashboard.json --preview /tmp/board.png
@@ -62,6 +71,9 @@ enum DashboardCommand {
         var previewPage = 1
         var landscape = false
         var clockBoard = false
+        var cityName: String?
+        var noWeather = false
+        var saveWeather = false
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
@@ -78,6 +90,14 @@ enum DashboardCommand {
                 landscape = true
             case "--clock":
                 clockBoard = true
+            case "--city":
+                index += 1
+                guard index < arguments.count else { usage() }
+                cityName = arguments[index]
+            case "--no-weather":
+                noWeather = true
+            case "--save-weather":
+                saveWeather = true
             case "--render":
                 renderOnly = true
             case "--preview":
@@ -138,7 +158,38 @@ enum DashboardCommand {
         }
 
         let orientation = CanvasOrientationOption.orientation(landscape: landscape)
-        let renderer = DashboardRenderer(orientation: orientation)
+        // 天气：联网取一份快照；失败不改文档，渲染回落到 JSON 里的旧值。
+        // Weather: fetch one snapshot; on failure the document is left alone and rendering
+        // falls back to the values stored in the JSON.
+        var weather: DashboardWeather?
+        if !noWeather {
+            let requested = cityName
+                ?? document.weatherBlock?.place
+                ?? WeatherCity.defaultCity.name
+            let city = WeatherCity.named(requested)
+            weather = await WeatherService().current(city: city)
+            if let fetched = weather {
+                print("天气 / weather: \(fetched.place) \(fetched.summary) \(fetched.temperatureText) \(fetched.rangeText)")
+                if saveWeather {
+                    let saved = document.recordingWeather(fetched)
+                    do {
+                        let encoder = JSONEncoder()
+                        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+                        try encoder.encode(saved).write(to: specURL)
+                        document = saved
+                        print("天气已写回 / weather saved: \(specURL.lastPathComponent)")
+                    } catch {
+                        FileHandle.standardError.write(Data(
+                            "天气写回失败 / cannot save weather: \(error)\n".utf8
+                        ))
+                    }
+                }
+            } else {
+                print("天气取数失败，用看板里的旧值 / weather unavailable, using the stored values")
+            }
+        }
+
+        let renderer = DashboardRenderer(orientation: orientation, weather: weather)
         let pageCount = renderer.pageCount(document, fontSize: fontSize)
 
         if let previewPath {

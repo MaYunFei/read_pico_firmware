@@ -16,8 +16,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-// 16 级：0 最黑、15 最白，和 epdiy 4bpp 的高半字节约定一致。
-// 16 levels: 0 is black and 15 is white, matching epdiy's high-nibble convention.
+// 16 级：0 最黑、15 最白。半字节序跟 epdiy / continuous_du 走：偶数 x 在低半字节。
+// 16 levels: 0 is black and 15 is white. Nibble order follows epdiy / continuous_du:
+// an even x sits in the low nibble.
 #define CANVAS_LEVELS 16
 #define CANVAS_MAX 255
 
@@ -25,15 +26,18 @@ static int clamp_unit(int v) {
     return v < 0 ? 0 : v > CANVAS_MAX ? CANVAS_MAX : v;
 }
 
+// 偶数索引写低半字节，奇数写高半字节，与 epdiy 的 epd_draw_pixel 完全一致。
+// Even indices write the low nibble and odd ones the high nibble, exactly like epd_draw_pixel.
 static void put_nibble(uint8_t* out, int index, int value) {
     uint8_t* cell = out + (index >> 1);
-    if (index & 1) *cell = (uint8_t)((*cell & 0xF0) | (value & 0x0F));
-    else *cell = (uint8_t)((*cell & 0x0F) | ((value & 0x0F) << 4));
+    if (index & 1) *cell = (uint8_t)((*cell & 0x0F) | ((value & 0x0F) << 4));
+    else *cell = (uint8_t)((*cell & 0xF0) | (value & 0x0F));
 }
 
+// 读回顺序必须与 put_nibble 相同。/ Reading back must use the same order as put_nibble.
 static int get_nibble(const uint8_t* in, int index) {
     uint8_t cell = in[index >> 1];
-    return (index & 1) ? (cell & 0x0F) : (cell >> 4);
+    return (index & 1) ? (cell >> 4) : (cell & 0x0F);
 }
 
 void canvas_dither_4bpp(const uint8_t* gray, int width, int height, uint8_t* out) {
@@ -92,9 +96,11 @@ void canvas_blit_portrait_4bpp(
         for (int bx = 0; bx < stride; ++bx) {
             const int ly0 = bx * 2;
             const int ly1 = ly0 + 1;
-            int a = get_nibble(nibbles, ly0 * width + lx);
-            int b = get_nibble(nibbles, ly1 * width + lx);
-            row[bx] = (uint8_t)((a << 4) | b);
+            // 物理 x 就是逻辑 y：偶数列（ly0）进低半字节，奇数列进高半字节。
+            // Physical x is logical y: the even column (ly0) takes the low nibble and the odd one the high nibble.
+            const int a = get_nibble(nibbles, ly0 * width + lx);
+            const int b = get_nibble(nibbles, ly1 * width + lx);
+            row[bx] = (uint8_t)((b << 4) | a);
         }
     }
 }
@@ -123,7 +129,8 @@ void canvas_blit_portrait_1bpp(
             const int ly1 = ly0 + 1;
             const uint8_t a = bit_at(bits, stride, lx, ly0) ? 0x0F : 0x00;
             const uint8_t b = bit_at(bits, stride, lx, ly1) ? 0x0F : 0x00;
-            row[bx] = (uint8_t)((a << 4) | b);
+            // 与 4bpp 同序：偶数列在低半字节。/ Same order as 4bpp: the even column sits low.
+            row[bx] = (uint8_t)((b << 4) | a);
         }
     }
 }
@@ -142,11 +149,11 @@ void canvas_blit_landscape_4bpp(
         uint8_t* row = framebuffer + (size_t)py * (size_t)stride;
         const int base = py * width;
         for (int bx = 0; bx < stride; ++bx) {
-            // epdiy 横屏不做旋转：物理行、字节内高半字节都直接对应逻辑左右。
-            // epdiy landscape does no rotation: the physical row and the high nibble map straight to logical left/right.
+            // epdiy 横屏不做旋转：逻辑 x 就是物理 x，偶数 x 落在低半字节。
+            // epdiy landscape does no rotation: logical x is physical x, and an even x lands in the low nibble.
             const int a = get_nibble(nibbles, base + bx * 2);
             const int b = get_nibble(nibbles, base + bx * 2 + 1);
-            row[bx] = (uint8_t)((a << 4) | b);
+            row[bx] = (uint8_t)((b << 4) | a);
         }
     }
 }
@@ -165,7 +172,8 @@ void canvas_blit_landscape_1bpp(
         for (int bx = 0; bx < fb_stride; ++bx) {
             const uint8_t a = bit_at(bits, stride, bx * 2, py) ? 0x0F : 0x00;
             const uint8_t b = bit_at(bits, stride, bx * 2 + 1, py) ? 0x0F : 0x00;
-            row[bx] = (uint8_t)((a << 4) | b);
+            // 与 4bpp 同序：偶数 x 在低半字节。/ Same order as 4bpp: an even x sits low.
+            row[bx] = (uint8_t)((b << 4) | a);
         }
     }
 }

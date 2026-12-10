@@ -79,6 +79,8 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         case calendar
         /// 每日名言，按日稳定轮换 / a daily quote that stays stable within one day.
         case quote
+        /// 天气卡：图标、温度、天气文字、当日区间与地名 / weather card: icon, temperature, summary, range and place.
+        case weather
     }
 
     /// 一个区块 / one block.
@@ -96,19 +98,40 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         public var author: String?
         /// `list` / `cards` 区块的条目 / entries of a `list` or `cards` block.
         public var items: [Item]
+        /// `weather` 区块的地名；取数失败时也用它回落。/ place of a `weather` block; also the fallback label.
+        public var place: String?
+        /// `weather` 区块上次拿到的温度（℃），超时或失败时回落到它。
+        /// Last temperature a `weather` block received, in °C; the fallback when a fetch fails or times out.
+        public var temperature: Int?
+        /// `weather` 区块上次拿到的当日最高温（℃）。/ Last daily high of a `weather` block, in °C.
+        public var high: Int?
+        /// `weather` 区块上次拿到的当日最低温（℃）。/ Last daily low of a `weather` block, in °C.
+        public var low: Int?
+        /// `weather` 区块上次拿到的 WMO 天气码。/ Last WMO weather code of a `weather` block.
+        public var code: Int?
 
         public init(
             type: String = Kind.text.rawValue,
             heading: String? = nil,
             body: String? = nil,
             author: String? = nil,
-            items: [Item] = []
+            items: [Item] = [],
+            place: String? = nil,
+            temperature: Int? = nil,
+            high: Int? = nil,
+            low: Int? = nil,
+            code: Int? = nil
         ) {
             self.type = type
             self.heading = heading
             self.body = body
             self.author = author
             self.items = items
+            self.place = place
+            self.temperature = temperature
+            self.high = high
+            self.low = low
+            self.code = code
         }
 
         /// 身份只服务列表编辑；内容相等即相等。
@@ -119,6 +142,11 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
                 && lhs.body == rhs.body
                 && lhs.author == rhs.author
                 && lhs.items == rhs.items
+                && lhs.place == rhs.place
+                && lhs.temperature == rhs.temperature
+                && lhs.high == rhs.high
+                && lhs.low == rhs.low
+                && lhs.code == rhs.code
         }
     }
 
@@ -134,17 +162,23 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         public var status: String?
         /// 清单是否已勾选 / whether a checklist row is done.
         public var done: Bool
+        /// 到期日（ISO 日期字符串，如 `2026-12-09` 或带时间的 ISO8601）；缺省表示没有截止日。
+        /// Due date as an ISO date string such as `2026-12-09`, or an ISO8601 timestamp;
+        /// absent means the row has no deadline.
+        public var due: String?
 
         public init(
             text: String,
             detail: String? = nil,
             status: String? = nil,
-            done: Bool = false
+            done: Bool = false,
+            due: String? = nil
         ) {
             self.text = text
             self.detail = detail
             self.status = status
             self.done = done
+            self.due = due
         }
 
         /// 身份只服务列表编辑；内容相等即相等。
@@ -154,6 +188,7 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
                 && lhs.detail == rhs.detail
                 && lhs.status == rhs.status
                 && lhs.done == rhs.done
+                && lhs.due == rhs.due
         }
     }
 
@@ -217,6 +252,7 @@ extension DashboardDocument {
 extension DashboardDocument.Block {
     enum CodingKeys: String, CodingKey {
         case type, heading, body, author, items
+        case place, temperature, high, low, code
     }
 
     public init(from decoder: Decoder) throws {
@@ -226,6 +262,13 @@ extension DashboardDocument.Block {
         body = try container.decodeIfPresent(String.self, forKey: .body)
         author = try container.decodeIfPresent(String.self, forKey: .author)
         items = try container.decodeIfPresent([DashboardDocument.Item].self, forKey: .items) ?? []
+        // 天气值都是可选：旧 JSON 与手写的 weather 区块都能解，缺字段不算错。
+        // Weather values are optional: old JSON and a hand-written weather block both decode, a missing key is not an error.
+        place = try container.decodeIfPresent(String.self, forKey: .place)
+        temperature = try container.decodeIfPresent(Int.self, forKey: .temperature)
+        high = try container.decodeIfPresent(Int.self, forKey: .high)
+        low = try container.decodeIfPresent(Int.self, forKey: .low)
+        code = try container.decodeIfPresent(Int.self, forKey: .code)
     }
 }
 
@@ -252,7 +295,7 @@ extension DashboardDocument {
 
 extension DashboardDocument.Item {
     enum CodingKeys: String, CodingKey {
-        case text, detail, status, done
+        case text, detail, status, done, due
     }
 
     public init(from decoder: Decoder) throws {
@@ -261,6 +304,7 @@ extension DashboardDocument.Item {
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
         status = try container.decodeIfPresent(String.self, forKey: .status)
         done = try container.decodeIfPresent(Bool.self, forKey: .done) ?? false
+        due = try container.decodeIfPresent(String.self, forKey: .due)
     }
 }
 

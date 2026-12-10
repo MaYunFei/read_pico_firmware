@@ -50,6 +50,11 @@ final class DashboardEditorModel: ObservableObject {
     private static let monoKey = "dashboard.editor.mono1bpp"
     private static let scaleKey = "dashboard.editor.previewScale"
     private static let orientationKey = "dashboard.editor.orientation"
+    private static let autoPushKey = "dashboard.editor.autoPush"
+    private static let autoPushMinutesKey = "dashboard.editor.autoPushMinutes"
+
+    /// 定时推送的可选间隔（分钟）/ selectable auto-push intervals in minutes.
+    static let autoPushIntervals = [5, 15, 30, 60]
 
     /// 当前编辑内容 / the document being edited.
     @Published var document: DashboardDocument {
@@ -94,8 +99,36 @@ final class DashboardEditorModel: ObservableObject {
     /// 导入、导出或保存的提示 / import, export or save notice.
     @Published var notice: String?
 
+    /// 定时推送开关；间隔在 App 进程里，退出即停，不写 LaunchAgent。
+    /// Auto-push switch. The interval lives in the app process: quitting stops it and no
+    /// LaunchAgent is ever written.
+    @Published var autoPushEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(autoPushEnabled, forKey: Self.autoPushKey)
+            lastAutoPush = Date()
+        }
+    }
+    /// 定时推送间隔（分钟）/ auto-push interval in minutes.
+    @Published var autoPushMinutes: Int {
+        didSet {
+            UserDefaults.standard.set(autoPushMinutes, forKey: Self.autoPushMinutesKey)
+            lastAutoPush = Date()
+        }
+    }
+    #if os(macOS)
+    /// 推送出口由 Mac 界面接到 CanvasUploadModel；为空时只计时不发送。
+    /// The Mac UI wires the send outlet to CanvasUploadModel; with none the timer only ticks.
+    var autoPushSink: (@MainActor (DashboardDocument) -> Void)?
+    #endif
+
     private var saveTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
+    /// 上次推送时刻；iOS 不跑定时器，但开关变化要重置它。
+    /// Last push instant; iOS runs no timer, but a switch change must still reset it.
+    private var lastAutoPush = Date()
+    #if os(macOS)
+    private var autoPushTimer: Timer?
+    #endif
     private let storeURL: URL
     /// 本地 + 同步目录双写；看板任务的跨设备通道。/ local + shared double-write; the cross-device channel.
     private let syncStore: DashboardSyncStore
@@ -118,6 +151,9 @@ final class DashboardEditorModel: ObservableObject {
             .flatMap(DashboardPreviewScale.init(rawValue:)) ?? .fit
         orientation = UserDefaults.standard.string(forKey: Self.orientationKey)
             .flatMap(CanvasOrientation.init(rawValue:)) ?? .portrait
+        autoPushEnabled = UserDefaults.standard.bool(forKey: Self.autoPushKey)
+        let storedMinutes = UserDefaults.standard.integer(forKey: Self.autoPushMinutesKey)
+        autoPushMinutes = Self.autoPushIntervals.contains(storedMinutes) ? storedMinutes : 15
         // 先读合并结果：云端更新时直接采用，避免启动后用旧本地覆盖对端任务。
         // Load the merged result first, so a newer shared board is adopted instead of overwritten.
         if var loaded = syncStore.loadSnapshot()?.document {
@@ -135,15 +171,49 @@ final class DashboardEditorModel: ObservableObject {
             Task { @MainActor [weak self] in self?.syncDirectoryDidChange(url) }
         }
         schedulePreview()
+        #if os(macOS)
+        startAutoPushTimer()
+        #endif
     }
 
     deinit {
         saveTask?.cancel()
         previewTask?.cancel()
+        #if os(macOS)
+        autoPushTimer?.invalidate()
+        #endif
         if let syncObserver {
             NotificationCenter.default.removeObserver(syncObserver)
         }
     }
+
+    #if os(macOS)
+    /// 进程内的定时推送：每 5 秒看一次是否到点，间隔变化无需重建 Timer。
+    /// Auto-push inside the app process: it checks every five seconds whether the interval
+    /// elapsed, so changing the interval needs no timer rebuild.
+    private func startAutoPushTimer() {
+        autoPushTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.autoPushTick() }
+        }
+        timer.tolerance = 1
+        autoPushTimer = timer
+    }
+
+    /// 到点就发一次当前文档；开关关着或还没接出口时只推后计时。
+    /// Send the current document once the interval elapsed; a closed switch or a missing
+    /// outlet just pushes the clock forward.
+    private func autoPushTick() {
+        guard autoPushEnabled, let sink = autoPushSink else {
+            lastAutoPush = Date()
+            return
+        }
+        let interval = TimeInterval(max(autoPushMinutes, 1) * 60)
+        guard Date().timeIntervalSince(lastAutoPush) >= interval else { return }
+        lastAutoPush = Date()
+        sink(outputDocument())
+    }
+    #endif
 
     /// 本地存档路径，显示在编辑器底栏 / local archive path shown in the editor footer.
     var storePath: String { storeURL.path }
@@ -388,7 +458,7 @@ final class DashboardEditorModel: ObservableObject {
             block.items = [DashboardDocument.Item(text: "新任务")]
         case .cards:
             block.items = [DashboardDocument.Item(text: "新卡片")]
-        case .text, .clock, .calendar, .quote:
+        case .text, .clock, .calendar, .quote, .weather:
             break
         }
         document.blocks.append(block)
@@ -486,7 +556,7 @@ final class DashboardEditorModel: ObservableObject {
         for index in document.blocks.indices {
             switch document.blocks[index].type.lowercased() {
             case "text", "list",
-                 "clock", "calendar", "quote":
+                 "clock", "calendar", "quote", "weather":
                 document.blocks[index].type = document.blocks[index].type.lowercased()
             case "cards", "card":
                 document.blocks[index].type = DashboardDocument.Kind.cards.rawValue

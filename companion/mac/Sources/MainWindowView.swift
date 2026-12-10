@@ -68,6 +68,20 @@ struct MainWindowView: View {
         // Minimum width budget: 210 sidebar + divider + the dashboard's 760 minimum. Any
         // narrower and the split view squeezes the sidebar, shifting the whole UI on page switch.
         .frame(minWidth: 980, minHeight: 640)
+        // 定时推送的出口只装一次：Timer 在编辑器模型里，发送走同一个上传模型。
+        // The auto-push outlet is installed once: the timer lives in the editor model and sending
+        // goes through the same upload model.
+        .onAppear {
+            editor.autoPushSink = { [weak canvas, weak editor] document in
+                guard let canvas, let editor else { return }
+                canvas.sendDashboardDocument(
+                    document,
+                    bitmap: editor.useMono1bpp,
+                    orientation: editor.orientation,
+                    source: "定时推送"
+                )
+            }
+        }
     }
 
     /* ---- 侧边栏 / Sidebar ---- */

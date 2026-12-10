@@ -295,7 +295,11 @@ final class CanvasUploadModel: ObservableObject {
         let output = stamped
         let canvas = deviceState?.canvasOrientation ?? orientation
         upload(source: source) {
-            let renderer = DashboardRenderer(orientation: canvas)
+            // 时钟看板先取一次天气，失败就用文档里存的上一次值；预览不走这条路。
+            // A clock board fetches the weather first and falls back to the stored values on
+            // failure; the in-app preview never takes this path.
+            let weather = await Self.fetchWeather(for: output)
+            let renderer = DashboardRenderer(orientation: canvas, weather: weather)
             let pages = renderer.pageCount(output)
             guard pages <= CanvasProtocol.maxPages else {
                 throw CanvasError.pageRange(
@@ -321,6 +325,19 @@ final class CanvasUploadModel: ObservableObject {
                 fallbackPNG: nil
             )
         }
+    }
+
+    /// 时钟看板的天气：只有文档里有 clock 区块才联网，其它看板一次请求也不发。
+    /// Clock-board weather: only a document with a clock block goes online; any other board
+    /// sends no request at all.
+    nonisolated private static func fetchWeather(for document: DashboardDocument) async -> DashboardWeather? {
+        guard document.blocks.contains(where: {
+            $0.type.lowercased() == DashboardDocument.Kind.clock.rawValue
+        }) else {
+            return nil
+        }
+        let name = document.weatherBlock?.place ?? WeatherCity.defaultCity.name
+        return await WeatherService().current(city: WeatherCity.named(name))
     }
 
     /// 发送内存里的图片数据，拖拽入口用；图片永远是单页。/ Send in-memory image data; images are always one page.
@@ -398,7 +415,7 @@ final class CanvasUploadModel: ObservableObject {
     /// Shared send flow: prepare, upload page by page, 415 fallback, result and icon.
     private func upload(
         source: String,
-        prepare: @escaping @Sendable () throws -> PreparedUpload
+        prepare: @escaping @Sendable () async throws -> PreparedUpload
     ) {
         guard !isBusy else { return }
         let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -414,7 +431,7 @@ final class CanvasUploadModel: ObservableObject {
     private func startUpload(
         target: String,
         source: String,
-        prepare: @escaping @Sendable () throws -> PreparedUpload
+        prepare: @escaping @Sendable () async throws -> PreparedUpload
     ) {
         phase = .busy("正在准备 \(source)…")
         setIcon(.busy)
@@ -424,7 +441,7 @@ final class CanvasUploadModel: ObservableObject {
             do {
                 let started = Date()
                 let prepared = try await Task.detached(priority: .userInitiated) {
-                    try prepare()
+                    try await prepare()
                 }.value
                 guard !Task.isCancelled else { return }
 

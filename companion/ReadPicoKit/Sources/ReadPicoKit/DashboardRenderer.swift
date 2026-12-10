@@ -27,26 +27,34 @@ public struct DashboardRenderer {
     /// 朝向只影响画布宽高与由它推出来的分页；页脚始终沿底部长边。
     /// `now` 与 `calendar` 是时钟看板的取数来源：渲染时刻的系统本地时间，
     /// 定时任务每次运行重渲染，时钟自然走字；测试可注入固定日期。
+    /// `weather` 是本次取到的天气快照；为 nil 时回落到看板 JSON 里存的上一次值。
     /// The orientation only changes the canvas size and the pagination derived from it;
     /// the footer always runs along the bottom long edge. `now` and `calendar` feed the clock
     /// board: the local clock at render time, which a scheduled run refreshes each time, and
-    /// a fixed date can be injected for tests.
+    /// a fixed date can be injected for tests. `weather` is the snapshot fetched for this run;
+    /// when it is nil the values stored in the dashboard JSON take over.
     public init(
         orientation: CanvasOrientation = .portrait,
         now: Date = Date(),
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        weather: DashboardWeather? = nil
     ) {
         self.orientation = orientation
         self.now = now
         self.calendar = calendar
+        self.weather = weather
     }
 
-    /// 按字号档位排版后的总页数，至少 1。/ Total pages at the chosen type scale, at least 1.
+    /// 按字号档位排版后的总页数，至少 1。
+    /// 横版时钟看板是定稿单页，不参与分页。
+    /// Total pages at the chosen type scale, at least 1. The landscape clock board is a
+    /// fixed single page and never paginates.
     public func pageCount(
         _ document: DashboardDocument,
         fontSize: DashboardFontSize? = nil
     ) -> Int {
-        paginate(document, metrics: metrics(for: document, fontSize: fontSize)).count
+        if orientation == .landscape, isClockBoard(document) { return 1 }
+        return paginate(document, metrics: metrics(for: document, fontSize: fontSize)).count
     }
 
     /// 指定页的灰度像素，长度 684×1216。/ Gray pixels of one page, 684x1216 bytes.
@@ -120,6 +128,9 @@ public struct DashboardRenderer {
     private let now: Date
     /// 时钟看板的日历与周首日 / the clock board's calendar and its first weekday.
     private let calendar: Calendar
+    /// 本次取到的天气快照；nil 表示用看板里存的旧值。
+    /// The weather snapshot of this run; nil means the values stored in the board are used.
+    private let weather: DashboardWeather?
     var canvasWidth: Int { orientation.width }
     var canvasHeight: Int { orientation.height }
     private var margin: CGFloat { 44 }
@@ -218,6 +229,15 @@ public struct DashboardRenderer {
         context: CGContext
     ) {
         let metrics = metrics(for: document, fontSize: fontSize)
+
+        // 横版时钟看板走定稿两栏单页，没有页眉页脚，也不分页。
+        // The landscape clock board takes the finished two-column single page: no header, no footer.
+        if orientation == .landscape, isClockBoard(document) {
+            drawLandscapeClockBoard(document, context: context)
+            quantize(context)
+            return
+        }
+
         let pages = paginate(document, metrics: metrics)
         let index = min(max(page, 0), pages.count - 1)
 
@@ -234,6 +254,7 @@ public struct DashboardRenderer {
         context.restoreGState()
 
         drawFooter(document, page: index, pageCount: pages.count, context: context)
+        quantize(context)
     }
 
     /// 把文档拆成页；页眉只在第一页带副标题与更新时间。
@@ -1431,6 +1452,659 @@ public struct DashboardRenderer {
             context.stroke(box)
         }
         context.restoreGState()
+    }
+
+    /* ---- 横版时钟看板 / Landscape clock board ---- */
+
+    /// 横版时钟看板的定稿常量：边距 44、左栏宽 530、右栏从 618 到右边界 44。
+    /// 这些数值只在这里定义一次，最小字号常量是 20。
+    /// Finished constants of the landscape clock board: margin 44, left column 530 wide, the
+    /// right column running from 618 to the 44 margin. They are defined once here, and 20 is
+    /// the minimum-size constant.
+    private enum ClockBoardLandscape {
+        /// 画布边距 / canvas margin.
+        static let margin: CGFloat = 44
+        /// 左栏宽度（从 44 起）/ left column width, starting at 44.
+        static let leftWidth: CGFloat = 530
+        /// 右栏左边界；右边界固定为 margin。/ right column's left edge; its right edge is the margin.
+        static let rightLeft: CGFloat = 618
+        /// 时间 206、日期 31 / time 206, date 31.
+        static let timeSize: CGFloat = 206
+        static let dateSize: CGFloat = 31
+        /// 天气：图标 84、温度 84、天气 30、区间 24、地名 24。
+        /// Weather: icon box 84, temperature 84, summary 30, range 24, place 24.
+        static let iconBox: CGFloat = 84
+        static let temperatureSize: CGFloat = 84
+        static let weatherSize: CGFloat = 30
+        static let rangeSize: CGFloat = 24
+        static let placeSize: CGFloat = 24
+        /// 名言 40、作者 20 / quote 40, author 20.
+        static let quoteSize: CGFloat = 40
+        static let authorSize: CGFloat = 20
+        /// 任务：小标题 20、正文 31、框 26、到期 20。
+        /// Tasks: heading 20, body 31, checkbox 26, due 20.
+        static let taskHeadingSize: CGFloat = 20
+        static let taskSize: CGFloat = 31
+        static let taskBox: CGFloat = 26
+        static let dueSize: CGFloat = 20
+        /// 任何字号都不低于它 / no size ever goes below this.
+        static let minimumSize: CGFloat = 20
+        /// 列内间距 / gaps inside a column.
+        static let quoteLineSpacing: CGFloat = 10
+        static let quoteAuthorGap: CGFloat = 12
+        static let weatherRowGap: CGFloat = 18
+        static let weatherStackGap: CGFloat = 6
+        static let taskRowGap: CGFloat = 10
+        static let ruleGap: CGFloat = 14
+        static let headingGap: CGFloat = 12
+        /// 任务行右侧留给到期标签的宽度 / width reserved for a task's due label.
+        static let dueWidth: CGFloat = 118
+    }
+
+    /// 文档里有 clock 区块时，横版才走定稿两栏。
+    /// Only a document with a clock block takes the finished two-column landscape page.
+    private func isClockBoard(_ document: DashboardDocument) -> Bool {
+        document.blocks.contains { $0.type.lowercased() == DashboardDocument.Kind.clock.rawValue }
+    }
+
+    /// 天气取数：本次快照优先，其次区块里存的上一次值，都没有就画「—」。
+    /// Weather data: this run's snapshot wins, then the values stored in the block, else「—」.
+    private func clockBoardWeather(_ document: DashboardDocument) -> DashboardWeather {
+        if let weather { return weather }
+        guard let block = document.weatherBlock else {
+            return DashboardWeather(place: WeatherCity.defaultCity.name)
+        }
+        return DashboardWeather(block: block, fallbackPlace: WeatherCity.defaultCity.name)
+    }
+
+    /// 右栏名言：JSON 写了就用它，否则按渲染日期从内置库取（与分页路径同一规则）。
+    /// The right column's quote: an explicit line in the JSON wins, otherwise the built-in
+    /// library picks by render date, the same rule as the paginated path.
+    private func clockBoardQuote(_ document: DashboardDocument) -> (text: String, author: String?) {
+        let block = document.blocks.first {
+            $0.type.lowercased() == DashboardDocument.Kind.quote.rawValue
+        } ?? DashboardDocument.Block(type: DashboardDocument.Kind.quote.rawValue)
+        guard case let .quote(text, author) = quoteSegment(block) else { return ("", nil) }
+        return (text, author)
+    }
+
+    /// 今日任务取第一条清单区块，筛选交给 DashboardTodayPlan。
+    /// Today's tasks come from the first checklist block; DashboardTodayPlan does the filtering.
+    private func clockBoardTaskPlan(_ document: DashboardDocument) -> DashboardTodayPlan {
+        let block = document.blocks.first {
+            $0.type.lowercased() == DashboardDocument.Kind.list.rawValue
+        }
+        return DashboardTodayPlan.make(from: block?.items ?? [], now: now, calendar: calendar)
+    }
+
+    /// 输出前量化到 16 级：round(v / 17) * 17。像素因此都是 17 的整数倍，
+    /// 设备端 4bpp 抖动退化为「取最近一级」，不再重新分配误差。
+    /// Quantize to 16 levels before output: round(v / 17) * 17. Every pixel is then a multiple
+    /// of 17, so the device's 4bpp dithering collapses to "take the nearest level".
+    private func quantize(_ context: CGContext) {
+        guard let data = context.data else { return }
+        let pixels = data.bindMemory(to: UInt8.self, capacity: canvasWidth * canvasHeight)
+        for index in 0..<(canvasWidth * canvasHeight) {
+            let level = min((Int(pixels[index]) + 8) / 17, 15)
+            pixels[index] = UInt8(level * 17)
+        }
+    }
+
+    /// 右栏宽度：618 到右边界 44 / the right column, from 618 to the 44 margin.
+    private var clockBoardRightWidth: CGFloat {
+        CGFloat(canvasWidth) - ClockBoardLandscape.rightLeft - ClockBoardLandscape.margin
+    }
+
+    /// 右栏任务行高：框与正文取高的那个 / a task row is as tall as the taller of box and text.
+    private func clockBoardTaskRowHeight() -> CGFloat {
+        max(ClockBoardLandscape.taskBox, lineHeight(font(size: ClockBoardLandscape.taskSize)))
+    }
+
+    /// 左栏天气那一段的高度：图标、温度与右侧三行文字中最高的一项。
+    /// Height of the weather segment: the tallest of the icon, the temperature and the three text lines.
+    private func clockBoardWeatherHeight(temperatureSize: CGFloat) -> CGFloat {
+        let space = ClockBoardLandscape.self
+        let stack = lineHeight(font(size: space.weatherSize))
+            + space.weatherStackGap + lineHeight(font(size: space.rangeSize))
+            + space.weatherStackGap + lineHeight(font(size: space.placeSize))
+        return max(space.iconBox, max(lineHeight(clockFont(size: temperatureSize)), stack))
+    }
+
+    /// 右栏上段：引文折行加作者行 / the right column's top segment: wrapped quote plus author.
+    private func clockBoardQuoteHeight(_ quote: (text: String, author: String?), size: CGFloat) -> CGFloat {
+        let space = ClockBoardLandscape.self
+        var height = measureParagraph(
+            quote.text,
+            font: font(size: size),
+            lineSpacing: space.quoteLineSpacing,
+            width: clockBoardRightWidth
+        )
+        if let author = quote.author, !author.isEmpty {
+            height += space.quoteAuthorGap + lineHeight(font(size: space.authorSize))
+        }
+        return height
+    }
+
+    /// 右栏下段：细线、小标题、任务行与溢出行 / the right column's bottom segment.
+    private func clockBoardTasksHeight(_ plan: DashboardTodayPlan) -> CGFloat {
+        let space = ClockBoardLandscape.self
+        var height = 1
+            + space.ruleGap
+            + lineHeight(font(size: space.taskHeadingSize, bold: true))
+            + space.headingGap
+        if plan.shown.isEmpty {
+            height += lineHeight(font(size: space.taskHeadingSize))
+        } else {
+            height += CGFloat(plan.shown.count) * (clockBoardTaskRowHeight() + space.taskRowGap)
+        }
+        if plan.remaining > 0 {
+            height += lineHeight(font(size: space.taskHeadingSize)) + space.headingGap
+        }
+        return height
+    }
+
+    /// 定稿字号：时间先收到左栏宽度，再与名言、温度一起收到可用高度；下限 20。
+    /// Finished sizes: the time first fits the left column's width, then the time, quote and
+    /// temperature shrink to the available height; 20 is the floor.
+    private func clockBoardSizes(
+        time: String,
+        quote: (text: String, author: String?),
+        plan: DashboardTodayPlan
+    ) -> (time: CGFloat, quote: CGFloat, temperature: CGFloat) {
+        let space = ClockBoardLandscape.self
+        let available = CGFloat(canvasHeight) - space.margin * 2
+        var timeSize = space.timeSize
+        var quoteSize = space.quoteSize
+        var temperatureSize = space.temperatureSize
+
+        while timeSize > space.minimumSize,
+              measureLine(time, font: clockFont(size: timeSize)) > space.leftWidth {
+            timeSize -= 2
+        }
+
+        for _ in 0..<400 {
+            let left = lineHeight(clockFont(size: timeSize))
+                + lineHeight(font(size: space.dateSize))
+                + clockBoardWeatherHeight(temperatureSize: temperatureSize)
+            let right = clockBoardQuoteHeight(quote, size: quoteSize) + clockBoardTasksHeight(plan)
+            if left <= available, right <= available { break }
+            if left > available, timeSize > space.minimumSize {
+                timeSize = max(space.minimumSize, timeSize - 4)
+                continue
+            }
+            if left > available, temperatureSize > space.minimumSize {
+                temperatureSize = max(space.minimumSize, temperatureSize - 4)
+                continue
+            }
+            if right > available, quoteSize > space.minimumSize {
+                quoteSize = max(space.minimumSize, quoteSize - 4)
+                continue
+            }
+            break
+        }
+        return (timeSize, quoteSize, temperatureSize)
+    }
+
+    /// space-around：每段上下各半份空隙，段与段之间一整份。
+    /// space-around: half a gap above and below each segment, a full gap between them.
+    private func spaceAround(_ heights: [CGFloat]) -> [CGFloat] {
+        let available = CGFloat(canvasHeight) - ClockBoardLandscape.margin * 2
+        let total = heights.reduce(0, +)
+        let gap = max((available - total) / CGFloat(max(heights.count, 1)), 0)
+        var tops: [CGFloat] = []
+        var y = ClockBoardLandscape.margin + gap / 2
+        for height in heights {
+            tops.append(y)
+            y += height + gap
+        }
+        return tops
+    }
+
+    /// 定稿两栏：左栏时间 / 日期 / 天气三段，右栏名言 / 今日任务两段，都不画页眉页脚。
+    /// The finished two columns: time / date / weather on the left, quote / today's tasks on the
+    /// right, with no header and no footer.
+    private func drawLandscapeClockBoard(_ document: DashboardDocument, context: CGContext) {
+        let space = ClockBoardLandscape.self
+        let weather = clockBoardWeather(document)
+        let quote = clockBoardQuote(document)
+        let plan = clockBoardTaskPlan(document)
+        let time = DashboardClockBoard.clockText(now: now, calendar: calendar)
+        let date = DashboardClockBoard.dateLine(now: now, calendar: calendar)
+        let sizes = clockBoardSizes(time: time, quote: quote, plan: plan)
+        let timeFont = clockFont(size: sizes.time)
+
+        let leftTops = spaceAround([
+            lineHeight(timeFont),
+            lineHeight(font(size: space.dateSize)),
+            clockBoardWeatherHeight(temperatureSize: sizes.temperature),
+        ])
+        _ = drawLineText(
+            time,
+            font: timeFont,
+            color: gray(0),
+            alignment: .left,
+            left: space.margin,
+            width: space.leftWidth,
+            top: leftTops[0],
+            context: context
+        )
+        _ = drawLineText(
+            date,
+            font: font(size: space.dateSize),
+            color: gray(0.38),
+            alignment: .left,
+            left: space.margin,
+            width: space.leftWidth,
+            top: leftTops[1],
+            context: context
+        )
+        drawClockBoardWeather(weather, temperatureSize: sizes.temperature, top: leftTops[2], context: context)
+
+        let rightTops = spaceAround([
+            clockBoardQuoteHeight(quote, size: sizes.quote),
+            clockBoardTasksHeight(plan),
+        ])
+        drawClockBoardQuote(quote, size: sizes.quote, top: rightTops[0], context: context)
+        drawClockBoardTasks(plan, top: rightTops[1], context: context)
+    }
+
+    /// 天气段：图标、大字温度，右侧自上而下天气 / 区间 / 地名。
+    /// The weather segment: icon, large temperature, then summary / range / place on its right.
+    private func drawClockBoardWeather(
+        _ weather: DashboardWeather,
+        temperatureSize: CGFloat,
+        top: CGFloat,
+        context: CGContext
+    ) {
+        let space = ClockBoardLandscape.self
+        let rowHeight = clockBoardWeatherHeight(temperatureSize: temperatureSize)
+        drawWeatherIcon(
+            weather.symbol,
+            left: space.margin,
+            top: top + (rowHeight - space.iconBox) / 2,
+            side: space.iconBox,
+            context: context
+        )
+
+        let temperatureFont = clockFont(size: temperatureSize)
+        let temperatureText = weather.temperatureText
+        let temperatureWidth = measureLine(temperatureText, font: temperatureFont)
+        let temperatureLeft = space.margin + space.iconBox + space.weatherRowGap
+        _ = drawLineText(
+            temperatureText,
+            font: temperatureFont,
+            color: gray(0),
+            alignment: .left,
+            left: temperatureLeft,
+            width: space.margin + space.leftWidth - temperatureLeft,
+            top: top + (rowHeight - lineHeight(temperatureFont)) / 2,
+            context: context
+        )
+
+        let stackLeft = min(
+            temperatureLeft + temperatureWidth + space.weatherRowGap,
+            space.margin + space.leftWidth - 120
+        )
+        let stackWidth = max(space.margin + space.leftWidth - stackLeft, 90)
+        let stackHeight = lineHeight(font(size: space.weatherSize))
+            + space.weatherStackGap + lineHeight(font(size: space.rangeSize))
+            + space.weatherStackGap + lineHeight(font(size: space.placeSize))
+        var y = top + (rowHeight - stackHeight) / 2
+        y += drawLineText(
+            weather.summary,
+            font: font(size: space.weatherSize, bold: true),
+            color: gray(0.08),
+            alignment: .left,
+            left: stackLeft,
+            width: stackWidth,
+            top: y,
+            context: context
+        )
+        y += space.weatherStackGap
+        y += drawLineText(
+            weather.rangeText,
+            font: font(size: space.rangeSize),
+            color: gray(0.32),
+            alignment: .left,
+            left: stackLeft,
+            width: stackWidth,
+            top: y,
+            context: context
+        )
+        y += space.weatherStackGap
+        _ = drawLineText(
+            weather.place,
+            font: font(size: space.placeSize),
+            color: gray(0.48),
+            alignment: .left,
+            left: stackLeft,
+            width: stackWidth,
+            top: y,
+            context: context
+        )
+    }
+
+    /// 名言段：引文折行，作者右对齐 / the quote segment: a wrapped line, right-aligned author.
+    private func drawClockBoardQuote(
+        _ quote: (text: String, author: String?),
+        size: CGFloat,
+        top: CGFloat,
+        context: CGContext
+    ) {
+        let space = ClockBoardLandscape.self
+        let height = drawParagraph(
+            quote.text,
+            font: font(size: size),
+            color: gray(0.08),
+            lineSpacing: space.quoteLineSpacing,
+            left: space.rightLeft,
+            width: clockBoardRightWidth,
+            top: top,
+            context: context
+        )
+        if let author = quote.author, !author.isEmpty {
+            _ = drawLineText(
+                "—— \(author)",
+                font: font(size: space.authorSize),
+                color: gray(0.40),
+                alignment: .right,
+                left: space.rightLeft,
+                width: clockBoardRightWidth,
+                top: top + height + space.quoteAuthorGap,
+                context: context
+            )
+        }
+    }
+
+    /// 任务段：细线、`今日 · N 项`、最多三条到期任务，超出只报数字。
+    /// The task segment: a hairline, `今日 · N 项`, at most three due tasks and a count for the rest.
+    private func drawClockBoardTasks(
+        _ plan: DashboardTodayPlan,
+        top: CGFloat,
+        context: CGContext
+    ) {
+        let space = ClockBoardLandscape.self
+        drawLine(
+            left: space.rightLeft,
+            width: clockBoardRightWidth,
+            top: top,
+            thickness: 1,
+            color: gray(0.72),
+            context: context
+        )
+
+        var y = top + space.ruleGap
+        y += drawLineText(
+            plan.heading,
+            font: font(size: space.taskHeadingSize, bold: true),
+            color: gray(0.30),
+            alignment: .left,
+            left: space.rightLeft,
+            width: clockBoardRightWidth,
+            top: y,
+            context: context
+        )
+        y += space.headingGap
+
+        let rowHeight = clockBoardTaskRowHeight()
+        let taskFont = font(size: space.taskSize)
+        let taskLeft = space.rightLeft + space.taskBox + 14
+        let taskWidth = clockBoardRightWidth - space.taskBox - 14 - space.dueWidth
+        let dueFont = font(size: space.dueSize)
+
+        if plan.shown.isEmpty {
+            _ = drawLineText(
+                "今天没有到期的事",
+                font: font(size: space.taskHeadingSize),
+                color: gray(0.45),
+                alignment: .left,
+                left: space.rightLeft,
+                width: clockBoardRightWidth,
+                top: y,
+                context: context
+            )
+            y += lineHeight(font(size: space.taskHeadingSize))
+        } else {
+            for row in plan.shown {
+                drawCheckbox(
+                    done: row.done,
+                    left: space.rightLeft,
+                    top: y + (rowHeight - space.taskBox) / 2,
+                    side: space.taskBox,
+                    metrics: Metrics(scale: 1),
+                    context: context
+                )
+                _ = drawLineText(
+                    row.text,
+                    font: taskFont,
+                    color: gray(0.08),
+                    alignment: .left,
+                    left: taskLeft,
+                    width: taskWidth,
+                    top: y + (rowHeight - lineHeight(taskFont)) / 2,
+                    context: context
+                )
+                if let due = row.dueLabel {
+                    _ = drawLineText(
+                        due,
+                        font: dueFont,
+                        color: gray(0.42),
+                        alignment: .right,
+                        left: space.rightLeft,
+                        width: clockBoardRightWidth,
+                        top: y + (rowHeight - lineHeight(dueFont)) / 2,
+                        context: context
+                    )
+                }
+                y += rowHeight + space.taskRowGap
+            }
+        }
+
+        if plan.remaining > 0 {
+            _ = drawLineText(
+                plan.overflowText,
+                font: font(size: space.taskHeadingSize),
+                color: gray(0.45),
+                alignment: .right,
+                left: space.rightLeft,
+                width: clockBoardRightWidth,
+                top: y,
+                context: context
+            )
+        }
+    }
+
+    /* ---- 天气图标 / Weather icons ---- */
+
+    /// 矢量天气图标：灰阶画布上比 emoji 可靠；没有天气码时只画一道横线。
+    /// Vector weather icons are more reliable than emoji on a grayscale canvas; without a
+    /// weather code it draws a single dash.
+    private func drawWeatherIcon(
+        _ symbol: WeatherSymbol?,
+        left: CGFloat,
+        top: CGFloat,
+        side: CGFloat,
+        context: CGContext
+    ) {
+        let box = CGRect(
+            x: left,
+            y: CGFloat(canvasHeight) - top - side,
+            width: side,
+            height: side
+        )
+        context.saveGState()
+        context.setFillColor(gray(0))
+        context.setStrokeColor(gray(0))
+
+        switch symbol {
+        case .clear:
+            drawSun(center: CGPoint(x: box.midX, y: box.midY), radius: side * 0.24, rays: true, context: context)
+        case .partlyCloudy:
+            drawSun(
+                center: CGPoint(x: box.minX + side * 0.36, y: box.maxY - side * 0.66),
+                radius: side * 0.15,
+                rays: true,
+                context: context
+            )
+            drawCloud(in: CGRect(
+                x: box.minX + side * 0.06,
+                y: box.minY + side * 0.02,
+                width: side * 0.88,
+                height: side * 0.62
+            ), context: context)
+        case .cloudy:
+            drawCloud(in: CGRect(
+                x: box.minX,
+                y: box.minY + side * 0.10,
+                width: side,
+                height: side * 0.72
+            ), context: context)
+        case .fog:
+            drawFog(in: box, context: context)
+        case .rain:
+            drawCloud(in: CGRect(
+                x: box.minX,
+                y: box.minY + side * 0.26,
+                width: side,
+                height: side * 0.60
+            ), context: context)
+            drawPrecipitation(in: box, snow: false, context: context)
+        case .snow:
+            drawCloud(in: CGRect(
+                x: box.minX,
+                y: box.minY + side * 0.26,
+                width: side,
+                height: side * 0.60
+            ), context: context)
+            drawPrecipitation(in: box, snow: true, context: context)
+        case .thunder:
+            drawCloud(in: CGRect(
+                x: box.minX,
+                y: box.minY + side * 0.26,
+                width: side,
+                height: side * 0.60
+            ), context: context)
+            drawBolt(in: box, context: context)
+        case .none:
+            context.setLineWidth(max(3, side * 0.06))
+            context.setLineCap(.round)
+            context.move(to: CGPoint(x: box.minX + side * 0.16, y: box.midY))
+            context.addLine(to: CGPoint(x: box.maxX - side * 0.16, y: box.midY))
+            context.strokePath()
+        }
+
+        context.restoreGState()
+    }
+
+    /// 太阳：圆盘加八道射线 / the sun: a disc plus eight rays.
+    private func drawSun(center: CGPoint, radius: CGFloat, rays: Bool, context: CGContext) {
+        context.fillEllipse(in: CGRect(
+            x: center.x - radius,
+            y: center.y - radius,
+            width: radius * 2,
+            height: radius * 2
+        ))
+        guard rays else { return }
+        context.setLineWidth(max(2, radius * 0.36))
+        context.setLineCap(.round)
+        for step in 0..<8 {
+            let angle = CGFloat(step) * .pi / 4
+            let inner = radius * 1.45
+            let outer = radius * 2.0
+            context.move(to: CGPoint(
+                x: center.x + cos(angle) * inner,
+                y: center.y + sin(angle) * inner
+            ))
+            context.addLine(to: CGPoint(
+                x: center.x + cos(angle) * outer,
+                y: center.y + sin(angle) * outer
+            ))
+        }
+        context.strokePath()
+    }
+
+    /// 云：两团圆压一条平底，墨水屏上够用的剪影。
+    /// A cloud: two discs over a flat base, a silhouette that reads well on e-ink.
+    private func drawCloud(in rect: CGRect, context: CGContext) {
+        let height = rect.height
+        let base = CGRect(
+            x: rect.minX + rect.width * 0.04,
+            y: rect.minY,
+            width: rect.width * 0.92,
+            height: height * 0.42
+        )
+        context.fill(base)
+        let small = height * 0.62
+        let large = height * 0.86
+        context.fillEllipse(in: CGRect(
+            x: base.minX + rect.width * 0.02,
+            y: base.midY - small * 0.42,
+            width: small,
+            height: small
+        ))
+        context.fillEllipse(in: CGRect(
+            x: base.minX + rect.width * 0.26,
+            y: base.maxY - large,
+            width: large,
+            height: large
+        ))
+        context.fillEllipse(in: CGRect(
+            x: base.minX + rect.width * 0.60,
+            y: base.midY - small * 0.58,
+            width: small * 1.1,
+            height: small * 1.1
+        ))
+    }
+
+    /// 雨或雪：云下三道斜线或三个点 / rain or snow: three slanted strokes or three dots under the cloud.
+    private func drawPrecipitation(in box: CGRect, snow: Bool, context: CGContext) {
+        let side = box.width
+        let top = box.minY + side * 0.24
+        let step = side * 0.26
+        for index in 0..<3 {
+            let x = box.minX + side * 0.26 + CGFloat(index) * step
+            if snow {
+                let dot = side * 0.07
+                context.fillEllipse(in: CGRect(x: x - dot / 2, y: top - dot / 2, width: dot, height: dot))
+            } else {
+                context.setLineWidth(max(2, side * 0.05))
+                context.setLineCap(.round)
+                context.move(to: CGPoint(x: x, y: top + side * 0.05))
+                context.addLine(to: CGPoint(x: x - side * 0.04, y: top - side * 0.05))
+                context.strokePath()
+            }
+        }
+    }
+
+    /// 雷电：云下一道折线箭头 / thunder: a zig-zag bolt under the cloud.
+    private func drawBolt(in box: CGRect, context: CGContext) {
+        let side = box.width
+        let x = box.midX
+        let top = box.minY + side * 0.24
+        let points = [
+            CGPoint(x: x + side * 0.06, y: top),
+            CGPoint(x: x - side * 0.07, y: top - side * 0.13),
+            CGPoint(x: x + side * 0.01, y: top - side * 0.13),
+            CGPoint(x: x - side * 0.05, y: top - side * 0.26),
+            CGPoint(x: x + side * 0.08, y: top - side * 0.10),
+            CGPoint(x: x, y: top - side * 0.10),
+        ]
+        context.addLines(between: points)
+        context.closePath()
+        context.fillPath()
+    }
+
+    /// 雾：三条横线 / fog: three horizontal bars.
+    private func drawFog(in box: CGRect, context: CGContext) {
+        let side = box.width
+        context.setLineWidth(max(3, side * 0.06))
+        context.setLineCap(.round)
+        for index in 0..<3 {
+            let y = box.midY + side * 0.18 - CGFloat(index) * side * 0.19
+            context.move(to: CGPoint(x: box.minX + side * 0.14, y: y))
+            context.addLine(to: CGPoint(x: box.maxX - side * 0.14, y: y))
+        }
+        context.strokePath()
     }
 
     private func gray(_ value: CGFloat) -> CGColor {

@@ -21,25 +21,28 @@
 extern "C" {
 #endif
 
-/// 16 级蛇形 Floyd–Steinberg 量化，输出 4bpp（每字节两像素，高半字节为左像素）。
-/// 16-level serpentine Floyd–Steinberg, output 4bpp (two pixels per byte, high nibble left).
+/// 16 级蛇形 Floyd–Steinberg 量化，输出 4bpp（每字节两像素，偶数 x 在低半字节）。
+/// 16-level serpentine Floyd–Steinberg, output 4bpp (two pixels per byte, even x in the low nibble).
 void canvas_dither_4bpp(
     const uint8_t* gray, int width, int height, uint8_t* out_nibbles
 );
 
 /// 把竖版 4bpp 量化结果按 EPD_ROT_INVERTED_PORTRAIT 写入物理 framebuffer。
-/// 只有 width == phys_height 且 height == phys_width 时才写。
+/// 只有 width == phys_height 且 height == phys_width 时才写；半字节序同 epdiy（偶 x 低半字节）。
 /// Blit portrait 4bpp into the physical framebuffer with EPD_ROT_INVERTED_PORTRAIT.
-/// Writes only when width == phys_height and height == phys_width.
+/// Writes only when width == phys_height and height == phys_width; nibble order follows
+/// epdiy (even x in the low nibble).
 void canvas_blit_portrait_4bpp(
     const uint8_t* nibbles, int width, int height,
     uint8_t* framebuffer, int phys_width, int phys_height
 );
 
 /// 把横版 4bpp 量化结果按 EPD_ROT_LANDSCAPE 写入物理 framebuffer。
-/// 只有 width == phys_width 且 height == phys_height 时才写。
+/// 只有 width == phys_width 且 height == phys_height 时才写；半字节序同 epdiy（偶 x 低半字节），
+/// 因此输入行与输出行逐字节相同。
 /// Blit landscape 4bpp into the physical framebuffer with EPD_ROT_LANDSCAPE.
-/// Writes only when width == phys_width and height == phys_height.
+/// Writes only when width == phys_width and height == phys_height; nibble order follows
+/// epdiy (even x in the low nibble), so each input row is byte-identical to the output row.
 void canvas_blit_landscape_4bpp(
     const uint8_t* nibbles, int width, int height,
     uint8_t* framebuffer, int phys_width, int phys_height
