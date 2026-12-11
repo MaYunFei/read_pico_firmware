@@ -159,12 +159,16 @@ static void parse_diag(const uint8_t* raw) {
     s_snap.diag_adc = rd16(&raw[20]);
 }
 
-static void parse_quick(const uint8_t* raw) {
-    if (!crc_ok(raw, 6, rd16(&raw[6]))) return;
+// CRC 不对返回 false 且不改快照：调用方据此区分「读到旧值」与「读到了」。
+// A bad CRC returns false and leaves the snapshot alone, so callers can tell a stale
+// value from a fresh one.
+static bool parse_quick(const uint8_t* raw) {
+    if (!crc_ok(raw, 6, rd16(&raw[6]))) return false;
     s_snap.qb_mv = rd16(&raw[0]);
     s_snap.qb_soc = rd16(&raw[2]);
     s_snap.qb_charge = raw[4];
     s_snap.qb_flags = raw[5];
+    return true;
 }
 
 static void parse_event(const uint8_t* raw) {
@@ -604,7 +608,7 @@ static esp_err_t refresh_core(bool full) {
     s_snap.status_ok = st_ok;
 
     if (pmu_read_reg(PMU_REG_QUICK_BATTERY, quick, sizeof(quick)) == ESP_OK) {
-        parse_quick(quick);
+        (void)parse_quick(quick);
     }
     if (pmu_read_reg(PMU_REG_EVENT_COUNT, &count, 1) == ESP_OK) {
         s_snap.pending_events = count;
@@ -634,6 +638,40 @@ esp_err_t read_pico_pmu_refresh(void) {
 
 esp_err_t read_pico_pmu_poll(void) {
     return refresh_core(false);
+}
+// 只读 8 字节 QUICK_BATTERY，不碰 IDENTITY / STATUS / 事件计数。
+// Reads only the 8-byte QUICK_BATTERY block; no IDENTITY / STATUS / event count.
+esp_err_t read_pico_pmu_quick_refresh(void) {
+    if (s_dev == NULL) return ESP_ERR_INVALID_STATE;
+    uint8_t quick[PMU_QUICK_BATTERY_SIZE];
+    esp_err_t err = pmu_read_reg(PMU_REG_QUICK_BATTERY, quick, sizeof(quick));
+    if (err != ESP_OK) {
+        s_snap.last_err = err;
+        return err;
+    }
+    if (!parse_quick(quick)) return ESP_ERR_INVALID_CRC;
+    s_snap.last_err = ESP_OK;
+    return ESP_OK;
+}
+// 充满关灯，其余开灯。开关只存 PMU 的 RAM，复位后回默认「开」，所以要重发。
+// LED off when full, on otherwise. The switch lives in PMU RAM only and returns to the
+// default "on" after a reset, so it has to be re-sent.
+esp_err_t read_pico_pmu_sync_charge_led(void) {
+    // QUICK flags bit0 = battery_valid，用它决定 qb_charge 是否可信。
+    // QUICK flags bit0 is battery_valid; it decides whether qb_charge is trustworthy.
+    const uint8_t k_quick_flag_battery_valid = 0x01;
+    const uint8_t state = (s_snap.qb_flags & k_quick_flag_battery_valid) != 0
+        ? s_snap.qb_charge : s_snap.charge_state;
+    const uint8_t enable = state == PMU_CHARGE_FULL_INFERRED ? 0 : 1;
+    esp_err_t err = read_pico_pmu_cmd(PMU_CMD_CONFIG_SET_CHARGE_LED, &enable, 1);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "charge LED %s (%s)", enable ? "on" : "off", pmu_charge_name(state));
+    } else {
+        ESP_LOGW(
+            TAG, "charge LED %s failed: %s", enable ? "on" : "off", esp_err_to_name(err)
+        );
+    }
+    return err;
 }
 
 esp_err_t pmu_wall_clock(uint32_t* unix_sec, bool* synced) {

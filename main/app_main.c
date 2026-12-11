@@ -70,6 +70,13 @@ void app_main(void) {
     if (read_pico_init(&hw) != ESP_OK) return;
     app_settings_init();
     const bool vcom_ok = resolve_vcom_at_boot();
+    // 充电指示灯开关只存 RAM，CW32 复位后回默认「开」，所以每次开机按实际充电态重发一次。
+    // The charge-LED switch lives in RAM only and returns to the default "on" after a CW32 reset,
+    // so every boot re-applies it from the real charge state.
+    if (hw.pmu_ready) {
+        (void)read_pico_pmu_quick_refresh();
+        (void)read_pico_pmu_sync_charge_led();
+    }
     pmu_selftest_bind(hw.sensor);
     app_sleep_bind(hw.touch, hw.sensor);
     const bool st_resume = pmu_selftest_boot_resume();

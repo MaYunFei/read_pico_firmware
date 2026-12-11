@@ -150,6 +150,18 @@ esp_err_t read_pico_pmu_refresh(void);
 /// 只刷新 STATUS / QUICK / 事件计数，给页面轮询用。
 /// / Refresh STATUS / QUICK / event count only, for page polls.
 esp_err_t read_pico_pmu_poll(void);
+/// 只读 8 字节 QUICK_BATTERY，给周期性充电态轮询用，比 poll() 便宜。
+/// CRC 不对返回 ESP_ERR_INVALID_CRC，快照保持旧值；总线上没设备返回 ESP_ERR_INVALID_STATE。
+/// Read only the 8-byte QUICK_BATTERY block for periodic charge-state polls; cheaper than
+/// poll(). A bad CRC returns ESP_ERR_INVALID_CRC and leaves the snapshot stale; a missing
+/// device returns ESP_ERR_INVALID_STATE.
+esp_err_t read_pico_pmu_quick_refresh(void);
+/// 按当前充电态同步充电指示灯：充满关灯，其余（含未知 / 故障 / 未充电）开灯。
+/// 开关只存 PMU 的 RAM，CW32 复位后回默认「开」，所以每次开机与每次充电态变化都要重发。
+/// Sync the charge LED with the current charge state: off when full, on otherwise (including
+/// unknown / fault / not charging). The switch lives in PMU RAM only and returns to the
+/// default "on" after a CW32 reset, so every boot and every charge-state change re-sends it.
+esp_err_t read_pico_pmu_sync_charge_led(void);
 
 /// 读一次墙上时间（UTC 秒）与对时标志；不刷快照、不联网。
 /// 参考 QUICK_BATTERY 的轻量读：一次 TIME_GET，页面需要时才调。
