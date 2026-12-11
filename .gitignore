@@ -107,3 +107,7 @@ Desktop.ini
 *.workspace # General workspace files, can be from various tools
 *.suo       # Visual Studio Solution User Options
 *.sln.docstates # Visual Studio
+
+# 架构师/主开发双 session 工作流的过程记录（本地，不入库）
+# Architect/developer two-session workflow ledgers (local, not committed)
+tasks/

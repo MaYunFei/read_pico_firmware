@@ -159,6 +159,21 @@ A `冻结 / Frozen:` block is a decision, not a hint. Change the behavior only a
 - 不要手改 `main/font/fallback.h`、`main/font/stb_truetype.h`、`components/e0470_epaper_waveform/waveforms/*.h`。/ Do not hand-edit generated or vendored tables.
 - 不改 UI 字面量或日志字符串，除非任务明确要求。/ Do not change UI strings or log text unless asked.
 
+## 工作流 / Workflow
+
+本仓用 `architect-dev` 双 session 工作流（架构师 + 主开发，两个 `pi` 会话，只靠文件和 git 沟通）。
+This repo uses the `architect-dev` two-session workflow: an architect and a developer in two `pi`
+sessions that talk only through files and git.
+
+- 架构师写 `docs/` 与 `tasks/`，主开发只写卡片允许的业务代码；两者共用一个工作树。
+  The architect writes `docs/` and `tasks/`; the developer writes only the business files a card allows. Both share one worktree.
+- `tasks/` 是过程记录，已在 `.gitignore` 里忽略，不入库（对应上文「文档交付边界」）。
+  `tasks/` holds the local ledgers and is ignored by `.gitignore`, matching the delivery boundary above.
+- `docs/spec.md` 存当前目标与非目标，`docs/standards.md` 是本仓写法的摘录（权威仍是本文件）。
+  `docs/spec.md` holds the current goal and non-goals; `docs/standards.md` excerpts this repo's conventions (this file stays authoritative).
+- 真机烧录与真机验收只由架构师执行；主开发用 `idf.py -B build-impl build`。
+  Only the architect flashes and accepts on hardware; the developer builds with `idf.py -B build-impl build`.
+
 ## 注释规范 / Comment style
 
 全仓中英双语。只改注释，不改逻辑。
