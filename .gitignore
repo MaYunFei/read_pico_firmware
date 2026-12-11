@@ -111,3 +111,7 @@ Desktop.ini
 # 架构师/主开发双 session 工作流的过程记录（本地，不入库）
 # Architect/developer two-session workflow ledgers (local, not committed)
 tasks/
+
+# 服务器端 Node 产物（server/）/ Node artifacts under server/
+server/node_modules/
+server/dist/
