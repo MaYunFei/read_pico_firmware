@@ -34,7 +34,9 @@ extern const app_desc_t app_sleep;
 #define SLEEP_POLL_MS 1500
 #define SLEEP_CHIP_H 56
 #define SLEEP_CHIP_GAP 8
-#define SLEEP_CHIP_COLS 5
+#define SLEEP_CHIP_COLS 3      // 每行格数，两行后单格 196px。/ Cells per row; 196px each after two rows.
+#define SLEEP_CHIP_ROWS 2      // 3 + 2 两行。/ Two rows of 3 and 2.
+#define SLEEP_CHIP_COUNT 5     // chip 总数，含省电。/ Chip count including the eco one.
 
 #define SLEEP_HIT_NONE (-1)
 #define SLEEP_HIT_LIGHT 0
@@ -67,6 +69,7 @@ typedef struct {
 
 static sleep_ui_t s_ui;
 static int64_t s_last_poll_ms;
+static int s_chip_y;  // chip 区首行 y，由 sleep_geom() 写入。/ First chip row y, set by sleep_geom().
 
 static const char* const k_mode_btn[] = {
     "浅睡 Lightsleep", "深睡 Deepsleep", "关机 Off",
@@ -79,12 +82,14 @@ static const char* const k_chip_btn[] = {
 };
 static const char* const k_bar_btn[] = { "试睡 Try", "读取 Read" };
 
-static EpdRect sleep_chip_rect(int i, int y) {
+static EpdRect sleep_chip_rect(int i) {
     const int w = (ui_content_width() - (SLEEP_CHIP_COLS - 1) * SLEEP_CHIP_GAP)
         / SLEEP_CHIP_COLS;
+    const int row = i < SLEEP_CHIP_COLS ? 0 : 1;
+    const int col = i - row * SLEEP_CHIP_COLS;
     return (EpdRect){
-        .x = UI_MARGIN + i * (w + SLEEP_CHIP_GAP),
-        .y = y,
+        .x = UI_MARGIN + col * (w + SLEEP_CHIP_GAP),
+        .y = s_chip_y + row * (SLEEP_CHIP_H + SLEEP_CHIP_GAP),
         .width = w,
         .height = SLEEP_CHIP_H,
     };
@@ -93,16 +98,19 @@ static EpdRect sleep_chip_rect(int i, int y) {
 static sleep_geom_t sleep_geom(void) {
     const int wake_y = UI_CONTENT_TOP;
     const int chip_y = wake_y + UI_SEC_HEAD + 2 * UI_ROW_H_SM + UI_GAP;
-    const int lock_y = chip_y + SLEEP_CHIP_H + UI_SECTION_GAP;
+    const int chip_h = SLEEP_CHIP_ROWS * SLEEP_CHIP_H
+        + (SLEEP_CHIP_ROWS - 1) * SLEEP_CHIP_GAP;
+    const int lock_y = chip_y + chip_h + UI_SECTION_GAP;
     const int mode_y = lock_y + UI_SEC_HEAD;
+    s_chip_y = chip_y;
     return (sleep_geom_t){
         .wake_y = wake_y,
         .chip_y = chip_y,
         .lock_y = lock_y,
         .mode_y = mode_y,
         .desc_y = mode_y + UI_BTN_H + UI_SECTION_GAP,
-        .pickup = sleep_chip_rect(1, chip_y),
-        .eco = sleep_chip_rect(4, chip_y),
+        .pickup = sleep_chip_rect(1),
+        .eco = sleep_chip_rect(4),
         .try_btn = ui_bar_rect(0, 2),
         .read_btn = ui_bar_rect(1, 2),
     };
@@ -203,6 +211,7 @@ static void eco_chip_label(char* out, size_t cap) {
 }
 
 static void draw_wake_chips(uint8_t* framebuffer, int y) {
+    s_chip_y = y;
     const bool on[] = {
         true,
         sleep_pickup_on(),
@@ -210,14 +219,14 @@ static void draw_wake_chips(uint8_t* framebuffer, int y) {
         s_ui.pmu_ok && s_ui.wake_on_charge != 0,
         app_settings_eco() != APP_ECO_OFF,
     };
-    for (int i = 0; i < SLEEP_CHIP_COLS; i++) {
+    for (int i = 0; i < SLEEP_CHIP_COUNT; i++) {
         char eco_label[16];
         const char* label = k_chip_btn[i];
-        if (i == SLEEP_CHIP_COLS - 1) {
+        if (i == SLEEP_CHIP_COUNT - 1) {
             eco_chip_label(eco_label, sizeof(eco_label));
             label = eco_label;
         }
-        ui_draw_chip(framebuffer, sleep_chip_rect(i, y), label, on[i]);
+        ui_draw_chip(framebuffer, sleep_chip_rect(i), label, on[i]);
     }
 }
 
