@@ -12,14 +12,19 @@
 ## 决定
 
 服务端与前端都用 TypeScript：排版与绘制代码抽成一个共享包，跑在 **Canvas 2D** 上；
-浏览器里用 `<canvas>` 预览，服务器上用 `node-canvas`（cairo 后端）出帧。
+浏览器里用 `<canvas>` 预览，服务器上用 **`@napi-rs/canvas`**（Skia，预编译二进制）出帧。
+
+> 实现备注：最初写的是 `node-canvas`（cairo 后端）。改用 `@napi-rs/canvas` 的理由：它是预编译原生模块
+> （linux-x64-gnu / musl、darwin-arm64 都有），**不需要在服务器上装 cairo/pango 开发包**，也不需要
+> node-gyp 工具链；同时它实现的也是 Canvas 2D API，ADR 的核心理由（一份排版代码跑两端）不变。
+> 字体用 `GlobalFonts.registerFromPath()` 注册，与 node-canvas 的 `registerFont()` 语义一致。
 
 ## 为什么不是 Python + Pillow
 
 | 方案 | 好处 | 代价 |
 | --- | --- | --- |
 | Python + Pillow（备选） | 依赖最少、宿主测试最快、e-ink 排版生态成熟 | 排版只有服务端一份；网页预览要用 JS 另写一遍 → 两边必然「预览好看、推上去不同」 |
-| **TS + node-canvas（采纳）** | node-canvas 实现 Canvas 2D API，排版代码**一份跑两端**；前端编辑即所见 | 原生模块：装 `cairo/pango` 系依赖；中文要装 Noto CJK；抖动要自己写（约 20 行） |
+| **TS + Canvas 2D（采纳）** | 一份排版代码**跑两端**（node-canvas / `@napi-rs/canvas` 都实现 Canvas 2D）；前端编辑即所见 | 原生模块要预编译或编译器；中文要装 Noto CJK；抖动要自己写（约 20 行） |
 
 决定性因素是"共用一份排版代码"，它省掉的不只是代码量，而是**两套排版长期漂移**这一类维护债务。
 
@@ -35,8 +40,8 @@
 
 ## 什么时候推翻它
 
-- 服务器装不上 `node-canvas`（无预编译包 + 无 `cairo/pango` 权限）且短期无解 —— 换 Pillow，
-  同时接受前端预览降级为"服务端出图给前端看"。
+- 服务器装不上任何 Canvas 2D 原生模块（`@napi-rs/canvas` 无对应平台预编译包，且装不了 `node-canvas`
+  的 cairo/pango），且短期无解 —— 换 Pillow，同时接受前端预览降级为"服务端出图给前端看"。
 - 排版需求进化到需要真正的文本排版引擎（两端对齐、连字、复杂断行）—— 换无头 Chromium
   渲染 HTML，代价是内存与启动时间。
 - 若前端最终不用 Canvas 而改用 DOM/SVG 预览，则"共用一份代码"的前提消失，本 ADR 的核心
