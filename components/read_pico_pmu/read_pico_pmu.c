@@ -636,6 +636,51 @@ esp_err_t read_pico_pmu_poll(void) {
     return refresh_core(false);
 }
 
+esp_err_t pmu_wall_clock(uint32_t* unix_sec, bool* synced) {
+    if (unix_sec != NULL) *unix_sec = 0;
+    if (synced != NULL) *synced = false;
+    if (unix_sec == NULL || synced == NULL) return ESP_ERR_INVALID_ARG;
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    if (read_pico_pmu_cmd(PMU_CMD_TIME_GET, NULL, 0) != ESP_OK) return ESP_FAIL;
+    // 响应 8B：unix_seconds + millis + synced + rsvd。
+    // Response 8B: unix_seconds + millis + synced + rsvd.
+    if (s_last_plen < 7) return ESP_ERR_INVALID_RESPONSE;
+    const uint32_t sec = rd32(s_last_payload);
+    const bool ok = sec != 0 && s_last_payload[6] != 0;
+    // 快照跟着更新，其它页读到的时间与这一次一致。
+    // The snapshot follows, so other pages see the same reading.
+    s_snap.unix_sec = sec;
+    s_snap.time_synced = ok ? 1 : 0;
+    s_snap.time_ok = true;
+    *unix_sec = ok ? sec : 0;
+    *synced = ok;
+    return ESP_OK;
+}
+
+esp_err_t pmu_wall_clock_set(uint32_t unix_sec) {
+    // 2020-01-01 之前的时间视为无效，避免把 RTC 写回搜索不存在的状态。
+    // Anything before 2020-01-01 counts as invalid, so the RTC never gets a nonsense base.
+    if (unix_sec < 1577836800u) return ESP_ERR_INVALID_ARG;
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    // 漂移取自调用方刚读过的那次 TIME_GET：未对时的首次写入不带漂移，修正才报秒数。
+    // The drift comes from the TIME_GET the caller just made: a first write on an unsynced RTC
+    // has no drift, while a correction reports the seconds.
+    const bool had_time = s_snap.time_ok && s_snap.time_synced;
+    const int32_t drift = had_time ? (int32_t)(unix_sec - s_snap.unix_sec) : 0;
+    uint8_t payload[4];
+    wr32(payload, unix_sec);
+    esp_err_t err = read_pico_pmu_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
+    if (err != ESP_OK) return err;
+    s_snap.unix_sec = unix_sec;
+    s_snap.time_synced = 1;
+    s_snap.time_ok = true;
+    ESP_LOGI(
+        TAG, "rtc sync utc=%lu %s drift=%lds", (unsigned long)unix_sec,
+        had_time ? "correction" : "first", (long)drift
+    );
+    return ESP_OK;
+}
+
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus_handle, const read_pico_pmu_config_t* config) {
     memset(&s_snap, 0, sizeof(s_snap));
     if (config == NULL || bus_handle == NULL) return ESP_ERR_INVALID_ARG;

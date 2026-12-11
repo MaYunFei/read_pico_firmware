@@ -179,6 +179,83 @@ final class CanvasStateTests: XCTestCase {
                        "http://host/state")
     }
 
+    /* ---- 设备端时钟字体 / Device clock font ---- */
+
+    /// `/state` 里的 `clock_font` / `clock_font_ok` 必须能解出来，并在编码时用同一组键名。
+    /// `clock_font` / `clock_font_ok` in `/state` must decode, and encode back under the same keys.
+    func testStateParsesClockFontFields() async throws {
+        let body = Self.stateJSON.replacingOccurrences(
+            of: "\"frames\": 3",
+            with: "\"clock_font\": \"ChillDuanSansVF\", \"clock_font_ok\": true, \"frames\": 3"
+        )
+        StubURLProtocol.handler = { _ in (200, [:], Data(body.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertEqual(state.clockFont, "ChillDuanSansVF")
+        XCTAssertEqual(state.clockFontOK, true)
+        XCTAssertEqual(state.clockFontMatches(requested: "ChillDuanSansVF"), true)
+
+        let encoded = try JSONEncoder().encode(state)
+        let text = String(decoding: encoded, as: UTF8.self)
+        XCTAssertTrue(text.contains("\"clock_font\""))
+        XCTAssertTrue(text.contains("\"clock_font_ok\""))
+        let decoded = try JSONDecoder().decode(CanvasState.self, from: encoded)
+        XCTAssertEqual(decoded.clockFont, state.clockFont)
+        XCTAssertEqual(decoded.clockFontOK, state.clockFontOK)
+    }
+
+    /// 缺字体的设备、没请求字体、旧固件这三种情况都不能被当成一致。
+    /// A device without the font, no request at all and older firmware must never read as a match.
+    func testClockFontMismatchAndUnknownCases() async throws {
+        let missing = Self.stateJSON.replacingOccurrences(
+            of: "\"frames\": 3",
+            with: "\"clock_font\": \"ArialUnicode\", \"clock_font_ok\": false, \"frames\": 3"
+        )
+        StubURLProtocol.handler = { _ in (200, [:], Data(missing.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertEqual(state.clockFontMatches(requested: "ChillDuanSansVF"), false)
+        XCTAssertNil(state.clockFontMatches(requested: nil), "没请求字体就不判断 / no request, no verdict")
+        XCTAssertNil(state.clockFontMatches(requested: ""), "空字体名不判断 / an empty name is no request")
+
+        // 旧固件：两个字段都缺，无法判断。/ Older firmware: both fields absent, nothing to judge.
+        StubURLProtocol.handler = { _ in (200, [:], Data(Self.stateJSON.utf8)) }
+        let old = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertNil(old.clockFont)
+        XCTAssertNil(old.clockFontOK)
+        XCTAssertNil(old.clockFontMatches(requested: "ChillDuanSansVF"))
+    }
+
+    /// 名字对上了但设备报没命中：字形解析失败，仍是不一致。
+    /// The name matches but the device reports no hit: the glyphs failed to parse, still a mismatch.
+    func testMatchingNameWithoutHitIsMismatch() async throws {
+        let broken = Self.stateJSON.replacingOccurrences(
+            of: "\"frames\": 3",
+            with: "\"clock_font\": \"ChillDuanSansVF\", \"clock_font_ok\": false, \"frames\": 3"
+        )
+        StubURLProtocol.handler = { _ in (200, [:], Data(broken.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertEqual(state.clockFont, "ChillDuanSansVF")
+        XCTAssertEqual(state.clockFontOK, false)
+        XCTAssertEqual(state.clockFontMatches(requested: "ChillDuanSansVF"), false)
+    }
+
+    /// 时钟没在走时设备报空串：这是「未知」而不是不一致——帧刚落地、还没到下一轮 tick 解析字体，
+    /// 或此刻根本没有设备端时钟。判成不一致会让 CLI 第一次轮询就 exit 1、App 立刻红字。
+    /// 原名 testInactiveClockReportsEmptyFontAsMismatch；M17.1 起空串按未知处理。
+    /// An inactive clock reports an empty name, which is unknown rather than a mismatch: the frame
+    /// may have just landed before the next tick resolved the font, or no device clock is running.
+    /// Reading it as a mismatch made the CLI exit 1 on its first poll and the app show red text.
+    /// Formerly testInactiveClockReportsEmptyFontAsMismatch; empty counts as unknown since M17.1.
+    func testInactiveClockReportsEmptyFontAsUnknown() async throws {
+        let inactive = Self.stateJSON.replacingOccurrences(
+            of: "\"frames\": 3",
+            with: "\"clock_font\": \"\", \"clock_font_ok\": false, \"frames\": 3"
+        )
+        StubURLProtocol.handler = { _ in (200, [:], Data(inactive.utf8)) }
+        let state = try await StateClient(session: session).fetch(from: "host")
+        XCTAssertEqual(state.clockFont, "")
+        XCTAssertNil(state.clockFontMatches(requested: "ChillDuanSansVF"))
+    }
+
     /* ---- 朝向 / Orientation ---- */
 
     func testLandscapeStateParsesOrientation() async throws {

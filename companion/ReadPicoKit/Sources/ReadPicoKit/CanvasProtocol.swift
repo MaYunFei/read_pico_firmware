@@ -41,10 +41,15 @@ public enum CanvasProtocol {
     /// 多页组的页数（1–8）与当前页序号（1 基）。/ Multi-page set size (1–8) and 1-based page number.
     public static let pagesHeader = "X-Canvas-Pages"
     public static let pageHeader = "X-Canvas-Page"
+    /// 设备端时钟：`x,y,w,h,time_px,date_px,date_gap,utc[,font]`。
+    /// Device-side clock: `x,y,w,h,time_px,date_px,date_gap,utc[,font]`.
+    public static let clockHeader = "X-Canvas-Clock"
     /// 上传路径。/ Upload path.
     public static let path = "/image"
     /// 状态路径。/ Status path.
     public static let statePath = "/state"
+    /// 字体入库路径（`PUT`）。/ Font intake path (`PUT`).
+    public static let fontPath = "/fonts"
     /// mDNS 主机名；完整名为 readpico.local。/ mDNS host label; the full name is readpico.local.
     public static let mdnsHost = "readpico.local"
     /// 服务发现类型。/ Service discovery type.
@@ -121,6 +126,8 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
     case bitmapSize(Int)
     case pageRange(String)
     case imagePreparation(String)
+    case fontName(String)
+    case fontTooLarge(Int)
     case badStatus(Int, String)
     case transport(String)
     case stateDecoding(String)
@@ -137,6 +144,10 @@ public enum CanvasError: Error, Equatable, CustomStringConvertible {
             return "页码无效 / invalid page range: \(reason)"
         case .imagePreparation(let reason):
             return "图片转换失败 / image preparation failed: \(reason)"
+        case .fontName(let name):
+            return "字体名 \(name) 设备不接受：要一层名字，扩展名 .ttf 或 .otf / the device refuses the font name \(name): one flat name with a .ttf or .otf suffix"
+        case .fontTooLarge(let bytes):
+            return "字体 \(bytes) 字节，超过 \(FontStoreRules.maxBytes) 字节上限 / font too large: \(bytes) bytes"
         case .badStatus(let status, let body):
             return "设备返回 \(status) / device returned \(status): \(body)"
         case .transport(let reason):

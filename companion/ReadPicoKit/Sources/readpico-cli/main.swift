@@ -5,14 +5,16 @@
  * 中文：readpico-canvas 命令行。send 默认发 16 级灰阶 PNG，`--1bpp` 才走预抖动
  * 直传，`--persist` 请求设备重启后保留；dashboard 把 JSON 看板渲染成 16 级灰阶
  * PNG 后推送（`--1bpp` 改用黑白直传），schedule 用 launchd 定时跑 dashboard；
- * state 读设备状态，discover 用 mDNS 列设备。菜单栏 App 复用同一个 Kit。
+ * state 读设备状态，font 把本地 TTF 写进设备卡上 fonts/，discover 用 mDNS 列设备。
+ * 菜单栏 App 复用同一个 Kit。
  *
  * English: readpico-canvas command line. `send` sends a 16-level grayscale PNG by
  * default and only takes the pre-dithered direct frame with `--1bpp`; `--persist`
  * asks the device to keep the frame across reboots. `dashboard` renders and pushes a
  * JSON task board as a 16-level grayscale PNG (`--1bpp` switches to monochrome), and
- * `schedule` runs it on a launchd timer. `state` reads device status and `discover`
- * lists devices over mDNS; the menu bar app reuses the same kit.
+ * `schedule` runs it on a launchd timer. `state` reads device status, `font` writes a local
+ * TTF into the card's fonts/ and `discover` lists devices over mDNS; the menu bar app reuses
+ * the same kit.
  *
  * 冻结：不内置设备地址或凭据。
  * Frozen: No built-in device address or credentials.
@@ -35,6 +37,7 @@ struct ReadPicoCanvasCLI {
               readpico-canvas schedule status
               readpico-canvas schedule remove
               readpico-canvas state <设备地址或IP>
+              readpico-canvas font <设备地址或IP> <本地 TTF / local TTF> [--overwrite]
               readpico-canvas listen-sim <设备地址或IP> <book.readerbook> [--chapter <id>] [--step <秒>] [--no-seek] [--dry-run]
               readpico-canvas discover [秒数 / seconds]
 
@@ -91,6 +94,8 @@ struct ReadPicoCanvasCLI {
             ScheduleCommand.run(Array(arguments.dropFirst(2)))
         case "state" where arguments.count == 3:
             await state(host: arguments[2])
+        case "font" where arguments.count >= 4:
+            await FontCommand.run(Array(arguments.dropFirst(2)))
         case "listen-sim" where arguments.count >= 4:
             await ListenSimCommand.run(Array(arguments.dropFirst(2)))
         case "discover" where arguments.count == 2 || arguments.count == 3:

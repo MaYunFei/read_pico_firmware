@@ -134,6 +134,7 @@
 				CEC67A62D9520DBFFAD4F836 /* Sources */,
 				C3ADAE617C83A6C2B853C236 /* Frameworks */,
 				7F5FC004681D74FCFD9A2956 /* 打包虚拟设备 / Bundle virtual device */,
+				C2883DF7F81D05792A1EB3BC /* 打包时钟字体 / Bundle clock font */,
 			);
 			buildRules = (
 			);
@@ -203,6 +204,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "set -euo pipefail\nrepo_root=\"$SRCROOT/../..\"\nbash \"$repo_root/tools/run_listen_virtual_device.sh\" --build-only\nresources=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$resources\"\ncp \"$repo_root/build/virtual-device/listen_virtual_device\" \"$resources/listen_virtual_device\"\nchmod +x \"$resources/listen_virtual_device\"\n";
+		};
+		C2883DF7F81D05792A1EB3BC /* 打包时钟字体 / Bundle clock font */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "打包时钟字体 / Bundle clock font";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nrepo_root=\"$SRCROOT/../..\"\nresources=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$resources\"\ncp \"$repo_root/sdcard/fonts/ChillDuanSansVF.ttf\" \"$resources/ChillDuanSansVF.ttf\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

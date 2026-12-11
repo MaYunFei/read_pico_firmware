@@ -3,20 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布传输实现。经 read_pico_net 建立 AP 或 STA，开唯一的 HTTP 服务，
- * 提供 POST /image 与统一 GET /state，并把听书组件的章节与 WebSocket 路由
- * 挂到同一实例。图片正文交给 sink。mDNS 由网络组件注册。
+ * 提供 POST /image、统一 GET /state 与字体入库的 PUT /fonts，并把听书组件的章节与
+ * WebSocket 路由挂到同一实例。图片正文交给 sink；字体文件读写全部在
+ * read_pico_font_store 里，这里只转交请求。mDNS 由网络组件注册。
  *
  * English: Canvas transport implementation. Uses read_pico_net for AP or STA, opens
- * the single HTTP server that serves POST /image and the unified GET /state, and
- * hosts the listen component's chapter and WebSocket routes on the same instance.
- * Image bodies go to the sink. mDNS is registered by the networking component.
+ * the single HTTP server that serves POST /image, the unified GET /state and the font
+ * intake route PUT /fonts, and hosts the listen component's chapter and WebSocket
+ * routes on the same instance. Image bodies go to the sink; every font file operation
+ * belongs to read_pico_font_store and this file only forwards the request. mDNS is
+ * registered by the networking component.
  *
- * 冻结：不写 NVS 凭据；不访问文件系统或显示；单次正文不超过 2 MiB。
- * Frozen: Never writes credentials; no file system or display access; bodies stay <= 2 MiB.
+ * 冻结：不写 NVS 凭据；不访问显示；图片正文不超过 2 MiB。组件自己不碰文件系统——
+ * 卡上空间与字体写入都经 read_pico_font_store，且只在 /fonts 与 /state 上暴露。
+ * Frozen: Never writes credentials; no display access; image bodies stay <= 2 MiB. The
+ * component itself touches no file system: card space and font writes go through
+ * read_pico_font_store and appear only on /fonts and /state.
  */
 
 #include "read_pico_canvas.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -27,6 +34,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "read_pico_font_store.h"
 #include "read_pico_listen.h"
 
 static const char* TAG = "canvas";
@@ -169,6 +177,62 @@ static bool read_uint_header(
     return true;
 }
 
+// 设备端时钟头：`x,y,w,h,time_px,date_px,date_gap,utc[,font]`。
+// 缺省（无此头）时 present 为 false；格式或范围不对返回 false，调用方回 422。
+// Device-clock header: `x,y,w,h,time_px,date_px,date_gap,utc[,font]`.
+// Absence sets present=false; a bad shape or range returns false and the caller answers 422.
+static bool read_clock_header(
+    httpd_req_t* req,
+    read_pico_canvas_clock_t* out,
+    bool* present
+) {
+    *present = false;
+    size_t len = httpd_req_get_hdr_value_len(req, "X-Canvas-Clock");
+    if (len == 0) return true;
+    if (len >= 128) return false;
+    char buf[128] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Canvas-Clock", buf, sizeof(buf)) != ESP_OK) return false;
+
+    // 前 8 段是数字；第 9 段可有可无，有就是字体名。
+    // The first eight fields are numbers; a ninth, when present, is the font name.
+    long values[8];
+    const char* cursor = buf;
+    char* end = NULL;
+    for (int i = 0; i < 8; i++) {
+        values[i] = strtol(cursor, &end, 10);
+        if (end == cursor) return false;
+        if (i < 7) {
+            if (*end != ',') return false;
+            cursor = end + 1;
+        } else if (*end != '\0' && *end != ',') {
+            return false;
+        }
+    }
+    const char* font = *end == ',' ? end + 1 : "";
+    if (strlen(font) >= READ_PICO_CANVAS_FONT_MAX) return false;
+
+    if (values[0] < 0 || values[1] < 0 || values[2] <= 0 || values[3] <= 0) return false;
+    if (values[0] + values[2] > READ_PICO_CANVAS_LANDSCAPE_WIDTH) return false;
+    if (values[1] + values[3] > READ_PICO_CANVAS_LANDSCAPE_HEIGHT) return false;
+    if (values[4] < 8 || values[4] > 255) return false;
+    if (values[5] < 8 || values[5] > 255) return false;
+    if (values[6] < 0 || values[6] > 255) return false;
+    if (values[7] < 0) return false;
+
+    memset(out, 0, sizeof(*out));
+    out->x = (int)values[0];
+    out->y = (int)values[1];
+    out->width = (int)values[2];
+    out->height = (int)values[3];
+    out->time_px = (int)values[4];
+    out->date_px = (int)values[5];
+    out->date_gap = (int)values[6];
+    out->utc = (uint32_t)values[7];
+    if (*font != '\0') snprintf(out->font, sizeof(out->font), "%s", font);
+    *present = true;
+    return true;
+}
+
 static esp_err_t state_handler(httpd_req_t* req) {
     read_pico_canvas_status_t status;
     read_pico_canvas_get_status(&status);
@@ -222,6 +286,22 @@ static esp_err_t state_handler(httpd_req_t* req) {
     cJSON_AddNumberToObject(json, "last_ms", last_ms);
     cJSON_AddNumberToObject(json, "last_upload_ms", last_upload_ms);
     cJSON_AddNumberToObject(json, "uptime_ms", (double)(esp_timer_get_time() / 1000));
+    // 设备端时钟实际用的字体：发送端用它发现「卡上没有这个 TTF」，避免两侧字形悄悄不一致。
+    // The font the device clock actually uses; the sender compares it to catch a missing TTF
+    // before the two sides drift apart.
+    if (s_cfg.clock_font != NULL) {
+        const char* clock_font = "";
+        bool clock_font_ok = false;
+        s_cfg.clock_font(&clock_font, &clock_font_ok, s_cfg.sink_ctx);
+        cJSON_AddStringToObject(json, "clock_font", clock_font != NULL ? clock_font : "");
+        cJSON_AddBoolToObject(json, "clock_font_ok", clock_font_ok);
+    }
+    // 卡上空间：配套端上传字体前先看这两个数，无卡时为 0。
+    // Card space: the companion reads these before a font upload; both are 0 without a card.
+    uint64_t sd_total = 0, sd_free = 0;
+    (void)read_pico_font_store_space(&sd_total, &sd_free);
+    cJSON_AddNumberToObject(json, "sd_free", (double)sd_free);
+    cJSON_AddNumberToObject(json, "sd_total", (double)sd_total);
 
     // 无论当前显示图片还是正文，listen 对象都完整输出，播放端随时可读。
     // The listen object is always complete so the player can read it while an image is shown.
@@ -247,6 +327,17 @@ static esp_err_t state_handler(httpd_req_t* req) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = httpd_resp_sendstr(req, body);
     cJSON_free(body);
+    return err;
+}
+
+// 字体入库：路由与校验都在 read_pico_font_store，这里只转交请求，落盘后通知页面。
+// Font intake: the route and its checks live in read_pico_font_store; this only forwards
+// the request and tells the page once a font has landed.
+static esp_err_t font_handler(httpd_req_t* req) {
+    const esp_err_t err = read_pico_font_store_put(req);
+    if (err != ESP_OK || s_cfg.on_font_stored == NULL) return err;
+    char name[READ_PICO_FONT_STORE_NAME_MAX + 1];
+    if (read_pico_font_store_request_name(req, name)) s_cfg.on_font_stored(name);
     return err;
 }
 
@@ -338,6 +429,14 @@ static esp_err_t image_handler(httpd_req_t* req) {
         portEXIT_CRITICAL(&s_lock);
         return send_error(req, "400 Bad Request");
     }
+    // 设备端时钟头可选；格式不对直接 422，不进 sink。
+    // The device-clock header is optional; a malformed one answers 422 and never reaches the sink.
+    read_pico_canvas_clock_t clock;
+    bool has_clock = false;
+    if (!read_clock_header(req, &clock, &has_clock)) {
+        free(req_body);
+        return send_error(req, "422 Unprocessable Content");
+    }
     read_pico_canvas_frame_t frame = {
         .data = req_body,
         .len = got,
@@ -346,6 +445,7 @@ static esp_err_t image_handler(httpd_req_t* req) {
         .landscape = orient == FRAME_ORIENT_UNKNOWN ? page_land : orient == FRAME_ORIENT_LANDSCAPE,
         .page_index = page_number - 1,
         .page_count = page_count,
+        .clock = has_clock ? &clock : NULL,
     };
     read_pico_canvas_sink_result_t result = s_cfg.sink(&frame, s_cfg.sink_ctx);
     free(req_body);
@@ -427,9 +527,9 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
     httpd_config_t http = HTTPD_DEFAULT_CONFIG();
     http.stack_size = CANVAS_HTTP_STACK;
     http.server_port = READ_PICO_CANVAS_PORT;
-    // /image、/state 与听书挂载的 /listen/chapter、WS /listen 共用一个 server。
-    // /image, /state and the listen routes /listen/chapter and WS /listen share one server.
-    http.max_uri_handlers = 8;
+    // /image、/state、字体入库与听书挂载的 /listen/chapter、WS /listen 共用一个 server。
+    // /image, /state, font intake and the listen routes /listen/chapter and WS /listen share one server.
+    http.max_uri_handlers = 10;
     http.recv_wait_timeout = 5;
     http.lru_purge_enable = true;
     http.close_fn = read_pico_listen_http_close;
@@ -438,6 +538,7 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
     const httpd_uri_t routes[] = {
         { .uri = "/image", .method = HTTP_POST, .handler = image_handler },
         { .uri = "/state", .method = HTTP_GET, .handler = state_handler },
+        { .uri = "/fonts", .method = HTTP_PUT, .handler = font_handler },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]);

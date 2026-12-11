@@ -40,6 +40,12 @@ extern "C" {
 
 void rails_keepalive(void);
 void rails_idle_check(int64_t now_ms);
+/// 立刻给 HV 轨道下电，不等 8 s keepalive。只给「刷完这一块之后长时间没人用」的路径
+/// 用（设备端时钟的分钟刷新）；调用方必须确认没有待刷任务。
+/// Drop the HV rails right now instead of waiting out the 8 s keepalive. Only for a path that
+/// refreshes one block and then sits idle (the device clock's minute push); the caller must be
+/// sure nothing else is waiting to be presented.
+void display_rails_off_now(void);
 
 /// 大量文件I/O期间增加扫描预填，调用方离开时恢复。/ Increase scan prefill during bulk file I/O; caller restores on exit.
 void display_set_bulk_io(bool active);

@@ -456,7 +456,14 @@ struct DashboardEditorView: View {
 
     private var bottomBar: some View {
         HStack(spacing: 10) {
-            if let notice = editor.notice {
+            if let warning = upload.clockFontWarning {
+                // 设备端时钟字体缺失：红字提示，避免两侧字形悄悄不一致。
+                // The device clock font is missing: red text, so the two sides cannot drift silently.
+                Text(warning)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            } else if let notice = editor.notice {
                 Text(notice)
                     .font(.caption)
                     .foregroundStyle(.secondary)

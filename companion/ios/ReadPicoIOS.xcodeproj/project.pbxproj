@@ -13,8 +13,8 @@
 		4FCD07770A4FEFCE775214DD /* TasksTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF89A81E55E28CEF77726989 /* TasksTabView.swift */; };
 		5416C360F39C9FEA0A98234B /* ReadPicoKit in Frameworks */ = {isa = PBXBuildFile; productRef = EE8A964C4511E5CCAEDE7286 /* ReadPicoKit */; };
 		5D5CA391E18136E9F4D3E891 /* LibraryShelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */; };
+		6B680E864C7C6BD5288516A5 /* DeviceConnectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1EED2E6D8F16EF4CBC73E23 /* DeviceConnectionSheet.swift */; };
 		6E2F65242E78EFB1CDA097E5 /* ReadPicoIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */; };
-		9B8A7C6D5E4F30211A2B3C4D /* DeviceConnectionSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C7A9E1D4B2F8A6C5D0E7F91 /* DeviceConnectionSheet.swift */; };
 		CFD2DEC2BC2DBF19BC7333A4 /* AudiobookPlayerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFECBA7AC4336223B26F9595 /* AudiobookPlayerModel.swift */; };
 		E8E32F008587CF8A9CC92082 /* PlatformSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2912543F6E3EC1CAFA85A3D5 /* PlatformSupport.swift */; };
 		F32C0C6A815B41FA0C4EADFC /* CanvasUploadModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82514B668A746CC20FF3345A /* CanvasUploadModel.swift */; };
@@ -22,16 +22,16 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		1D21E42D44B549E2A6E52A48 /* ReadPicoIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ReadPicoIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1D21E42D44B549E2A6E52A48 /* ReadPicoIOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = ReadPicoIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		283E74014CB345D6B4F38078 /* CanvasTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasTabView.swift; sourceTree = "<group>"; };
 		2912543F6E3EC1CAFA85A3D5 /* PlatformSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformSupport.swift; sourceTree = "<group>"; };
 		2BA17F688C5F3FD3D523C76D /* LibraryShelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryShelfView.swift; sourceTree = "<group>"; };
 		2F373BBF60B188F66443D291 /* ReadPicoKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ReadPicoKit; path = ../ReadPicoKit; sourceTree = SOURCE_ROOT; };
 		37D104BB94463D7C16BB29AD /* DashboardEditorModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardEditorModel.swift; sourceTree = "<group>"; };
-		3C7A9E1D4B2F8A6C5D0E7F91 /* DeviceConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceConnectionSheet.swift; sourceTree = "<group>"; };
 		5CD85E43D2E643E5293FFA37 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
 		633F7780EF3ECFE468F26694 /* LibraryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModel.swift; sourceTree = "<group>"; };
 		82514B668A746CC20FF3345A /* CanvasUploadModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasUploadModel.swift; sourceTree = "<group>"; };
+		A1EED2E6D8F16EF4CBC73E23 /* DeviceConnectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceConnectionSheet.swift; sourceTree = "<group>"; };
 		BF89A81E55E28CEF77726989 /* TasksTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TasksTabView.swift; sourceTree = "<group>"; };
 		BFECBA7AC4336223B26F9595 /* AudiobookPlayerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookPlayerModel.swift; sourceTree = "<group>"; };
 		C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadPicoIOSApp.swift; sourceTree = "<group>"; };
@@ -63,7 +63,7 @@
 			isa = PBXGroup;
 			children = (
 				283E74014CB345D6B4F38078 /* CanvasTabView.swift */,
-				3C7A9E1D4B2F8A6C5D0E7F91 /* DeviceConnectionSheet.swift */,
+				A1EED2E6D8F16EF4CBC73E23 /* DeviceConnectionSheet.swift */,
 				C18C2CA427BB45912FEE1867 /* ReadPicoIOSApp.swift */,
 				BF89A81E55E28CEF77726989 /* TasksTabView.swift */,
 			);
@@ -118,6 +118,7 @@
 			buildPhases = (
 				B6A62EC2BBBDF2A44BC7F64C /* Sources */,
 				391F0ABAE59206B9B56F02B5 /* Frameworks */,
+				6531E82F4234A6E9D06A0355 /* 打包时钟字体 / Bundle clock font */,
 			);
 			buildRules = (
 			);
@@ -141,6 +142,7 @@
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					AC8D2525D1E0F1C54EB4C270 = {
+						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -167,6 +169,28 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		6531E82F4234A6E9D06A0355 /* 打包时钟字体 / Bundle clock font */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "打包时钟字体 / Bundle clock font";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nrepo_root=\"$SRCROOT/../..\"\nresources=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\nmkdir -p \"$resources\"\ncp \"$repo_root/sdcard/fonts/ChillDuanSansVF.ttf\" \"$resources/ChillDuanSansVF.ttf\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		B6A62EC2BBBDF2A44BC7F64C /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -176,7 +200,7 @@
 				27A152DF119306441635B60A /* CanvasTabView.swift in Sources */,
 				F32C0C6A815B41FA0C4EADFC /* CanvasUploadModel.swift in Sources */,
 				F40391A7D918DB7F969A824C /* DashboardEditorModel.swift in Sources */,
-				9B8A7C6D5E4F30211A2B3C4D /* DeviceConnectionSheet.swift in Sources */,
+				6B680E864C7C6BD5288516A5 /* DeviceConnectionSheet.swift in Sources */,
 				1C379B02A0034DBC0A3AD2C6 /* LibraryModel.swift in Sources */,
 				5D5CA391E18136E9F4D3E891 /* LibraryShelfView.swift in Sources */,
 				E8E32F008587CF8A9CC92082 /* PlatformSupport.swift in Sources */,
@@ -195,7 +219,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = J9UA5QS4A6;
+				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Support/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -339,7 +363,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = J9UA5QS4A6;
+				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Support/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;

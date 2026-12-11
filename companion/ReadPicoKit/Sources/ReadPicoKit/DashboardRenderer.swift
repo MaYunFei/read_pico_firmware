@@ -37,12 +37,25 @@ public struct DashboardRenderer {
         orientation: CanvasOrientation = .portrait,
         now: Date = Date(),
         calendar: Calendar = .current,
-        weather: DashboardWeather? = nil
+        weather: DashboardWeather? = nil,
+        clockFontURL: URL? = nil
     ) {
         self.orientation = orientation
         self.now = now
         self.calendar = calendar
         self.weather = weather
+        self.clockFontURL = clockFontURL
+        self.clockBaseFont = clockFontURL.flatMap(Self.loadClockFont)
+    }
+
+    /// 从 TTF 建一个基字重字体；读不到或不是有效字体时返回 nil，调用方回落到系统字体。
+    /// Build a base-weight font from a TTF; nil when the file cannot be read or is not a font,
+    /// so the caller falls back to the system font.
+    private static func loadClockFont(_ url: URL) -> CTFont? {
+        guard let data = try? Data(contentsOf: url),
+              let provider = CGDataProvider(data: data as CFData),
+              let graphics = CGFont(provider) else { return nil }
+        return CTFontCreateWithGraphicsFont(graphics, 12, nil, nil)
     }
 
     /// 按字号档位排版后的总页数，至少 1。
@@ -131,6 +144,13 @@ public struct DashboardRenderer {
     /// 本次取到的天气快照；nil 表示用看板里存的旧值。
     /// The weather snapshot of this run; nil means the values stored in the board are used.
     private let weather: DashboardWeather?
+    /// 设备端时钟的字体文件；nil 时用系统字体。两侧同一份 TTF 才画得出同一套字形。
+    /// Font file for the device-side clock; nil falls back to the system font. Both sides need
+    /// the same TTF to produce the same glyphs.
+    private let clockFontURL: URL?
+    /// 从字体文件建好的基字重字体，按文件只读一次。
+    /// The base font built from the file; the file is read once.
+    private let clockBaseFont: CTFont?
     var canvasWidth: Int { orientation.width }
     var canvasHeight: Int { orientation.height }
     private var margin: CGFloat { 44 }
@@ -1385,6 +1405,26 @@ public struct DashboardRenderer {
         context.restoreGState()
     }
 
+    /// 用自上而下的矩形铺一块纯色；坐标与正文排版一致。/ Flood a top-down rectangle with one color, using the layout's coordinates.
+    private func fillRect(
+        left: CGFloat,
+        top: CGFloat,
+        width: CGFloat,
+        height: CGFloat,
+        color: CGColor,
+        context: CGContext
+    ) {
+        context.saveGState()
+        context.setFillColor(color)
+        context.fill(CGRect(
+            x: left,
+            y: CGFloat(canvasHeight) - top - height,
+            width: width,
+            height: height
+        ))
+        context.restoreGState()
+    }
+
     private func fillRoundedRect(
         left: CGFloat,
         top: CGFloat,
@@ -1617,13 +1657,16 @@ public struct DashboardRenderer {
         var quoteSize = space.quoteSize
         var temperatureSize = space.temperatureSize
 
+        // 时间行按真正落笔的字体收宽度：注入了 TTF 时，用系统字体的量法会算出装不下的字号。
+        // The time line is measured with the font actually drawn: with an injected TTF the system
+        // font's widths would pick a size that cannot fit.
         while timeSize > space.minimumSize,
-              measureLine(time, font: clockFont(size: timeSize)) > space.leftWidth {
+              measureLine(time, font: clockBoardDisplayFont(size: timeSize)) > space.leftWidth {
             timeSize -= 2
         }
 
         for _ in 0..<400 {
-            let left = lineHeight(clockFont(size: timeSize))
+            let left = lineHeight(clockBoardDisplayFont(size: timeSize))
                 + lineHeight(font(size: space.dateSize))
                 + clockBoardWeatherHeight(temperatureSize: temperatureSize)
             let right = clockBoardQuoteHeight(quote, size: quoteSize) + clockBoardTasksHeight(plan)
@@ -1643,6 +1686,65 @@ public struct DashboardRenderer {
             break
         }
         return (timeSize, quoteSize, temperatureSize)
+    }
+
+    /// 定稿时钟面的字重；设备端用同一轴值，两侧字形才一致。
+    /// Weight of the finished clock face; the device uses the same axis value so both sides agree.
+    private static let clockBoardWeight = 700
+    /// 可变字体的 `wght` 轴标签 / the `wght` axis tag of a variable font.
+    private static let wghtTag = 0x77676874
+
+    /// 时钟面用的字体：注入了 TTF 就用它的 wght=700，否则用系统粗体。
+    /// 排版量仍取系统字体的行高，定稿几何因此不因换字体而移动，只有绘制换字面。
+    /// The clock face's font: the injected TTF at wght=700, or the system bold font without one.
+    /// Layout metrics stay on the system font so the settled geometry never moves; only drawing
+    /// switches faces.
+    private func clockBoardDisplayFont(size: CGFloat) -> CTFont {
+        guard let base = clockBaseFont else { return clockFont(size: size) }
+        let variation = [NSNumber(value: Self.wghtTag): NSNumber(value: Self.clockBoardWeight)]
+        let descriptor = CTFontDescriptorCreateWithAttributes(
+            [kCTFontVariationAttribute as String: variation] as CFDictionary
+        )
+        return CTFontCreateCopyWithAttributes(base, size, nil, descriptor)
+    }
+
+    /// 定稿两栏里时间行与日期行占的矩形及其字号；`--device-clock` 用它生成字段。
+    /// 设备按同一矩形与字号绘制，两侧字形才落在同一位置。
+    /// The rectangle and sizes the finished two-column layout gives the time and date lines;
+    /// `--device-clock` writes the fields from it. The device paints the same rectangle and
+    /// sizes, so both sides land on the same pixels. Nil outside the landscape clock board.
+    public func deviceClock(
+        _ document: DashboardDocument,
+        fontName: String? = nil
+    ) -> DashboardDeviceClock? {
+        guard orientation == .landscape, isClockBoard(document) else { return nil }
+        let space = ClockBoardLandscape.self
+        let time = DashboardClockBoard.clockText(now: now, calendar: calendar)
+        let quote = clockBoardQuote(document)
+        let plan = clockBoardTaskPlan(document)
+        let sizes = clockBoardSizes(time: time, quote: quote, plan: plan)
+        let timed = clockBoardDisplayFont(size: sizes.time)
+        let dateHeight = lineHeight(clockBoardDisplayFont(size: space.dateSize))
+        let leftTops = spaceAround([
+            lineHeight(timed),
+            dateHeight,
+            clockBoardWeatherHeight(temperatureSize: sizes.temperature),
+        ])
+        let top = leftTops[0].rounded(.down)
+        let bottom = (leftTops[1] + dateHeight).rounded(.up)
+        let gap = leftTops[1] - leftTops[0] - lineHeight(timed)
+        return DashboardDeviceClock(
+            rect: DashboardDeviceClock.Rect(
+                x: Int(space.margin),
+                y: Int(top),
+                width: Int(space.leftWidth),
+                height: max(Int(bottom - top), 1)
+            ),
+            timePx: max(Int(sizes.time.rounded()), 8),
+            datePx: max(Int(space.dateSize.rounded()), 8),
+            dateGap: max(Int(gap.rounded()), 0),
+            font: fontName
+        )
     }
 
     /// space-around：每段上下各半份空隙，段与段之间一整份。
@@ -1671,33 +1773,47 @@ public struct DashboardRenderer {
         let time = DashboardClockBoard.clockText(now: now, calendar: calendar)
         let date = DashboardClockBoard.dateLine(now: now, calendar: calendar)
         let sizes = clockBoardSizes(time: time, quote: quote, plan: plan)
-        let timeFont = clockFont(size: sizes.time)
+        let timeFont = clockBoardDisplayFont(size: sizes.time)
 
         let leftTops = spaceAround([
             lineHeight(timeFont),
-            lineHeight(font(size: space.dateSize)),
+            lineHeight(clockBoardDisplayFont(size: space.dateSize)),
             clockBoardWeatherHeight(temperatureSize: sizes.temperature),
         ])
-        _ = drawLineText(
-            time,
-            font: timeFont,
-            color: gray(0),
-            alignment: .left,
-            left: space.margin,
-            width: space.leftWidth,
-            top: leftTops[0],
-            context: context
-        )
-        _ = drawLineText(
-            date,
-            font: font(size: space.dateSize),
-            color: gray(0.38),
-            alignment: .left,
-            left: space.margin,
-            width: space.leftWidth,
-            top: leftTops[1],
-            context: context
-        )
+        // 有设备端时钟时，矩形整块留白：时间和日期由设备自己画，其余排版与定稿一致。
+        // With a device clock the rectangle is left blank: the device paints the time and date
+        // itself, and the rest of the layout stays the finished one.
+        if let clock = document.deviceClock {
+            fillRect(
+                left: CGFloat(clock.rect.x),
+                top: CGFloat(clock.rect.y),
+                width: CGFloat(clock.rect.width),
+                height: CGFloat(clock.rect.height),
+                color: gray(1),
+                context: context
+            )
+        } else {
+            _ = drawLineText(
+                time,
+                font: clockBoardDisplayFont(size: sizes.time),
+                color: gray(0),
+                alignment: .left,
+                left: space.margin,
+                width: space.leftWidth,
+                top: leftTops[0],
+                context: context
+            )
+            _ = drawLineText(
+                date,
+                font: clockBoardDisplayFont(size: space.dateSize),
+                color: gray(0.38),
+                alignment: .left,
+                left: space.margin,
+                width: space.leftWidth,
+                top: leftTops[1],
+                context: context
+            )
+        }
         drawClockBoardWeather(weather, temperatureSize: sizes.temperature, top: leftTops[2], context: context)
 
         let rightTops = spaceAround([

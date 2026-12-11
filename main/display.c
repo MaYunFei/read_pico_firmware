@@ -41,6 +41,13 @@ void rails_keepalive(void) {
     rails_deadline_ms = esp_timer_get_time() / 1000 + RAILS_IDLE_TIMEOUT_MS;
 }
 
+// 立刻下电：把到期时间清零，主循环不会再重复关一次。
+// Drop the rails now: clearing the deadline keeps the loop from powering off a second time.
+void display_rails_off_now(void) {
+    rails_deadline_ms = 0;
+    epd_poweroff();
+}
+
 void rails_idle_check(int64_t now_ms) {
     if (rails_deadline_ms != 0 && now_ms >= rails_deadline_ms) {
         rails_deadline_ms = 0;

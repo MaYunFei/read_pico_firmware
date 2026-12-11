@@ -151,6 +151,21 @@ esp_err_t read_pico_pmu_refresh(void);
 /// / Refresh STATUS / QUICK / event count only, for page polls.
 esp_err_t read_pico_pmu_poll(void);
 
+/// 读一次墙上时间（UTC 秒）与对时标志；不刷快照、不联网。
+/// 参考 QUICK_BATTERY 的轻量读：一次 TIME_GET，页面需要时才调。
+/// 未对时（RTC 从未校准）时 *synced 为 false，*unix_sec 为 0。
+/// Read the wall clock once (UTC seconds) plus its synced flag, without refreshing the
+/// snapshot. It follows the lightweight QUICK_BATTERY read: one TIME_GET, called only when a
+/// page needs it. An RTC that was never calibrated reports *synced false and *unix_sec 0.
+/// / Both output pointers must be non-NULL.
+esp_err_t pmu_wall_clock(uint32_t* unix_sec, bool* synced);
+/// 用 UTC 秒校准 CW32 的 RTC 基准，之后不依赖主机也能走时。
+/// 校准失败返回错误，调用方可继续用读到的时间显示。
+/// Calibrate the CW32 RTC base from UTC seconds, so time keeps running without the host.
+/// A failed calibration returns an error and the caller may keep showing the read time.
+/// / unix_sec must be after 2020-01-01.
+esp_err_t pmu_wall_clock_set(uint32_t unix_sec);
+
 esp_err_t read_pico_pmu_cmd(uint16_t code, const uint8_t* payload, uint8_t plen);
 /// 读出厂绑定的面板 VCOM。valid 则 *out_mv 为 500..2500，
 /// 未标定 / 旧固件 / 读失败一律 ESP_ERR_NOT_FOUND。

@@ -28,8 +28,8 @@ When unprovisioned or after a failed join the device can fall back to its hotspo
 服务只在「无线屏幕」页打开期间运行，离开页面即停止。该页同时提供画布与听书端点。
 The server runs only while the Wireless screen page is open and stops on exit. That page serves both the canvas and listen endpoints.
 
-「无线屏幕」页优先加入已保存的 WiFi（STA），未配网时回退设备热点（AP）；画布与听书都走同一套网络与端口，不再有单独的听书页。
-The Wireless screen page prefers the saved WiFi (STA) and falls back to the device hotspot (AP) when unprovisioned; canvas and listen share one network and port, with no separate Listen page.
+「无线屏幕」页优先加入已保存的 WiFi（STA），未配网时回退设备热点（AP）；画布与听书都走同一套网络与端口，不再有单独的听书页。该页另提供字体入库 `PUT /fonts`（见第 8 节），设备时钟因此能用上配套端刚推上去的那份 TTF。
+The Wireless screen page prefers the saved WiFi (STA) and falls back to the device hotspot (AP) when unprovisioned; canvas and listen share one network and port, with no separate Listen page. The same page serves font intake `PUT /fonts` (section 8), so the device clock can use the very TTF the companion just pushed.
 
 ### mDNS / 设备发现
 
@@ -109,6 +109,16 @@ A later frame without the header does not clear an already saved frame. If the p
 多页组里只有带 `X-Canvas-Persist: 1` 的那一页会被写入；专用分区只够一帧 4bpp 画面，所以重启后恢复的是该单页，而不是整组。需要整组在重启后仍在时，客户端须在开机后重新发送全部页。
 In a multi-page set only the page carrying `X-Canvas-Persist: 1` is written; the dedicated partition holds one 4bpp frame, so a reboot restores that single page rather than the whole set. Re-send the full set after boot when the set must survive a restart.
 
+分区里的帧头是 `RPCF` 格式，当前版本 2：版本 1 只有魔数、版本、宽高、格式、长度与 CRC（24 字节头）；版本 2 追加设备端时钟几何
+（矩形、`time_px`、`date_px`、`date_gap` 与字体名，68 字节头），帧数据紧随其后。升级前写入的版本 1 帧仍能加载，按「没有时钟几何」
+处理：设备不画时间，行为与升级前一致。版本 2 帧重启后按存下的几何继续走时，对时状态由设备自己读 RTC。
+The persisted header is the `RPCF` format, currently version 2: version 1 carries magic, version, size, format,
+length and CRC (a 24-byte header); version 2 appends the device-clock geometry (rectangle, `time_px`,
+`date_px`, `date_gap` and the font name, a 68-byte header) with the frame right after it. A version 1 frame
+written before the upgrade still loads and counts as having no clock geometry: the device paints no time,
+exactly as before. A version 2 frame keeps ticking after a reboot from the stored geometry, and the device
+reads the RTC itself for the clock-synced state.
+
 ### 多页 / Multi-page
 
 看板内容超出一屏时，配套端按页渲染成多张等大画面，用同一组头逐页发送：
@@ -145,6 +155,75 @@ The device caches the whole set page by page in PSRAM, up to 8 pages (about 416 
 单页组下左右滑动与 KEY1/KEY3 不翻页。状态视图底部提示当前页，例如 `第 2/3 页 · 左右滑动或 KEY1/KEY3 翻页。`
 With a single page, swipes and KEY1/KEY3 do not page. The status view shows the position, e.g. `第 2/3 页 · 左右滑动或 KEY1/KEY3 翻页。`
 
+### 设备端时钟 / Device-side clock
+
+横版看板的时间与日期可以由设备自己走：配套端在帧里把一块矩形留白，设备每分钟只刷新这块矩形，不再每分钟推一整帧。
+The landscape board's time and date can tick on the device itself: the companion leaves one rectangle blank in the frame and the device refreshes only that rectangle each minute, instead of pushing a whole frame per minute.
+
+请求可选带 `/ optional header on the request`:
+
+```
+X-Canvas-Clock: <x>,<y>,<w>,<h>,<time_px>,<date_px>,<date_gap>,<utc>[,<font>]
+```
+
+| 项 / Item | 规则 / Rule |
+| --- | --- |
+| `x,y,w,h` | 设备负责绘制的矩形，横版逻辑坐标；必须整块落在 1216×684 内 / the rectangle the device paints, in landscape logical coordinates; it must lie inside 1216x684 |
+| `time_px` | `HH:MM` 的像素高（8–255）/ pixel height of `HH:MM` (8–255) |
+| `date_px` | 日期行的像素高（8–255）/ pixel height of the date line (8–255) |
+| `date_gap` | 日期行与时间行底部之间的间距（0–255）/ gap between the time line's bottom and the date line (0–255) |
+| `utc` | 客户端渲染时刻的 UTC 秒；`0` 表示客户端不对时 / the client's render-time UTC second; `0` means the client does not set the clock |
+| `font` | 可选：板载字体名（不含扩展名）；缺省用当前阅读字体 / optional on-board font name without extension; the current reading font when absent |
+
+缺省（不带该头）时行为与 M16 完全一致：整页刷新，没有本地时钟。头部格式不合法返回 `422`。
+Without the header the M16 behaviour is unchanged: full-page refreshes and no local clock. A malformed header returns `422`.
+
+配套端把该矩形留白：帧里这块区域不画时间、日期与周几，其余排版不变。设备在同一矩形里画
+`HH:MM` 与 `YYYY 年 M 月 D 日 · 周X`，左对齐于 `x`，时间行基线是 `y + ceil(time_px × 字体升部比例)`，
+日期行顶边是「时间行高 + `date_gap`」；行高与升部比例都取自该字体的 hhea / OS2 表，两侧用同一份 TTF 与同一像素高，字形才是同一套。
+The companion leaves that rectangle blank: no time, date or weekday is painted there, and the rest of the layout is unchanged. The device paints `HH:MM` and `YYYY 年 M 月 D 日 · 周X` in the same rectangle,
+left-aligned at `x`, with the time baseline at `y + ceil(time_px × the font's ascent ratio)` and the date row top at "time row height + `date_gap`". The row height and the ascent ratio both come from that font's hhea / OS2 table, so the same TTF and the same pixel height give the same glyphs on both sides.
+
+时钟文字用该字体 `wght = 700`（可变字体轴），与 M16 定稿的粗体钟面一致。
+Clock text uses `wght = 700` on that font's variable axis, matching the bold clock face of the M16 design.
+
+设备行为 / Device behaviour:
+
+1. 时间取自 PMU RTC（UTC），设备按装置所在地东八区换算后显示；RTC 的 `synced` 为 0 时显示 `--:--` 与 `--`，不启动走时。
+   The time comes from the PMU RTC in UTC and the device shows it in the device's own zone, UTC+8; while the RTC reports `synced = 0` the device shows `--:--` and `--` and never starts ticking.
+2. `utc` 非 0 且与本机 RTC 相差超过 5 秒时，设备用 PMU 对时命令校准一次，然后照常走时。
+   When `utc` is non-zero and differs from the local RTC by more than five seconds the device calibrates once with the PMU time-sync command and then ticks as usual.
+3. 分钟变化只刷新该矩形（`MODE_DU`）；每 30 分钟与跨天各对该矩形做一次页模式定稿（均衡档是 GL16）。
+   A minute change refreshes only that rectangle (`MODE_DU`); every 30 minutes and at midnight the rectangle gets one page-mode settle (GL16 on the balanced profile).
+4. 竖版帧、状态视图、听书模式与翻页缓存里都没有时钟：只有当前显示的横版帧会画它。
+   Portrait frames, the status view, listen mode and the cached pages never carry the clock: only the landscape frame on screen paints it.
+5. 设备从不推理布局：矩形与字号只来自该头，配套端不给就整帧照旧。
+   The device never derives layout: the rectangle and sizes come only from this header, and without it the whole frame is used as before.
+
+配套端的看板 JSON 用同一份数据描述这条头，`readpico-canvas dashboard --device-clock` 会写下它：
+The companion's board JSON describes the header with the same numbers, and `readpico-canvas dashboard --device-clock` writes it:
+
+```json
+"device_clock": {
+  "rect": [44, 150, 530, 320],
+  "time_px": 206,
+  "date_px": 31,
+  "date_gap": 26,
+  "font": "ChillDuanSansVF"
+}
+```
+
+`font` 段写的是**设备侧**字体名：该 TTF 必须位于设备 TF 卡 `fonts/` 目录下（文件名去掉扩展名即字体名，例如
+`fonts/ChillDuanSansVF.ttf`）。卡上没有这个文件时设备回退到当前阅读字体，并把**实际使用**的字体名与是否命中
+写进 `GET /state` 的 `clock_font` / `clock_font_ok`，发送端据此发现两侧字形不一致；不带 `font` 段时设备用当前阅读字体，
+算作命中。配套端的 `--font <TTF>` / App 内置字体必须与设备卡上是同一份文件。
+The `font` field names a font **on the device**: that TTF must sit under the card's `fonts/` folder (the
+font name is its file name without the extension, e.g. `fonts/ChillDuanSansVF.ttf`). When the file is
+missing the device falls back to the current reading font and reports the font it **actually** used plus
+whether the request was met in `GET /state`'s `clock_font` / `clock_font_ok`, so the sender can catch the
+mismatch; without the field the device uses its current reading font and counts that as a match. The
+companion's `--font <TTF>` — and the app's bundled copy — must be the same file as the one on the card.
+
 ### 响应 / Responses
 
 | 状态 / Status | 含义 / Meaning |
@@ -155,7 +234,7 @@ With a single page, swipes and KEY1/KEY3 do not page. The status view shows the 
 | `411` | 缺少 Content-Length / missing Content-Length |
 | `413` | 超过 2 MiB / body too large |
 | `415` | 不是支持的图片类型 / unsupported media type |
-| `422` | 尺寸不对、1bpp 长度不对、解码失败或页头不合法 / wrong size, wrong 1bpp length, decode failure or invalid page headers |
+| `422` | 尺寸不对、1bpp 长度不对、解码失败、页头或 `X-Canvas-Clock` 不合法 / wrong size, wrong 1bpp length, decode failure or invalid page / clock headers |
 | `503` | 画布页未就绪 / canvas sink not ready |
 
 成功响应示例 / Example success response:
@@ -211,6 +290,10 @@ On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and 
 | `last_ms` | number | 最近一次处理毫秒数，含请求的持久化写入 / last processing duration in ms, including a requested persist |
 | `last_upload_ms` | number | 最近成功帧的设备开机毫秒数；0 表示没有 / device uptime ms of the last frame; 0 if none |
 | `uptime_ms` | number | 设备开机毫秒数 / device uptime in ms |
+| `clock_font` | string | 设备端时钟**实际**使用的字体名；未启用时钟为空串，旧固件没有该字段 / the font the device clock actually uses; empty while no clock runs, absent on older firmware |
+| `clock_font_ok` | bool | 请求的 `font` 是否在卡上命中；未启用时钟为 false / whether the requested `font` was found on the card; false while no clock runs |
+| `sd_free` | number | TF 卡剩余字节；无卡或旧固件没有该字段，按 0 处理 / free bytes on the TF card; absent without a card or on older firmware, read as 0 |
+| `sd_total` | number | TF 卡总字节；无卡或旧固件没有该字段，按 0 处理 / total bytes on the TF card; absent without a card or on older firmware, read as 0 |
 
 响应示例 / Example response:
 
@@ -219,8 +302,18 @@ On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and 
  "ssid":"Home","ip":"192.168.1.50","url":"http://192.168.1.50",
  "orientation":"portrait","width":684,"height":1216,"page_count":3,"page_index":1,
  "frames":3,"failures":0,
- "last_ms":238,"last_upload_ms":120000,"uptime_ms":500000}
+ "last_ms":238,"last_upload_ms":120000,"uptime_ms":500000,
+ "clock_font":"","clock_font_ok":false,"sd_free":15200000000,"sd_total":16000000000}
 ```
+
+发送端在指定了 `device_clock.font` / `--font` 时，应比对 `clock_font` 与请求的字体名：不一致说明卡上没有那份 TTF，
+时间会与看板其余部分字形不同。`clock_font` 为空串时无法判断——它可能是「此刻没有设备端时钟」，也可能是「帧刚落地、还没到下一轮 tick 解析字体」，两种都不是不一致；字段缺失（旧固件）或读不到状态同样不作判断。帧落地后的头几次轮询仍会看到上一帧的字体名，所以判定要重试，别拿第一次结果当结论。
+When a `device_clock.font` / `--font` was requested, the sender should compare `clock_font` with it: a
+mismatch means that TTF is not on the card and the time will not match the rest of the board. An empty
+`clock_font` cannot be judged — it may mean "no device clock right now", or "the frame just landed and the
+font is resolved on the next tick", and neither is a mismatch; a missing field (older firmware) or an
+unreadable state is also left unjudged. The first polls after a frame lands still see the previous frame's
+font name, so the verdict needs retries rather than the first answer.
 
 状态码 / Statuses:
 
@@ -476,3 +569,58 @@ readpico-canvas listen-sim <设备地址或IP> <book.readerbook> [--chapter <id>
 
 默认选第一个句子数 ≥ 2 的章节；`--step` 默认 2.0 秒；`--dry-run` 只打印章节、句数与 payload 字节数，不联网；`--no-seek` 收到 `tap` 只打印，不跳转。模拟器按句发送 `state`，并响应设备的 `tap` / `control`；Ctrl-C 断开 WebSocket，设备显示“已断开”。
 Defaults to the first chapter with at least two sentences; `--step` defaults to 2.0 seconds; `--dry-run` only prints the chapter, sentence count and payload size without using the network; `--no-seek` prints `tap` without seeking. The simulator sends `state` per sentence and reacts to device `tap` / `control`; Ctrl-C closes the WebSocket and the device shows disconnected.
+
+---
+
+## 8. 字体入库 / Font intake
+
+设备端时钟按配套端指定的字体名画时间（见 3 节的 `X-Canvas-Clock`），设备必须持有同一份 TTF 才能和看板的其余部分字形一致。设备停在「无线屏幕」页时，用 `PUT /fonts` 把字体直接写进 TF 卡的 `fonts/`，不必切到传书页。
+The device clock paints the time with the font name the companion names (see `X-Canvas-Clock` in section 3), so the device must hold the same TTF or the time will not match the rest of the board. While the device sits on the Wireless screen, `PUT /fonts` writes the font straight into the card's `fonts/`, with no need to open the transfer page.
+
+```
+PUT /fonts?name=<percent-encoded>&overwrite=1
+Content-Length: <字节数 / bytes>
+```
+
+| 参数 / Parameter | 必填 / Required | 含义 / Meaning |
+| --- | --- | --- |
+| `name` | 是 / yes | 百分号编码的文件名，扩展名 `.ttf` / `.otf`（大小写不敏感），≤ 120 字节 / percent-encoded file name with a `.ttf` / `.otf` suffix (case-insensitive), ≤ 120 bytes |
+| `overwrite` | 否 / no | `1` 才允许替换卡上同名文件 / only `1` replaces a same-named file on the card |
+
+正文是字体文件本身，不需要 `Content-Type`。成功时 `200`，响应正文：
+
+The body is the font file itself; no `Content-Type` is needed. Success answers `200` with:
+
+```json
+{"ok":true,"name":"SourceHanSans.ttf","bytes":16777216}
+```
+
+| 状态 / Status | 含义 / Meaning |
+| --- | --- |
+| `200` | 已写入 `fonts/<name>` / written to `fonts/<name>` |
+| `400` | 缺 `name`，或名字不合法（路径分隔符、`..`、前导点、控制字符、别的扩展名），或正文为空 / missing `name`, an illegal name (separator, `..`, leading dot, control byte, other suffix) or an empty body |
+| `403` | `Host` 不是设备自己的地址（跨站写入）/ the `Host` header is not the device's own address (cross-site write) |
+| `405` | 不是 `PUT` / not a `PUT` |
+| `408` | 正文接收超时，卡上未保存 / the body timed out; nothing is saved |
+| `409` | TF 卡不可用，同名文件已存在且没带 `overwrite=1`，或正在接收另一份字体 / no usable TF card, the name exists without `overwrite=1`, or another font is still being received |
+| `413` | 正文超过 32 MiB；响应体带 `limit` / body over 32 MiB; the body carries `limit` |
+| `507` | 卡上空间不足（响应体带 `needed` / `free`），或写入、改名失败 / not enough room (the body carries `needed` / `free`), or the write or rename failed |
+
+空间判断在接收正文之前：剩余字节必须 ≥ 正文 + 64 KiB 余量，否则直接 `507`，不再传。失败时不会留下 `.part` 或其它残留；同名覆盖走 `.upload-backup` 中转，旧文件在失败时会被挪回，所以 `fonts/` 里始终有一份可用字体。
+The space check happens before the body is received: free bytes must be at least the body plus a 64 KiB margin, otherwise the request answers `507` and nothing is transferred. A failure leaves no `.part` or other residue; replacing a name goes through an `.upload-backup` hop and the old file is moved back on failure, so `fonts/` always keeps one usable font.
+
+上传成功后设备在下一轮 tick 重扫字体目录；时钟正走时时只用一次矩形 DU 就能换上新字形，不必等下一次推送。
+After a successful upload the device rescans the font directory on its next tick; while the clock runs, one rectangle DU is enough to paint the new glyphs, with no need to wait for the next push.
+
+空间上限与目录：单份字体 ≤ 32 MiB，目录固定为 `/sdcard/fonts`（设备字体扫描的路径之一）。当前固件的字体扫描只认 `.ttf`，上传 `.otf` 会被存下来但不会出现在字体列表里。
+Limits and directory: one font is at most 32 MiB, and the directory is always `/sdcard/fonts`, one of the device font scan's paths. The current firmware font scan only accepts `.ttf`, so an uploaded `.otf` is stored but never listed.
+
+命令行 / CLI:
+
+```sh
+readpico-canvas font 192.168.1.50 SourceHanSans.ttf
+readpico-canvas font 192.168.1.50 SourceHanSans.ttf --overwrite
+```
+
+`font` 先读 `GET /state` 的 `sd_free` 判空间，不足时报「需要 X MB，卡上剩 Y MB」并退出；上传后轮询 `/state` 最多 5 秒直到 `clock_font` 变成该字体名，再打印 `clock_font` / `clock_font_ok` 与结论。设备没在走时钟时（例如停在状态页）`clock_font` 为空，此时只提示字体已在卡上。`--overwrite` 才允许替换同名文件。
+`font` reads `sd_free` from `GET /state` first and exits with “needs X MB, the card has Y MB” when it does not fit; after the upload it polls `/state` for up to 5 seconds until `clock_font` becomes that font name, then prints `clock_font` / `clock_font_ok` and a verdict. With no device clock running (for example on the status view) `clock_font` is empty, and the command only notes that the font is on the card. Only `--overwrite` replaces a same-named file.

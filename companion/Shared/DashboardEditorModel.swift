@@ -62,6 +62,7 @@ final class DashboardEditorModel: ObservableObject {
             hasStoredDocument = true
             scheduleSave()
             schedulePreview()
+            scheduleEditPush()
         }
     }
 
@@ -123,6 +124,8 @@ final class DashboardEditorModel: ObservableObject {
 
     private var saveTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
+    /// 编辑后的推送防抖任务 / debounced push after an edit.
+    private var pushTask: Task<Void, Never>?
     /// 上次推送时刻；iOS 不跑定时器，但开关变化要重置它。
     /// Last push instant; iOS runs no timer, but a switch change must still reset it.
     private var lastAutoPush = Date()
@@ -179,6 +182,7 @@ final class DashboardEditorModel: ObservableObject {
     deinit {
         saveTask?.cancel()
         previewTask?.cancel()
+        pushTask?.cancel()
         #if os(macOS)
         autoPushTimer?.invalidate()
         #endif
@@ -203,8 +207,7 @@ final class DashboardEditorModel: ObservableObject {
     /// 到点就发一次当前文档；开关关着或还没接出口时只推后计时。
     /// Send the current document once the interval elapsed; a closed switch or a missing
     /// outlet just pushes the clock forward.
-    private func autoPushTick() {
-        guard autoPushEnabled, let sink = autoPushSink else {
+    private func autoPushTick() {        guard autoPushEnabled, let sink = autoPushSink else {
             lastAutoPush = Date()
             return
         }
@@ -214,6 +217,25 @@ final class DashboardEditorModel: ObservableObject {
         sink(outputDocument())
     }
     #endif
+
+    /// 编辑后防抖推送：连续输入只推最后一次，任务改动就算一次「文档变化」。
+    /// 天气取数仍由发送侧按小时缓存，所以这个入口不会把请求频率顶上去。
+    /// Debounced push after an edit: a burst of typing pushes only the last state, and a task
+    /// edit counts as a document change. Weather stays on the send side's hourly cache, so this
+    /// entry never raises the request rate.
+    private func scheduleEditPush() {
+        #if os(macOS)
+        guard autoPushEnabled, autoPushSink != nil else { return }
+        pushTask?.cancel()
+        pushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            guard let self, let sink = self.autoPushSink else { return }
+            self.lastAutoPush = Date()
+            sink(self.outputDocument())
+        }
+        #endif
+    }
 
     /// 本地存档路径，显示在编辑器底栏 / local archive path shown in the editor footer.
     var storePath: String { storeURL.path }
@@ -280,7 +302,10 @@ final class DashboardEditorModel: ObservableObject {
             guard !Task.isCancelled else { return }
             let result = await Task.detached(priority: .userInitiated) {
                 Result {
-                    let renderer = DashboardRenderer(orientation: orientation)
+                    let renderer = DashboardRenderer(
+                        orientation: orientation,
+                        clockFontURL: DashboardClockResources.bundledFontURL
+                    )
                     let count = renderer.pageCount(output)
                     let page = min(max(requestedPage, 0), max(count - 1, 0))
                     let image = try renderer.renderImage(output, page: page, monochrome: monochrome)

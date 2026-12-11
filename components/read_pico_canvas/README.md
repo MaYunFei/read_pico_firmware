@@ -17,6 +17,8 @@ English: Canvas transport. Joins AP or STA through `read_pico_net`, serves `POST
 | 校验媒体类型、长度与 1bpp 尺寸 / Validate media type, length and 1bpp size | 展开 1bpp、写 framebuffer / Expand 1bpp or write the framebuffer |
 | 解析 `X-Canvas-Persist` 并原样交给 sink / Parse `X-Canvas-Persist` and pass it through | 持久化、访问文件系统或闪存分区 / Persist or touch file systems or flash partitions |
 | 校验可选的 `X-Canvas-Pages` / `X-Canvas-Page` 并写进帧 / Validate optional `X-Canvas-Pages` / `X-Canvas-Page` into the frame | 缓存多页、翻页或重绘 / Cache pages, page or redraw |
+| 校验可选的 `X-Canvas-Clock` 并写进帧 / Validate the optional `X-Canvas-Clock` into the frame | 画时钟文字或自己推布局 / Paint clock text or derive layout |
+| 经 `clock_font` 回调把时钟实际字体写进 `GET /state` / Report the clock font through the `clock_font` callback | 决定用哪个字体 / Choose the font |
 | `GET /state` 状态 JSON / `GET /state` status JSON | 访问显示 / Touch display |
 | 经 `page_state` 回调取本地页状态 / Read local page state through the `page_state` callback | 自己保存页状态 / Keep page state itself |
 | 状态快照与帧计数 / Status snapshot and frame counters | 注册 mDNS（由网络组件完成）/ Register mDNS (the networking component does) |
@@ -41,6 +43,10 @@ English: Canvas transport. Joins AP or STA through `read_pico_net`, serves `POST
 `image/x-readpico-1bpp` 必须是竖版 684 × 1216、行首对齐的 104576 字节；组件只校验长度，展开与旋转由 sink 完成。可选头 `X-Canvas-Persist: 1` 原样写进 `read_pico_canvas_frame_t.persist`。
 
 多页组用 `X-Canvas-Pages`（1–8）与 `X-Canvas-Page`（1 基）标注同一组帧；单页请求不带这两个头，行为与之前完全一致。页头不合法（缺一、越界或数量与页码矛盾）返回 `422`。成功的多页响应回显两个头。`GET /state` 的 `page_count` / `page_index` 由 cfg 的可选 `page_state` 回调提供，组件只做收敛。
+
+`X-Canvas-Clock: x,y,w,h,time_px,date_px,date_gap,utc[,font]` 是可选的设备端时钟头：矩形必须落在 1216×684 内，`time_px` / `date_px` 取 8–255，`date_gap` 取 0–255。合法时写进 `read_pico_canvas_frame_t.clock`，不带时为 `NULL`（整帧刷新），格式不合法返回 `422`。组件只保存这几个数，画不画、怎么画都由页面决定。
+
+`X-Canvas-Clock: x,y,w,h,time_px,date_px,date_gap,utc[,font]` is the optional device-clock header: the rectangle must lie inside 1216x684, `time_px` and `date_px` are 8–255 and `date_gap` is 0–255. A valid header lands in `read_pico_canvas_frame_t.clock`; without it the pointer is `NULL` (whole-frame refresh), and a malformed one returns `422`. The component keeps only those numbers; whether and how to paint is the page's business.
 `image/x-readpico-1bpp` must be a row-aligned portrait 684 × 1216 payload of 104576 bytes; the component checks the length only and the sink expands and rotates. The optional `X-Canvas-Persist: 1` header is copied into `read_pico_canvas_frame_t.persist`.
 
 A multi-page set marks its frames with `X-Canvas-Pages` (1–8) and `X-Canvas-Page` (1-based); a single-page request omits both and behaves exactly as before. Invalid page headers (one without the other, out of range, or a page beyond the count) return `422`. A successful multi-page response echoes both headers. The optional `page_state` callback in cfg supplies `page_count` / `page_index` for `GET /state`; the component only clamps them.
@@ -82,7 +88,8 @@ read_pico_canvas_stop();
 
 ## 冻结 / Frozen
 
-- 不访问显示、文件系统或闪存分区。/ No display, file system or flash partition access.
+- 不访问显示或闪存分区。/ No display or flash partition access.
+- 字体文件读写全在 `read_pico_font_store`；本组件只在 `/fonts` 转交请求、在 `/state` 报告卡上空间。/ Every font file operation belongs to `read_pico_font_store`; this component only forwards `/fonts` and reports card space on `/state`.
 - 不解码图片，不做缩放、抖动或 1bpp 展开。/ No image decoding, scaling, dithering or 1bpp expansion.
 - 不缓存多页、不翻页、不重绘；页缓存和翻页属于页面。/ No multi-page cache, paging or redraw; the page owns those.
 - 不写入或清除已保存的 WiFi 凭据。/ Never writes or clears saved WiFi credentials.

@@ -51,7 +51,10 @@ enum DashboardCommand {
             weather block's place is read too). --no-weather skips the fetch and uses the
             stored values. --save-weather writes this run's values back into the JSON so a
             later offline render has a fallback. Landscape plus a clock block renders the
-            finished two-column clock board as a single page.
+            finished two-column clock board as a single page. --device-clock hands the time and
+            date to the device: the rectangle is left blank and X-Canvas-Clock goes down with the
+            frame. --font names the TTF for the clock face; the same file on the device is what
+            makes the glyphs match.
 
             示例 / example:
               readpico-canvas dashboard readpico.local companion/examples/dashboard.json --preview /tmp/board.png
@@ -71,6 +74,8 @@ enum DashboardCommand {
         var previewPage = 1
         var landscape = false
         var clockBoard = false
+        var deviceClock = false
+        var fontPath: String?
         var cityName: String?
         var noWeather = false
         var saveWeather = false
@@ -90,6 +95,12 @@ enum DashboardCommand {
                 landscape = true
             case "--clock":
                 clockBoard = true
+            case "--device-clock":
+                deviceClock = true
+            case "--font":
+                index += 1
+                guard index < arguments.count else { usage() }
+                fontPath = arguments[index]
             case "--city":
                 index += 1
                 guard index < arguments.count else { usage() }
@@ -189,7 +200,32 @@ enum DashboardCommand {
             }
         }
 
-        let renderer = DashboardRenderer(orientation: orientation, weather: weather)
+        let renderer = DashboardRenderer(
+            orientation: orientation,
+            weather: weather,
+            clockFontURL: fontPath.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        )
+        // 设备端时钟：矩形与字号取自定稿版式，设备只按这些数画。
+        // Device clock: the rectangle and sizes come from the finished layout; the device paints
+        // only by those numbers.
+        if deviceClock {
+            let fontName = fontPath.map {
+                URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent
+            }
+            if let clock = renderer.deviceClock(document, fontName: fontName) {
+                document.deviceClock = clock
+                print(
+                    "设备时钟 / device clock: \(clock.rect.x),\(clock.rect.y) "
+                        + "\(clock.rect.width)x\(clock.rect.height) "
+                        + "\(clock.timePx)/\(clock.datePx)px + \(clock.dateGap)px"
+                )
+            } else {
+                print("设备时钟需要横版时钟看板 / device clock needs the landscape clock board")
+            }
+        }
+        let clockHeader = document.deviceClock?.headerValue(
+            utc: Int(Date().timeIntervalSince1970)
+        )
         let pageCount = renderer.pageCount(document, fontSize: fontSize)
 
         if let previewPath {
@@ -227,19 +263,25 @@ enum DashboardCommand {
                         to: host,
                         persist: persist,
                         pageCount: pageCount,
-                        page: page + 1
+                        page: page + 1,
+                        clock: clockHeader
                     )
                     : try await client.send(
                         image: payload,
                         to: host,
                         persist: persist,
                         pageCount: pageCount,
-                        page: page + 1
+                        page: page + 1,
+                        clock: clockHeader
                     )
                 lastBody = response.body.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             print("设备已接收 / device: \(lastBody)")
             if pageCount > 1 { print("共发送 \(pageCount) 页 / sent \(pageCount) pages") }
+            // 指定了时钟字体就要确认设备真的用上了；不一致时以非零码退出，脚本能发现。
+            // A named clock font must actually be in use on the device; a mismatch exits
+            // non-zero so scripts notice.
+            await ClockFontCheck.verify(host: host, requested: document.deviceClock?.font)
             exit(0)
         } catch {
             fail("\(error)")

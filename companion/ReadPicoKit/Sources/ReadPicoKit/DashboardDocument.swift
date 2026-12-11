@@ -34,6 +34,97 @@ public enum DashboardFontSize: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 设备端时钟：配套端把这块矩形留白，设备自己画时间与日期，每分钟只刷这一块。
+/// 矩形与字号都由配套端下发，设备不推导布局；字段与 docs/PROTOCOL.md 的 `X-Canvas-Clock` 一一对应。
+/// Device-side clock: the companion leaves this rectangle blank and the device paints the time
+/// and date there, refreshing only that rectangle each minute. The rectangle and the sizes come
+/// from the companion — the device never derives layout — and each field maps to one number in
+/// the `X-Canvas-Clock` header of docs/PROTOCOL.md.
+public struct DashboardDeviceClock: Codable, Equatable, Sendable {
+    /// 设备绘制的矩形（横版逻辑坐标）/ the rectangle the device paints, in landscape logical coordinates.
+    public struct Rect: Codable, Equatable, Sendable {
+        /// 左边界 / left edge.
+        public var x: Int
+        /// 上边界 / top edge.
+        public var y: Int
+        /// 宽度 / width.
+        public var width: Int
+        /// 高度 / height.
+        public var height: Int
+
+        public init(x: Int, y: Int, width: Int, height: Int) {
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+
+        /// JSON 里是四元数组 `[x, y, w, h]`。/ The JSON form is the four-element array `[x, y, w, h]`.
+        public init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            x = try container.decode(Int.self)
+            y = try container.decode(Int.self)
+            width = try container.decode(Int.self)
+            height = try container.decode(Int.self)
+        }
+
+        /// 编码回四元数组 / encodes back to the four-element array.
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(x)
+            try container.encode(y)
+            try container.encode(width)
+            try container.encode(height)
+        }
+    }
+
+    /// 设备绘制区域 / the region the device paints.
+    public var rect: Rect
+    /// `HH:MM` 的像素高 / pixel height of `HH:MM`.
+    public var timePx: Int
+    /// 日期行的像素高 / pixel height of the date line.
+    public var datePx: Int
+    /// 日期行与时间行底部之间的间距 / gap between the time line's bottom and the date line.
+    public var dateGap: Int
+    /// 可选：板载字体名（不含扩展名），缺省用当前阅读字体。
+    /// Optional on-board font name without its extension; the current reading font when absent.
+    public var font: String?
+
+    public init(
+        rect: Rect,
+        timePx: Int,
+        datePx: Int,
+        dateGap: Int,
+        font: String? = nil
+    ) {
+        self.rect = rect
+        self.timePx = timePx
+        self.datePx = datePx
+        self.dateGap = dateGap
+        self.font = font
+    }
+
+    /// 字段名与 docs/PROTOCOL.md 一致（下划线命名）。
+    /// Field names follow docs/PROTOCOL.md's snake_case spelling.
+    enum CodingKeys: String, CodingKey {
+        case rect, font
+        case timePx = "time_px"
+        case datePx = "date_px"
+        case dateGap = "date_gap"
+    }
+
+    /// 设备头部里的字段串：`x,y,w,h,time_px,date_px,date_gap,utc[,font]`。
+    /// `utc` 是本次渲染的 UTC 秒，`0` 表示不对时。
+    /// The header field string `x,y,w,h,time_px,date_px,date_gap,utc[,font]`, where `utc` is this
+    /// render's UTC second and `0` means no clock sync.
+    public func headerValue(utc: Int = 0) -> String {
+        var value = "\(rect.x),\(rect.y),\(rect.width),\(rect.height),"
+            + "\(timePx),\(datePx),\(dateGap),\(max(utc, 0))"
+        if let font, !font.isEmpty { value += ",\(font)" }
+        return value
+    }
+}
+
 /// 看板文档 / a dashboard document.
 public struct DashboardDocument: Codable, Equatable, Sendable {
     /// 标题，显示在最上方 / title shown at the top.
@@ -48,6 +139,10 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
     public var fontSize: DashboardFontSize
     /// 区块顺序 / blocks in display order.
     public var blocks: [Block]
+    /// 设备端时钟；存在时配套端把它的矩形留白，由设备自己画时间与日期。
+    /// Device-side clock; when present the companion leaves its rectangle blank and the device
+    /// paints the time and date itself.
+    public var deviceClock: DashboardDeviceClock?
 
     public init(
         title: String,
@@ -55,7 +150,8 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         updated: String? = nil,
         footer: String? = nil,
         fontSize: DashboardFontSize = .standard,
-        blocks: [Block] = []
+        blocks: [Block] = [],
+        deviceClock: DashboardDeviceClock? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -63,6 +159,7 @@ public struct DashboardDocument: Codable, Equatable, Sendable {
         self.footer = footer
         self.fontSize = fontSize
         self.blocks = blocks
+        self.deviceClock = deviceClock
     }
 
     /// 区块类型 / block kinds.
@@ -236,6 +333,7 @@ extension DashboardDocument {
     enum CodingKeys: String, CodingKey {
         case title, subtitle, updated, footer, blocks
         case fontSize = "font_size"
+        case deviceClock = "device_clock"
     }
 
     public init(from decoder: Decoder) throws {
@@ -246,6 +344,9 @@ extension DashboardDocument {
         footer = try container.decodeIfPresent(String.self, forKey: .footer)
         fontSize = try container.decodeIfPresent(DashboardFontSize.self, forKey: .fontSize) ?? .standard
         blocks = try container.decodeIfPresent([Block].self, forKey: .blocks) ?? []
+        // 缺省或字段不合法都当作没有设备时钟：旧 JSON 照旧整页推送。
+        // Absent or malformed means no device clock, so an older JSON keeps the full-page path.
+        deviceClock = try? container.decodeIfPresent(DashboardDeviceClock.self, forKey: .deviceClock)
     }
 }
 

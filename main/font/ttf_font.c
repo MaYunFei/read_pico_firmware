@@ -50,6 +50,11 @@ static void ttf_free(void* ptr, void* userdata) {
 /* ---- 调参 / Tunables ---- */
 // 光栅化位图 LRU 上限，PSRAM。/ Raster bitmap LRU cap, PSRAM.
 #define TTF_CACHE_LIMIT (1536 * 1024)
+// 字号像素高的上下限：上限要容得下看板钟面（206 px），过低会把时间画小。
+// Pixel-height bounds; the upper one must hold the board's clock face (206 px), or the time
+// comes out smaller than the layout expects.
+#define TTF_PX_MIN 12
+#define TTF_PX_MAX 256
 // 哈希桶数。/ Hash buckets.
 #define TTF_CACHE_BUCKETS 256
 // 两档字号的像素高，对齐 ui_kit 正文/标题。/ Small/large px, matches ui_kit body/title.
@@ -1557,8 +1562,8 @@ static int size_to_px(int size) {
 }
 
 static int clamp_px(int pixel_height) {
-    if (pixel_height < 12) return 12;
-    if (pixel_height > 120) return 120;
+    if (pixel_height < TTF_PX_MIN) return TTF_PX_MIN;
+    if (pixel_height > TTF_PX_MAX) return TTF_PX_MAX;
     return pixel_height;
 }
 

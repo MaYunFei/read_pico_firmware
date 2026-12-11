@@ -95,6 +95,18 @@ targets:
         # No team is needed for the simulator; pick a personal team in Xcode for a device.
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
+    # 时钟字体：与设备同一份 TTF；打进 App 包，渲染与设备逐字一致。
+    # Clock font: the same TTF the device reads, bundled so rendering matches glyph for glyph.
+    postBuildScripts:
+      - name: 打包时钟字体 / Bundle clock font
+        shell: /bin/bash
+        script: |
+          set -euo pipefail
+          repo_root="$SRCROOT/../.."
+          resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          mkdir -p "$resources"
+          cp "$repo_root/sdcard/fonts/ChillDuanSansVF.ttf" "$resources/ChillDuanSansVF.ttf"
+        basedOnDependencyAnalysis: false
 
 schemes:
   ReadPicoIOS:

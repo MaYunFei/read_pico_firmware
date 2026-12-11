@@ -74,7 +74,10 @@ struct MainWindowView: View {
         .onAppear {
             editor.autoPushSink = { [weak canvas, weak editor] document in
                 guard let canvas, let editor else { return }
-                canvas.sendDashboardDocument(
+                // 指纹没变就不发帧：任务改过就推，只到点而内容一样就空过。
+                // No frame when the fingerprint is unchanged: an edit pushes, an elapsed
+                // interval alone does not.
+                canvas.pushDashboardDocumentIfChanged(
                     document,
                     bitmap: editor.useMono1bpp,
                     orientation: editor.orientation,

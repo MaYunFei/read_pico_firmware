@@ -75,6 +75,12 @@ final class CanvasUploadModel: ObservableObject {
         let pages: [PreparedPage]
         /// 设备只接受 PNG 时的整组回退负载 / all-page fallback used when the device only accepts PNG.
         let fallbackPNG: (@Sendable () throws -> [Data])?
+        /// 设备端时钟头；nil 表示这一帧没有本地时钟。
+        /// Device-clock header; nil means this frame has no local clock.
+        var clock: String? = nil
+        /// 本次要求的时钟字体名；nil 表示没有指定（用设备当前阅读字体）。
+        /// The clock font asked for; nil means the device's current reading font was used.
+        var clockFont: String? = nil
     }
 
     private static let hostKey = "canvas.deviceHost"
@@ -93,6 +99,10 @@ final class CanvasUploadModel: ObservableObject {
     @Published private(set) var stateError: String?
     /// 是否正在请求状态 / whether a status request is in flight.
     @Published private(set) var isProbing = false
+    /// 设备端时钟字体与请求不一致时的提示；nil 表示一致、没请求或无法判断。
+    /// Warning for a device clock font that differs from the request; nil when it matches, when
+    /// none was requested or when it cannot be judged.
+    @Published private(set) var clockFontWarning: String?
     /// 发送时请求设备重启后保留这一帧 / ask the device to keep sent frames across reboots.
     @Published var persist: Bool {
         didSet { UserDefaults.standard.set(persist, forKey: Self.persistKey) }
@@ -121,6 +131,11 @@ final class CanvasUploadModel: ObservableObject {
     private let client: CanvasClient
     private let stateClient: StateClient
     private var sendTask: Task<Void, Never>?
+    /// 上一帧真正发出去的内容指纹；用来跳过没有变化的定时推送。
+    /// Fingerprint of the last frame actually sent; scheduled pushes use it to skip a no-op.
+    private var lastPushedFingerprint: String?
+    /// 正在判断「要不要推」，等待期间也算忙。/ Deciding whether to push; the wait counts as busy.
+    private var isCheckingPush = false
     private var iconResetTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
@@ -288,48 +303,143 @@ final class CanvasUploadModel: ObservableObject {
         orientation: CanvasOrientation = .portrait,
         source: String
     ) {
-        var stamped = document
-        if stamped.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
-            stamped.updated = DashboardDocument.timestamp()
-        }
-        let output = stamped
+        let output = Self.stamped(document)
         let canvas = deviceState?.canvasOrientation ?? orientation
         upload(source: source) {
-            // 时钟看板先取一次天气，失败就用文档里存的上一次值；预览不走这条路。
-            // A clock board fetches the weather first and falls back to the stored values on
-            // failure; the in-app preview never takes this path.
             let weather = await Self.fetchWeather(for: output)
-            let renderer = DashboardRenderer(orientation: canvas, weather: weather)
-            let pages = renderer.pageCount(output)
-            guard pages <= CanvasProtocol.maxPages else {
-                throw CanvasError.pageRange(
-                    "看板需要 \(pages) 页，设备最多 \(CanvasProtocol.maxPages) 页 / board needs \(pages) pages, device limit \(CanvasProtocol.maxPages)"
-                )
-            }
-            if bitmap {
-                return PreparedUpload(
-                    pages: try (0..<pages).map { page in
-                        PreparedPage(payload: try renderer.renderBitmap(output, page: page), isBitmap: true)
-                    },
-                    fallbackPNG: {
-                        try (0..<pages).map { page in
-                            try renderer.renderPNG(output, page: page)
-                        }
-                    }
-                )
-            }
-            return PreparedUpload(
-                pages: try (0..<pages).map { page in
-                    PreparedPage(payload: try renderer.renderPNG(output, page: page), isBitmap: false)
-                },
-                fallbackPNG: nil
+            return try Self.dashboardUpload(
+                document: output,
+                bitmap: bitmap,
+                canvas: canvas,
+                weather: weather
             )
         }
     }
 
+    /// 只在看板变了才发一帧：内容（去掉 `updated` 的文档）加上天气快照相同就跳过。
+    /// 定时推送靠它做到「任务改过才推、天气一小时才取一次」。
+    /// Push a frame only when the board changed: identical content (the document without
+    /// `updated`) plus an identical weather snapshot skips the upload. That is what lets a
+    /// scheduled push mean "tasks edited" and weather "at most once an hour".
+    func pushDashboardDocumentIfChanged(
+        _ document: DashboardDocument,
+        bitmap: Bool,
+        orientation: CanvasOrientation = .portrait,
+        source: String
+    ) {
+        guard !isBusy else { return }
+        let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            fail("先填写设备 IP，在设备「画布」页可以看到")
+            return
+        }
+        let output = Self.stamped(document)
+        let canvas = deviceState?.canvasOrientation ?? orientation
+        // 取天气的等待期间也算忙，否则连续两次编辑会各起一帧。
+        // The weather wait counts as busy, so two edits in a row cannot each start a frame.
+        isCheckingPush = true
+        sendTask = Task { [weak self] in
+            let weather = await Self.fetchWeather(for: output)
+            let fingerprint = Self.fingerprint(output, weather: weather)
+            guard let self else { return }
+            self.isCheckingPush = false
+            guard !Task.isCancelled else { return }
+            guard self.lastPushedFingerprint != fingerprint else { return }
+            self.lastPushedFingerprint = fingerprint
+            self.sendTask = nil
+            self.startUpload(target: target, source: source, clockOverride: nil) {
+                try Self.dashboardUpload(
+                    document: output,
+                    bitmap: bitmap,
+                    canvas: canvas,
+                    weather: weather
+                )
+            }
+        }
+    }
+
+    /// 补上 `updated`，再交给渲染与指纹。/ Stamp `updated` before rendering and fingerprinting.
+    nonisolated private static func stamped(_ document: DashboardDocument) -> DashboardDocument {
+        var output = document
+        if output.updated?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            output.updated = DashboardDocument.timestamp()
+        }
+        return output
+    }
+
+    /// 看板的内容指纹：去掉 `updated` 的文档加上天气快照的四个可见值。
+    /// The board's content fingerprint: the document without `updated`, plus the four visible
+    /// weather values of the snapshot.
+    nonisolated private static func fingerprint(
+        _ document: DashboardDocument,
+        weather: DashboardWeather?
+    ) -> String {
+        var output = document
+        output.updated = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let body = (try? encoder.encode(output))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let values = weather.map {
+            "\($0.place)|\($0.summary)|\($0.temperatureText)|\($0.rangeText)"
+        } ?? "-"
+        return body + "#" + values
+    }
+
+    /// 看板的一整组页：发送与定时推送共用的唯一渲染路径。
+    /// The board's whole page set: the one render path shared by sending and scheduled pushes.
+    nonisolated private static func dashboardUpload(
+        document: DashboardDocument,
+        bitmap: Bool,
+        canvas: CanvasOrientation,
+        weather: DashboardWeather?
+    ) throws -> PreparedUpload {
+        let renderer = DashboardRenderer(
+            orientation: canvas,
+            weather: weather,
+            clockFontURL: DashboardClockResources.bundledFontURL
+        )
+        // 设备端时钟只在横版有意义：竖版帧没有这个矩形，头部也就不发。
+        // A device clock only makes sense in landscape: a portrait frame has no such rectangle,
+        // so the header is not sent there.
+        let clock = canvas == .landscape
+            ? document.deviceClock?.headerValue(utc: Int(Date().timeIntervalSince1970))
+            : nil
+        let pages = renderer.pageCount(document)
+        guard pages <= CanvasProtocol.maxPages else {
+            throw CanvasError.pageRange(
+                "看板需要 \(pages) 页，设备最多 \(CanvasProtocol.maxPages) 页 / board needs \(pages) pages, device limit \(CanvasProtocol.maxPages)"
+            )
+        }
+        if bitmap {
+            return PreparedUpload(
+                pages: try (0..<pages).map { page in
+                    PreparedPage(payload: try renderer.renderBitmap(document, page: page), isBitmap: true)
+                },
+                fallbackPNG: {
+                    try (0..<pages).map { page in
+                        try renderer.renderPNG(document, page: page)
+                    }
+                },
+                clock: clock,
+                clockFont: clock == nil ? nil : document.deviceClock?.font
+            )
+        }
+        return PreparedUpload(
+            pages: try (0..<pages).map { page in
+                PreparedPage(payload: try renderer.renderPNG(document, page: page), isBitmap: false)
+            },
+            fallbackPNG: nil,
+            clock: clock,
+            clockFont: clock == nil ? nil : document.deviceClock?.font
+        )
+    }
+
     /// 时钟看板的天气：只有文档里有 clock 区块才联网，其它看板一次请求也不发。
+    /// 1 小时内复用同一份快照：定时推送不再等于定时取数。
     /// Clock-board weather: only a document with a clock block goes online; any other board
-    /// sends no request at all.
+    /// sends no request at all. A snapshot is reused for an hour, so a scheduled push no
+    /// longer means a scheduled fetch.
     nonisolated private static func fetchWeather(for document: DashboardDocument) async -> DashboardWeather? {
         guard document.blocks.contains(where: {
             $0.type.lowercased() == DashboardDocument.Kind.clock.rawValue
@@ -337,7 +447,7 @@ final class CanvasUploadModel: ObservableObject {
             return nil
         }
         let name = document.weatherBlock?.place ?? WeatherCity.defaultCity.name
-        return await WeatherService().current(city: WeatherCity.named(name))
+        return await WeatherSnapshotCache.shared.current(city: WeatherCity.named(name))
     }
 
     /// 发送内存里的图片数据，拖拽入口用；图片永远是单页。/ Send in-memory image data; images are always one page.
@@ -428,15 +538,63 @@ final class CanvasUploadModel: ObservableObject {
     }
 
     /// 已通过忙碌检查的发送流程 / the send flow once the busy check has passed.
+    /// 发送后核对设备端时钟实际用的字体；设备没报字段或读不到状态就不判断，避免误报。
+    /// Verify the font the device clock really uses after a send. Nothing is reported when the
+    /// device names no font or the state cannot be read, so a warning never fires by accident.
+    /// 一致立刻算数；不一致要等重试耗尽才算，因为帧刚落地的第一轮轮询里设备还在报上一帧的字体名。
+    /// A match counts at once; a mismatch counts only after the retries, because the first poll right
+    /// after a frame lands still sees the previous frame's font name before the next tick resolves it.
+    private func verifyClockFont(requested: String?) async {
+        guard let requested, !requested.isEmpty else {
+            clockFontWarning = nil
+            return
+        }
+        let target = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        // 帧到达后设备要到下一轮 tick 才解析字体，重试几次再下结论。
+        // The device resolves the font on its next tick, so retry a few times before concluding.
+        var mismatch: CanvasState?
+        for attempt in 0..<4 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 300_000_000) }
+            guard let state = try? await stateClient.fetch(from: target) else { continue }
+            guard let matched = state.clockFontMatches(requested: requested) else { continue }
+            if matched {
+                clockFontWarning = nil
+                return
+            }
+            mismatch = state
+        }
+        // 重试耗尽：只有真看到过「不一致」才报红字，用最后一次看到的实际字体；
+        // 全程没有结论（没在走时钟、帧还没解析字体、读不到状态）就不报，也不把上一次的红字留在界面上。
+        // Retries exhausted: red text only when a mismatch was really seen, quoting the last real
+        // font; with no verdict at all (no clock running, the font not resolved yet, an unreadable
+        // state) nothing is shown, and the previous warning is dropped too.
+        clockFontWarning = mismatch.map {
+            "设备没有时钟字体 \(requested)（现在用 \($0.clockFont ?? "")），时间与看板字形不一致"
+        }
+    }
+
     private func startUpload(
         target: String,
         source: String,
+        prepare: @escaping @Sendable () async throws -> PreparedUpload
+    ) {
+        startUpload(target: target, source: source, clockOverride: nil, prepare: prepare)
+    }
+
+    /// 同一条发送流程，额外把设备端时钟头带给每一页。
+    /// The same send flow, carrying the device-clock header on every page.
+    private func startUpload(
+        target: String,
+        source: String,
+        clockOverride: String?,
         prepare: @escaping @Sendable () async throws -> PreparedUpload
     ) {
         phase = .busy("正在准备 \(source)…")
         setIcon(.busy)
         let client = self.client
         let persist = self.persist
+        let clock = clockOverride
         sendTask = Task { [weak self] in
             do {
                 let started = Date()
@@ -444,6 +602,7 @@ final class CanvasUploadModel: ObservableObject {
                     try await prepare()
                 }.value
                 guard !Task.isCancelled else { return }
+                let clock = clock ?? prepared.clock
 
                 /// 逐页发送；单页不带页头，多页带 `X-Canvas-Pages` / `X-Canvas-Page`。
                 @MainActor
@@ -462,7 +621,8 @@ final class CanvasUploadModel: ObservableObject {
                                 to: target,
                                 persist: persist,
                                 pageCount: pages.count,
-                                page: index + 1
+                                page: index + 1,
+                                clock: clock
                             )
                         } else {
                             last = try await client.send(
@@ -470,7 +630,8 @@ final class CanvasUploadModel: ObservableObject {
                                 to: target,
                                 persist: persist,
                                 pageCount: pages.count,
-                                page: index + 1
+                                page: index + 1,
+                                clock: clock
                             )
                         }
                     }
@@ -512,6 +673,7 @@ final class CanvasUploadModel: ObservableObject {
                 ))
                 self?.setIcon(.success, revertAfter: Self.iconHoldSeconds)
                 self?.refreshState()
+                await self?.verifyClockFont(requested: prepared.clockFont)
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.fail(Self.describe(error))
@@ -535,6 +697,10 @@ final class CanvasUploadModel: ObservableObject {
     private func fail(_ message: String) {
         phase = .failed(message)
         setIcon(.failure, revertAfter: Self.iconHoldSeconds)
+        // 这一帧没发出去：指纹作废，下一次同内容仍会尝试。
+        // The frame never went out: drop the fingerprint so the same content is retried.
+        lastPushedFingerprint = nil
+        isCheckingPush = false
     }
 
     private func setIcon(_ state: IconState, revertAfter seconds: Double? = nil) {

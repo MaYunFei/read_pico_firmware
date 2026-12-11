@@ -10,6 +10,7 @@
  * Frozen: Host tests only; never links epdiy or display code.
  */
 #include "canvas_convert.h"
+#include "canvas_persist_header.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -385,6 +386,123 @@ static void test_fit_upscale_fills(void) {
     for (size_t i = 0; i < sizeof(out); ++i) assert(out[i] == 0);
 }
 
+/* ---- 持久帧帧头 / Persisted frame header ---- */
+
+// v2 带时钟几何的往返：字段一一对上，帧头写满 68 字节。
+// v2 roundtrip with clock geometry: every field survives and the header is the full 68 bytes.
+static void test_persist_header_roundtrip_with_clock(void) {
+    canvas_persist_header_t in = {
+        .version = CANVAS_PERSIST_VERSION,
+        .width = 1216,
+        .height = 684,
+        .format = CANVAS_PERSIST_FORMAT_4BPP,
+        .length = (uint32_t)(1216u * 684u / 2u),
+        .crc = 0xDEADBEEFu,
+        .clock_valid = true,
+        .clock_x = 44,
+        .clock_y = 82,
+        .clock_width = 530,
+        .clock_height = 336,
+        .time_px = 186,
+        .date_px = 31,
+        .date_gap = 78,
+    };
+    snprintf(in.font, sizeof(in.font), "%s", "ChillDuanSansVF");
+
+    uint8_t raw[CANVAS_PERSIST_HEADER_SIZE];
+    assert(canvas_persist_header_pack(&in, raw, sizeof(raw)) == CANVAS_PERSIST_HEADER_SIZE);
+    assert(canvas_persist_magic_ok(raw));
+
+    canvas_persist_header_t out;
+    assert(canvas_persist_header_unpack(raw, sizeof(raw), &out));
+    assert(out.version == 2);
+    assert(out.width == 1216 && out.height == 684);
+    assert(out.format == CANVAS_PERSIST_FORMAT_4BPP);
+    assert(out.length == in.length);
+    assert(out.crc == in.crc);
+    assert(out.clock_valid);
+    assert(out.clock_x == 44 && out.clock_y == 82);
+    assert(out.clock_width == 530 && out.clock_height == 336);
+    assert(out.time_px == 186 && out.date_px == 31 && out.date_gap == 78);
+    assert(strcmp(out.font, "ChillDuanSansVF") == 0);
+}
+
+// v2 不带几何：标志位清空，读回来 clock_valid 为 false。
+// v2 without geometry: the flag stays clear and the reader reports clock_valid false.
+static void test_persist_header_without_clock(void) {
+    canvas_persist_header_t in = {
+        .version = CANVAS_PERSIST_VERSION,
+        .width = 684,
+        .height = 1216,
+        .format = CANVAS_PERSIST_FORMAT_4BPP,
+        .length = (uint32_t)(684u * 1216u / 2u),
+        .crc = 1u,
+    };
+    uint8_t raw[CANVAS_PERSIST_HEADER_SIZE];
+    assert(canvas_persist_header_pack(&in, raw, sizeof(raw)) == CANVAS_PERSIST_HEADER_SIZE);
+    canvas_persist_header_t out;
+    assert(canvas_persist_header_unpack(raw, sizeof(raw), &out));
+    assert(!out.clock_valid);
+    assert(out.font[0] == '\0');
+}
+
+// v1 帧（升级前写入的）：24 字节头，解出来没有几何，长度自洽。
+// A v1 frame written before the upgrade: a 24-byte header decodes with no geometry.
+static void test_persist_header_reads_v1_without_clock(void) {
+    canvas_persist_header_t in = {
+        .version = 1,
+        .width = 1216,
+        .height = 684,
+        .format = CANVAS_PERSIST_FORMAT_4BPP,
+        .length = (uint32_t)(1216u * 684u / 2u),
+        .crc = 0x12345678u,
+    };
+    uint8_t raw[CANVAS_PERSIST_HEADER_SIZE];
+    memset(raw, 0xAA, sizeof(raw));
+    assert(canvas_persist_header_pack(&in, raw, sizeof(raw)) == CANVAS_PERSIST_HEADER_V1_SIZE);
+
+    canvas_persist_header_t out;
+    assert(canvas_persist_header_unpack(raw, CANVAS_PERSIST_HEADER_V1_SIZE, &out));
+    assert(out.version == 1);
+    assert(!out.clock_valid);
+    assert(out.width == 1216 && out.height == 684);
+    assert(out.crc == 0x12345678u);
+    assert(canvas_persist_header_len(1) == CANVAS_PERSIST_HEADER_V1_SIZE);
+    assert(canvas_persist_header_len(2) == CANVAS_PERSIST_HEADER_SIZE);
+    assert(canvas_persist_header_len(3) == 0);
+}
+
+// 坏魔数、未知版本、截断的头都必须被拒绝。
+// Bad magic, an unknown version and a truncated header are all rejected.
+static void test_persist_header_rejects_bad_input(void) {
+    canvas_persist_header_t in = {
+        .version = CANVAS_PERSIST_VERSION,
+        .width = 1216,
+        .height = 684,
+        .format = CANVAS_PERSIST_FORMAT_4BPP,
+        .length = 1u,
+        .crc = 0u,
+        .clock_valid = true,
+    };
+    uint8_t raw[CANVAS_PERSIST_HEADER_SIZE];
+    assert(canvas_persist_header_pack(&in, raw, sizeof(raw)) == CANVAS_PERSIST_HEADER_SIZE);
+
+    canvas_persist_header_t out;
+    uint8_t bad[CANVAS_PERSIST_HEADER_SIZE];
+    memcpy(bad, raw, sizeof(bad));
+    bad[0] = 'X';
+    assert(!canvas_persist_header_unpack(bad, sizeof(bad), &out));
+
+    memcpy(bad, raw, sizeof(bad));
+    canvas_persist_put_u16(bad + 4, 9u);
+    assert(!canvas_persist_header_unpack(bad, sizeof(bad), &out));
+
+    assert(!canvas_persist_header_unpack(raw, CANVAS_PERSIST_HEADER_V1_SIZE - 1, &out));
+    assert(!canvas_persist_header_unpack(raw, CANVAS_PERSIST_HEADER_V1_SIZE, &out));
+    // 缓冲区不够时不写。/ Never writes into a buffer that is too small.
+    assert(canvas_persist_header_pack(&in, bad, 8) == 0);
+}
+
 int main(void) {
     test_white();
     test_black();
@@ -403,6 +521,10 @@ int main(void) {
     test_fit_downscale_average();
     test_fit_exact_copy();
     test_fit_upscale_fills();
+    test_persist_header_roundtrip_with_clock();
+    test_persist_header_without_clock();
+    test_persist_header_reads_v1_without_clock();
+    test_persist_header_rejects_bad_input();
     printf("canvas host tests: ok\n");
     return 0;
 }

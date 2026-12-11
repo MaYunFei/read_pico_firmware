@@ -90,6 +90,17 @@ targets:
           cp "$repo_root/build/virtual-device/listen_virtual_device" "$resources/listen_virtual_device"
           chmod +x "$resources/listen_virtual_device"
         basedOnDependencyAnalysis: false
+      # 时钟字体：App 与设备用同一份 TTF，字形才对得上。
+      # Clock font: the app and the device share one TTF, which is what makes the glyphs match.
+      - name: 打包时钟字体 / Bundle clock font
+        shell: /bin/bash
+        script: |
+          set -euo pipefail
+          repo_root="$SRCROOT/../.."
+          resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          mkdir -p "$resources"
+          cp "$repo_root/sdcard/fonts/ChillDuanSansVF.ttf" "$resources/ChillDuanSansVF.ttf"
+        basedOnDependencyAnalysis: false
 
 schemes:
   ReadPico:

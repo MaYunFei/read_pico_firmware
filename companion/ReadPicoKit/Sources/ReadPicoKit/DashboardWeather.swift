@@ -318,3 +318,50 @@ extension DashboardDocument {
         blocks.first { $0.type.lowercased() == Kind.weather.rawValue }
     }
 }
+
+/// 天气快照缓存：同一个城市一小时内只取一次，定时推送因此不再等于定时取数。
+/// 取数失败不写缓存，下一次仍会重试；读到的快照只按地名区分。
+/// Weather snapshot cache: one fetch per city per hour, so a scheduled push no longer means a
+/// scheduled fetch. A failed fetch is not cached and is retried next time; snapshots are keyed
+/// by the city name only.
+public actor WeatherSnapshotCache {
+    /// 共享实例；App 与命令行都用它，一小时内第二次调用不会联网。
+    /// Shared instance used by the app and the command line; a second call within the hour
+    /// stays offline.
+    public static let shared = WeatherSnapshotCache()
+
+    /// 快照有效期（秒）/ how long a snapshot stays valid, in seconds.
+    public static let lifetime: TimeInterval = 3600
+
+    private struct Entry {
+        let weather: DashboardWeather
+        let fetchedAt: Date
+    }
+
+    private var entries: [String: Entry] = [:]
+    private let service: WeatherService
+    private let now: @Sendable () -> Date
+
+    /// `service` 与 `now` 可注入，测试不联网也不依赖真实时间。
+    /// `service` and `now` are injectable, so tests neither go online nor depend on the clock.
+    public init(service: WeatherService = WeatherService(), now: @escaping @Sendable () -> Date = Date.init) {
+        self.service = service
+        self.now = now
+    }
+
+    /// 有效期内的快照直接复用；过期或没有时联网取一份，成功才缓存。
+    /// A snapshot within its lifetime is reused; otherwise one is fetched and cached on success.
+    public func current(city: WeatherCity = .defaultCity) async -> DashboardWeather? {
+        if let entry = entries[city.name], now().timeIntervalSince(entry.fetchedAt) < Self.lifetime {
+            return entry.weather
+        }
+        guard let weather = await service.current(city: city) else { return nil }
+        entries[city.name] = Entry(weather: weather, fetchedAt: now())
+        return weather
+    }
+
+    /// 丢掉缓存，下一次调用必定联网。/ Drop the cache so the next call goes online.
+    public func invalidate() {
+        entries.removeAll()
+    }
+}

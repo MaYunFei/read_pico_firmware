@@ -2,20 +2,24 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：画布传输组件。经 read_pico_net 以 AP 或 STA 接入，提供 POST /image 与
- * GET /state，把通过校验的图片帧交给调用方注入的 sink。传输与渲染解耦。
- * POST /image 可带 X-Canvas-Pages / X-Canvas-Page 组成多页；不带时为单页。
- * 帧尺寸（684×1216 或 1216×684）既校验、也决定朝向；GET /state 根上报告当前朝向。
+ * 中文：画布传输组件。经 read_pico_net 以 AP 或 STA 接入，提供 POST /image、
+ * GET /state 与字体入库的 PUT /fonts，把通过校验的图片帧交给调用方注入的 sink。
+ * 传输与渲染解耦。POST /image 可带 X-Canvas-Pages / X-Canvas-Page 组成多页；不带时为单页。
+ * 帧尺寸（684×1216 或 1216×684）既校验、也决定朝向；GET /state 根上报告当前朝向与卡上空间。
  *
  * English: Canvas transport. Joins AP or STA through read_pico_net, serves
- * POST /image and GET /state, and hands validated image frames to a caller-supplied
- * sink. Transport is decoupled from rendering. POST /image may carry
- * X-Canvas-Pages / X-Canvas-Page for a multi-page set; without them it is a single page.
- * The frame size (684x1216 or 1216x684) is both validated and load-bearing for the
- * orientation; GET /state reports the current orientation at the top level.
+ * POST /image, GET /state and the font intake route PUT /fonts, and hands validated
+ * image frames to a caller-supplied sink. Transport is decoupled from rendering.
+ * POST /image may carry X-Canvas-Pages / X-Canvas-Page for a multi-page set; without them
+ * it is a single page. The frame size (684x1216 or 1216x684) is both validated and
+ * load-bearing for the orientation; GET /state reports the current orientation and the
+ * card's free and total bytes at the top level.
  *
- * 冻结：不访问文件系统或显示；不含图像解码；不修改已保存的 WiFi 凭据。
- * Frozen: No file system or display access; no image decoding; never writes saved credentials.
+ * 冻结：不解码图片、不碰显示、不写已保存的 WiFi 凭据。字体文件读写全部在
+ * read_pico_font_store 内，本组件只在 /fonts 上转交请求、在 /state 上报告卡上空间。
+ * Frozen: No image decoding, no display access, never writes saved credentials. Every font
+ * file operation belongs to read_pico_font_store; this component only forwards requests on
+ * /fonts and reports card space on /state.
  */
 #pragma once
 
@@ -51,6 +55,9 @@ extern "C" {
     ((size_t)READ_PICO_CANVAS_LANDSCAPE_BITMAP_STRIDE * READ_PICO_CANVAS_LANDSCAPE_HEIGHT)
 /// HTTP 端口 / HTTP port.
 #define READ_PICO_CANVAS_PORT 80
+/// `X-Canvas-Clock` 里字体名的最大长度（含结尾 0）。
+/// Maximum length of the font name in `X-Canvas-Clock`, including the terminator.
+#define READ_PICO_CANVAS_FONT_MAX 32
 
 /// 请求正文格式 / Request body format.
 typedef enum {
@@ -65,6 +72,21 @@ typedef enum {
     READ_PICO_CANVAS_SINK_BUSY,       ///< 调用方暂不可用 / Caller not ready
 } read_pico_canvas_sink_result_t;
 
+/// 设备端时钟：配套端留白的矩形与字号，设备只按这些数画（见 docs/PROTOCOL.md 的 `X-Canvas-Clock`）。
+/// Device-side clock: the rectangle the companion leaves blank plus the sizes; the device paints
+/// only by these numbers (see `X-Canvas-Clock` in docs/PROTOCOL.md).
+typedef struct {
+    int x;                         ///< 左边界（横版逻辑坐标）/ left edge, landscape logical coordinates
+    int y;                         ///< 上边界 / top edge
+    int width;                     ///< 宽度 / width
+    int height;                    ///< 高度 / height
+    int time_px;                   ///< `HH:MM` 的像素高 / pixel height of `HH:MM`
+    int date_px;                   ///< 日期行的像素高 / pixel height of the date line
+    int date_gap;                  ///< 日期行与时间行底部的间距 / gap under the time line
+    uint32_t utc;                  ///< 客户端渲染时刻的 UTC 秒；0 为不对时 / the client's render-time UTC second, 0 for none
+    char font[READ_PICO_CANVAS_FONT_MAX]; ///< 板载字体名，空串为当前阅读字体 / on-board font name, empty for the current font
+} read_pico_canvas_clock_t;
+
 /// 已通过校验的一帧；指针只在回调期间有效。/ One validated frame; pointers are valid only during the callback.
 typedef struct {
     const uint8_t* data;           ///< 正文 / Body
@@ -74,6 +96,9 @@ typedef struct {
     bool landscape;                ///< 由帧尺寸推出的朝向 / Orientation implied by the frame size
     unsigned page_index;           ///< 0 基页索引；单页为 0 / Zero-based page index; 0 for a single page
     unsigned page_count;           ///< 本组页数；1 为单页 / Pages in this set; 1 for a single page
+    /// 设备端时钟；NULL 表示这一帧没有时钟头，按旧路径整帧刷新。
+    /// Device-side clock; NULL means the frame had no clock header and refreshes as a whole.
+    const read_pico_canvas_clock_t* clock;
 } read_pico_canvas_frame_t;
 
 /// 接收回调。在 HTTP 任务内同步执行：不得触碰显示，须在秒级内返回。
@@ -92,11 +117,21 @@ typedef struct {
     /// 可选：返回当前显示子模式 `"canvas"` 或 `"listen"`，供统一 GET /state 的 page 字段。
     /// Optional: return the active sub-mode `"canvas"` or `"listen"` for the unified GET /state page field.
     const char* (*state_page)(void* ctx);
+    /// 可选：返回设备端时钟**实际**使用的字体名与是否命中请求的字体；未启用时钟时名字为空串。
+    /// 指针须在调用期间有效；`matched` 表示请求的字体在卡上找到并已用上。
+    /// Optional: the font the device clock actually uses plus whether the requested one matched.
+    /// The name must stay valid during the call and is empty while no device clock runs; `matched`
+    /// says the requested font was found on the card and is in use.
+    void (*clock_font)(const char** name, bool* matched, void* ctx);
     /// 可选：返回 `"portrait"` 或 `"landscape"`，并把 *fixed 置为“手动档固定朝向”。
     /// GET /state 报这个朝向；fixed 为真时，另一朝向的帧按 400 拒绝。
     /// Optional: return `"portrait"` or `"landscape"` and set *fixed when a manual gear pins it.
     /// GET /state reports it; while fixed, a frame of the other orientation is refused with 400.
     const char* (*orientation)(bool* fixed, void* ctx);
+    /// 可选：字体写进卡后调用（HTTP 任务内，`name` 为已解码的文件名）。页面据此重扫字体。
+    /// Optional: called after a font lands on the card (in the HTTP task; `name` is the
+    /// decoded file name), so the page can rescan fonts.
+    void (*on_font_stored)(const char* name);
 } read_pico_canvas_cfg_t;
 
 typedef struct {

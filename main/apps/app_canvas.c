@@ -7,7 +7,8 @@
  * 画布/看板模式，收到并排好版的章节自动切到听书全屏沉浸模式。画布侧解码、
  * 抖动、写 framebuffer 并整屏 GC16，多页组缓存在 PSRAM 并支持本地翻页；听书
  * 侧整句反白、自动翻页、点句回跳、浮层工具条与调字号/倍速。离页先停服务再释放
- * 画布与正文内存。页内可扫描选网、输入密码并保存。
+ * 画布与正文内存。页内可扫描选网、输入密码并保存。画布页还能直收字体：
+ * 字体落盘后清一次解析标记，设备端时钟在当分钟内换上新字形。
  *
  * English: Wireless screen page. One entry carries both canvas and listen: it joins
  * the saved WiFi, or falls back to the device hotspot when unprovisioned. HTTP takes
@@ -17,7 +18,9 @@
  * multi-page sets in PSRAM and pages locally; the listen side reverses the current
  * sentence, follows playback, seeks on tap and offers an overlay toolbar with font
  * size and rate. Exit stops the service before freeing canvas and text memory. The page scans,
- * enters a password and saves it in place.
+ * enters a password and saves it in place. The canvas page also takes fonts directly: a font
+ * landing on the card clears one resolve flag, and the device clock switches glyphs within
+ * the same minute.
  *
  * 冻结：解码只发生在 HTTP 任务；render 只搬运已完成的帧，不再解码。
  * 冻结：无线屏幕是唯一可横屏的页；朝向只在 page 自己绘制与推屏期间生效，
@@ -40,6 +43,7 @@
 #include "canvas_decode.h"
 #include "canvas_persist.h"
 #include "display.h"
+#include "e0470_epaper_waveform.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -49,6 +53,7 @@
 #include "read_pico_init.h"
 #include "read_pico_listen.h"
 #include "read_pico_net.h"
+#include "read_pico_pmu.h"
 #include "settings.h"
 #include "ttf_font.h"
 #include "ui_gesture.h"
@@ -140,6 +145,67 @@ static esp_err_t s_start_error;
 static read_pico_canvas_status_t s_status;
 static int64_t s_poll_ms;
 
+/* ---- 设备端时钟 / Device-side clock ---- */
+
+// 定稿节奏：每 30 分钟与跳天各做一次页模式定稿，其余分钟只走 DU。
+// Settle rhythm: one page-mode settle every 30 minutes and at midnight; other minutes are DU.
+#define CLOCK_SETTLE_MINUTES 30
+// PMU RTC 存 UTC，屏幕按装置所在地（东八区）显示。
+// The PMU RTC stores UTC; the screen shows the device's own zone, UTC+8.
+#define CLOCK_TZ_OFFSET_SECONDS 28800
+// 与客户端时间相差超过它才写 RTC；每分钟一写没有意义。
+// Only write the RTC when the client's time is off by more than this; a per-minute write is noise.
+#define CLOCK_SYNC_TOLERANCE_SEC 5
+// 时钟文字的字重，与配套端同一个轴值。
+// Weight of the clock text, the same axis value the companion asks for.
+#define CLOCK_TEXT_WEIGHT 700
+
+// 一帧带下来的时钟几何：矩形与字号都由配套端给出，这里不推导。
+// The clock geometry a frame brings down: the rectangle and sizes all come from the companion.
+typedef struct {
+    bool present;
+    EpdRect rect;
+    int time_px;
+    int date_px;
+    int date_gap;
+    uint32_t utc;
+    char font[READ_PICO_CANVAS_FONT_MAX];
+} clock_geometry_t;
+
+// HTTP 任务只拷几何；走时基准与绘制留在主循环。
+// The HTTP task only copies the geometry; the time base and painting stay in the main loop.
+static clock_geometry_t s_clock_rx;
+static volatile bool s_clock_adopt;
+
+static struct {
+    bool ready;      // 已经有基准 / a base is in place
+    bool present;    // 当前帧带了时钟头 / the current frame carried the header
+    bool synced;     // RTC 已对时 / the RTC reports a synced time
+    bool pending;    // 有待推的矩形 / a rectangle is waiting to be pushed
+    bool settle;     // 本次矩形推送要定稿 / this rectangle push settles
+    EpdRect rect;
+    int time_px;
+    int date_px;
+    int date_gap;
+    uint32_t utc;
+    uint32_t base_unix;
+    int64_t base_ms;
+    int last_minute;
+    int last_day;
+    char font[READ_PICO_CANVAS_FONT_MAX];
+    // 实际用于画时钟的字体名与「是否命中请求」：/state 报这两个值，发送端据此发现缺失。
+    // The font actually painting the clock and whether the request was met: /state reports both
+    // so the sender can catch a missing font.
+    char font_used[TTF_FONT_NAME_MAX];
+    bool font_ok;
+    // HTTP 任务写入字体后会清掉它，让主循环重新扫卡；跨任务读写，故意是 volatile。
+    // The HTTP task clears it after a font write so the main loop rescans the card; it is
+    // written across tasks, hence volatile.
+    volatile bool font_resolved;
+    char previous_font[TTF_FONT_PATH_MAX];
+    bool font_swapped;
+} s_clock;
+
 /* ---- 配网状态 / Provisioning state ---- */
 static canvas_view_t s_view = CANVAS_STATUS;
 static read_pico_net_network_t s_networks[READ_PICO_NET_SCAN_MAX], s_selected;
@@ -183,6 +249,14 @@ static void render(app_ctx_t* ctx, uint8_t* fb);
 static void update_layout_state(unsigned* page_index, unsigned* page_count, void* ctx);
 static void copy_str(char* dst, size_t cap, const char* src);
 static app_redraw_t cycle_orientation(app_ctx_t* ctx);
+// 设备端时钟的入口；实现在绘制段之前，主循环与推屏都用这几个。
+// Device-clock entry points; the bodies sit just before the painting section and serve both
+// the loop and the presenter.
+static void adopt_clock_locked(const read_pico_canvas_clock_t* clock, bool land);
+static void clock_paint(uint8_t* fb);
+static void clock_restore_font(void);
+static app_redraw_t clock_tick(app_ctx_t* ctx);
+static void canvas_clock_font_state(const char** name, bool* matched, void* ctx);
 
 /* ---- 朝向 / Orientation ---- */
 
@@ -359,7 +433,7 @@ static bool auto_wants_landscape(sc7a20h_orient_t orient, bool* known) {
 
 // 持久化在 HTTP 任务里同步完成；失败只记录，已经上屏的帧仍算成功。
 // Persist synchronously in the HTTP task; failures are logged and never fail a presented frame.
-static void persist_frame(unsigned page) {
+static void persist_frame(unsigned page, const read_pico_canvas_clock_t* clock) {
     if (!canvas_persist_available()) {
         ESP_LOGW(TAG, "canvas partition missing; frame not saved");
         return;
@@ -370,7 +444,10 @@ static void persist_frame(unsigned page) {
     // (both orientations have the same byte count).
     const int width = s_land ? READ_PICO_CANVAS_LANDSCAPE_WIDTH : READ_PICO_CANVAS_WIDTH;
     const int height = s_land ? READ_PICO_CANVAS_LANDSCAPE_HEIGHT : READ_PICO_CANVAS_HEIGHT;
-    esp_err_t err = canvas_persist_save(s_pages[page], s_frame_bytes, width, height);
+    // 时钟几何一起存下去：重启后持久看板要接着走时，而不是留一块空白。
+    // The clock geometry is stored too, so a persisted board keeps ticking after a reboot
+    // instead of leaving a blank block.
+    esp_err_t err = canvas_persist_save(s_pages[page], s_frame_bytes, width, height, clock);
     if (err != ESP_OK) ESP_LOGW(TAG, "persist failed: %s", esp_err_to_name(err));
 }
 
@@ -479,8 +556,9 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
                                       s_pages[page_index], epd_width(), epd_height());
         }
         s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
+        adopt_clock_locked(frame->clock, land);
         note_page_locked(page_count, page_index);
-        if (frame->persist) persist_frame(page_index);
+        if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
         s_image_pending = true;
         xSemaphoreGive(s_frame_lock);
         return READ_PICO_CANVAS_SINK_OK;
@@ -525,8 +603,9 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
         canvas_blit_portrait_4bpp(s_scratch, w, h, s_pages[page_index], epd_width(), epd_height());
     }
     s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
+    adopt_clock_locked(frame->clock, land);
     note_page_locked(page_count, page_index);
-    if (frame->persist) persist_frame(page_index);
+    if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
     s_image_pending = true;
     xSemaphoreGive(s_frame_lock);
     return READ_PICO_CANVAS_SINK_OK;
@@ -625,6 +704,16 @@ static const char* canvas_orientation(bool* fixed, void* ctx) {
     return s_land ? "landscape" : "portrait";
 }
 
+// HTTP 任务里字体刚落盘：只清“字体已解析”标记，下一次 tick 重新扫卡并换字体。
+// 这里不碰字形缓存也不画屏；绘制仍由主循环做。
+// A font just landed in the HTTP task: clear the "font resolved" flag only, so the next tick
+// rescans the card and switches the font. No glyph cache and no painting happen here; the
+// main loop still owns both.
+static void canvas_font_stored(const char* name) {
+    s_clock.font_resolved = false;
+    ESP_LOGI(TAG, "font stored %s", name != NULL ? name : "");
+}
+
 static esp_err_t start_service(read_pico_net_mode_t mode) {
     read_pico_canvas_stop();
     read_pico_canvas_cfg_t cfg = {
@@ -633,7 +722,9 @@ static esp_err_t start_service(read_pico_net_mode_t mode) {
         .mode = mode,
         .page_state = canvas_page_state,
         .state_page = canvas_state_page,
+        .clock_font = canvas_clock_font_state,
         .orientation = canvas_orientation,
+        .on_font_stored = canvas_font_stored,
     };
     esp_err_t err = read_pico_canvas_start(&cfg);
     s_mode = mode;
@@ -1109,7 +1200,12 @@ static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
             const uint8_t* source = page < READ_PICO_CANVAS_MAX_PAGES ? s_pages[page] : NULL;
             if (source) memcpy(fb, source, s_frame_bytes);
             xSemaphoreGive(s_frame_lock);
-            if (source) return;
+            if (source) {
+                // 设备端时钟画在配套端留白的矩形里。
+                // The device clock paints inside the rectangle the companion left blank.
+                clock_paint(fb);
+                return;
+            }
         }
     }
     draw_status_view(fb);
@@ -1926,6 +2022,13 @@ static void canvas_enter(app_ctx_t* ctx) {
             s_frame_land = s_land;
             s_frame_seq = s_seen_seq = 1;
             s_show_status = false;
+            // 持久帧带着时钟几何时接着走时；旧帧没有几何就照旧不画时钟。
+            // A persisted frame with clock geometry keeps ticking; an older frame without it
+            // simply paints no clock, as before.
+            read_pico_canvas_clock_t clock;
+            if (s_land && canvas_persist_clock(&clock)) {
+                adopt_clock_locked(&clock, true);
+            }
             ESP_LOGI(TAG, "restored persisted frame");
         } else {
             s_has_saved_frame = false;
@@ -1984,6 +2087,16 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_view = CANVAS_STATUS;
     s_screen = SCREEN_MODE_CANVAS;
     s_image_pending = false;
+    // 时钟随页离开：停走、丢掉几何、换回进页前的字体。
+    // The clock leaves with the page: stop ticking, drop the geometry, restore the font.
+    s_clock.pending = false;
+    s_clock.settle = false;
+    s_clock.ready = false;
+    s_clock.present = false;
+    s_clock.last_minute = -1;
+    s_clock.last_day = -1;
+    s_clock.font_resolved = false;
+    clock_restore_font();
     listen_reset();
     clear_password();
     guard_draw_result(ctx->hl, update_display_white(ctx->hl));
@@ -2235,6 +2348,12 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
         }
     }
 
+    // 时钟先走：新帧的几何要在整页刷新之前采纳，这一帧才会带上正确的分钟。
+    // The clock goes first: a new frame's geometry must be adopted before the page refresh so
+    // that frame already carries the right minute.
+    const app_redraw_t clock = clock_tick(ctx);
+    if (clock != APP_REDRAW_NONE) return clock;
+
     unsigned seq = s_frame_seq;
     if (seq != s_seen_seq) {
         s_seen_seq = seq;
@@ -2292,6 +2411,303 @@ static app_redraw_t canvas_tick(app_ctx_t* ctx) {
     return redraw;
 }
 
+/* ---- 设备端时钟 / Device-side clock ---- */
+
+// 收下一帧的时钟几何；没有时钟头或竖版帧就清掉，回到 M16 的整页路径。
+// Adopt one frame's clock geometry; a frame without the header, or a portrait frame, clears it
+// and leaves the M16 whole-page path.
+static void adopt_clock_locked(const read_pico_canvas_clock_t* clock, bool land) {
+    if (clock == NULL || !land) {
+        memset(&s_clock_rx, 0, sizeof(s_clock_rx));
+        s_clock_adopt = true;
+        return;
+    }
+    s_clock_rx.present = true;
+    s_clock_rx.rect = (EpdRect){clock->x, clock->y, clock->width, clock->height};
+    s_clock_rx.time_px = clock->time_px;
+    s_clock_rx.date_px = clock->date_px;
+    s_clock_rx.date_gap = clock->date_gap;
+    s_clock_rx.utc = clock->utc;
+    copy_str(s_clock_rx.font, sizeof(s_clock_rx.font), clock->font);
+    s_clock_adopt = true;
+}
+
+// 由 1970-01-01 起的天数算公历年月日（Howard Hinnant 的历法换算）。
+// Civil date from days since 1970-01-01 (Howard Hinnant's civil_from_days).
+static void clock_civil_from_days(int64_t days, int* year, int* month, int* day) {
+    const int64_t z = days + 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = (unsigned)(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t base_year = (int64_t)yoe + era * 400;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    const unsigned day_of_month = doy - (153 * mp + 2) / 5 + 1;
+    const unsigned month_of_year = mp < 10 ? mp + 3 : mp - 9;
+    *year = (int)(base_year + (month_of_year <= 2));
+    *month = (int)month_of_year;
+    *day = (int)day_of_month;
+}
+
+// 当前 UTC 秒：基准秒加上从基准起走的毫秒。/ Current UTC second: the base plus elapsed milliseconds.
+static uint32_t clock_now_unix(void) {
+    const int64_t elapsed_ms = esp_timer_get_time() / 1000 - s_clock.base_ms;
+    return s_clock.base_unix + (uint32_t)(elapsed_ms > 0 ? elapsed_ms / 1000 : 0);
+}
+
+// 读一次 PMU 墙上时间当基准；allow_sync 时用本帧的客户端 UTC 校准 RTC。
+// 校准过之后 RTC 自己走，配套端退出也不影响。
+// Read the PMU wall clock once as the base; with allow_sync the frame's client UTC calibrates
+// the RTC. After that the RTC runs on its own, so quitting the companion changes nothing.
+static void clock_read_base(bool allow_sync) {
+    uint32_t unix_sec = 0;
+    bool synced = false;
+    if (pmu_wall_clock(&unix_sec, &synced) != ESP_OK) synced = false;
+    if (allow_sync && s_clock.utc != 0) {
+        const int32_t drift = (int32_t)(s_clock.utc - unix_sec);
+        if (!synced || drift > CLOCK_SYNC_TOLERANCE_SEC || drift < -CLOCK_SYNC_TOLERANCE_SEC) {
+            if (pmu_wall_clock_set(s_clock.utc) == ESP_OK) {
+                unix_sec = s_clock.utc;
+                synced = true;
+            }
+        }
+    }
+    if (!synced && s_clock.synced) {
+        // 已经在走时却读失败：保留旧基准，不让画面退回占位符。
+        // Already ticking but the read failed: keep the old base instead of falling back to the placeholder.
+        return;
+    }
+    s_clock.base_unix = synced ? unix_sec : 0;
+    s_clock.base_ms = esp_timer_get_time() / 1000;
+    s_clock.synced = synced;
+    s_clock.ready = true;
+}
+// 时钟文字用配套端指定的板载字体；换过就等到离页再换回去。
+// The clock text uses the on-board font the companion names; a swap is undone on leaving the page.
+static void clock_resolve_font(void) {
+    if (s_clock.font_resolved) return;
+    s_clock.font_resolved = true;
+    // 没请求字体：用当前阅读字体，算命中；报出实际字体名供发送端核对。
+    // No font requested: the current reading font counts as a match, and its real name is
+    // reported so the sender can compare.
+    if (s_clock.font[0] == '\0') {
+        copy_str(s_clock.font_used, sizeof(s_clock.font_used), ttf_font_display_name());
+        s_clock.font_ok = true;
+        return;
+    }
+    if (strcmp(ttf_font_display_name(), s_clock.font) == 0) {
+        copy_str(s_clock.font_used, sizeof(s_clock.font_used), s_clock.font);
+        s_clock.font_ok = true;
+        return;
+    }
+    const int count = ttf_font_scan();
+    for (int i = 0; i < count; ++i) {
+        const ttf_font_item_t* item = ttf_font_item(i);
+        if (item == NULL || strcmp(item->name, s_clock.font) != 0) continue;
+        if (!s_clock.font_swapped) {
+            copy_str(s_clock.previous_font, sizeof(s_clock.previous_font), ttf_font_path());
+            s_clock.font_swapped = true;
+        }
+        if (ttf_font_open(item->path) != ESP_OK) {
+            ESP_LOGW(TAG, "clock font %s open failed", s_clock.font);
+            break;
+        }
+        copy_str(s_clock.font_used, sizeof(s_clock.font_used), s_clock.font);
+        s_clock.font_ok = true;
+        return;
+    }
+    // 卡上没有这个字体：回退当前字体，并把实际字体报到 /state，发送端因此能发现不一致。
+    // The font is not on the card: fall back to the current font and report the real one through
+    // /state, so the sender sees the mismatch.
+    copy_str(s_clock.font_used, sizeof(s_clock.font_used), ttf_font_display_name());
+    s_clock.font_ok = false;
+    ESP_LOGW(TAG, "clock font %s not on card, keeping %s", s_clock.font, ttf_font_display_name());
+}
+
+// 换回进页前的字体；时钟字形不该改掉阅读页的选择。
+// Restore the font that was open before entry; clock glyphs must not overwrite the reading choice.
+static void clock_restore_font(void) {
+    if (!s_clock.font_swapped) return;
+    s_clock.font_swapped = false;
+    if (s_clock.previous_font[0] == '\0' || ttf_font_path_is_builtin(s_clock.previous_font)) {
+        (void)ttf_font_open_builtin();
+    } else {
+        (void)ttf_font_open(s_clock.previous_font);
+    }
+}
+
+// 把时间与日期画进 fb 的矩形；未对时画占位符，不启动走时。
+// Paint the time and date into the fb rectangle; an unsynced RTC paints placeholders only.
+static void clock_paint(uint8_t* fb) {
+    if (!s_clock.ready || !s_clock.present || fb == NULL) return;
+    char time_text[16];
+    char date_text[64];
+    if (!s_clock.synced) {
+        snprintf(time_text, sizeof(time_text), "--:--");
+        snprintf(date_text, sizeof(date_text), "--");
+    } else {
+        const uint32_t local = clock_now_unix() + CLOCK_TZ_OFFSET_SECONDS;
+        snprintf(time_text, sizeof(time_text), "%02d:%02d",
+                 (int)((local / 3600) % 24), (int)((local / 60) % 60));
+        const int64_t days = (int64_t)local / 86400;
+        int year = 0, month = 0, day = 0;
+        clock_civil_from_days(days, &year, &month, &day);
+        static const char* const weekdays[] = {"日", "一", "二", "三", "四", "五", "六"};
+        int weekday = (int)((days + 4) % 7);
+        if (weekday < 0) weekday += 7;
+        snprintf(date_text, sizeof(date_text), "%d 年 %d 月 %d 日 · 周%s",
+                 year, month, day, weekdays[weekday]);
+    }
+
+    // 整块铺白再落字：DU 才会把上一分钟的数字擦干净。
+    // Flood the rectangle white before the glyphs so DU erases the previous minute.
+    epd_fill_rect(s_clock.rect, 0xff, fb);
+
+    const int weight = ttf_get_weight();
+    ttf_set_weight(CLOCK_TEXT_WEIGHT);
+    int above = 0, below = 0;
+    ttf_measure_line_px(s_clock.time_px, time_text, &above, &below);
+    const int time_row = above + below;
+    ttf_draw_text_px(
+        fb, s_clock.rect.x, s_clock.rect.y + ttf_ascender_px(s_clock.time_px),
+        s_clock.time_px, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15
+    );
+
+    ttf_measure_line_px(s_clock.date_px, date_text, &above, &below);
+    const int date_row = above + below;
+    const int bottom = s_clock.rect.y + s_clock.rect.height;
+    int date_top = s_clock.rect.y + time_row + s_clock.date_gap;
+    // 字形行高与配套端量出的矩形略有差异时，日期行整行上移，不越出矩形。
+    // When the glyph row is a few pixels taller than the companion's rectangle, the date row
+    // shifts up instead of leaving the rectangle.
+    if (date_top + date_row > bottom) date_top = bottom - date_row;
+    if (date_top < s_clock.rect.y) date_top = s_clock.rect.y;
+    ttf_draw_text_px(
+        fb, s_clock.rect.x, date_top + ttf_ascender_px(s_clock.date_px),
+        s_clock.date_px, date_text, EPD_DRAW_ALIGN_LEFT, 0, 15
+    );
+    ttf_set_weight(weight);
+}
+
+// 采纳一帧的几何：换字体、读基准、清掉上一帧的分钟与日序。
+// Adopt one frame's geometry: resolve the font, read the base, forget the previous minute and day.
+static void clock_adopt(void) {
+    clock_geometry_t geometry;
+    memset(&geometry, 0, sizeof(geometry));
+    if (s_frame_lock != NULL &&
+        xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) == pdTRUE) {
+        geometry = s_clock_rx;
+        s_clock_adopt = false;
+        xSemaphoreGive(s_frame_lock);
+    } else {
+        s_clock_adopt = false;
+    }
+
+    s_clock.pending = false;
+    s_clock.settle = false;
+    s_clock.ready = false;
+    s_clock.synced = false;
+    s_clock.present = geometry.present;
+    s_clock.rect = geometry.rect;
+    s_clock.time_px = geometry.time_px;
+    s_clock.date_px = geometry.date_px;
+    s_clock.date_gap = geometry.date_gap;
+    s_clock.utc = geometry.utc;
+    copy_str(s_clock.font, sizeof(s_clock.font), geometry.font);
+    s_clock.font_resolved = false;
+    s_clock.font_ok = false;
+    s_clock.font_used[0] = '\0';
+    s_clock.last_minute = -1;
+    s_clock.last_day = -1;
+    if (!geometry.present) {
+        clock_restore_font();
+        return;
+    }
+    clock_resolve_font();
+    clock_read_base(true);
+}
+
+// 走时入口：分钟变化只重画并推矩形；每 30 分钟与跳天改成定稿，顺带用 RTC 校正漂移。
+// The ticking entry: a minute change repaints and pushes only the rectangle; every 30 minutes
+// and at midnight it settles instead, trimming drift from the RTC on the way.
+static app_redraw_t clock_tick(app_ctx_t* ctx) {
+    if (s_clock_adopt) {
+        clock_adopt();
+        // 没有新帧在路上时（开机恢复的持久帧）当场补画一次，不等下一个分钟。
+        // 有新区帧时交给整页刷新画，clock_paint 用的已经是采纳后的基准。
+        // With no new frame in flight (a restored persisted frame) paint once right away instead
+        // of waiting for the next minute; a new frame is painted by the full refresh, whose
+        // clock_paint already uses the adopted base.
+        if (s_frame_seq != s_seen_seq) return APP_REDRAW_NONE;
+    }
+    // 卡上新落盘的字体不等下一帧：重扫一次，并让本轮当作新的分钟推一次矩形，
+    // 使时钟在同一分钟内就换成新字形。
+    // A font that just landed does not wait for the next frame: rescan once and treat this
+    // tick as a new minute so the rectangle is pushed again, switching the clock's glyphs
+    // within the same minute.
+    if (!s_clock.font_resolved && s_clock.present) {
+        clock_resolve_font();
+        s_clock.last_minute = -1;
+    }
+    if (!s_clock.ready || !s_clock.present) return APP_REDRAW_NONE;
+    // 状态页、配网子视图、听书与竖版都不走时钟。
+    // The status view, provisioning, listen mode and portrait never tick.
+    if (s_screen != SCREEN_MODE_CANVAS || s_view != CANVAS_STATUS || s_show_status) {
+        return APP_REDRAW_NONE;
+    }
+    if (!s_land || s_frame_land != s_land || !s_frame_seq) return APP_REDRAW_NONE;
+
+    if (!s_clock.synced) {
+        // 未对时：占位符只画一次，屏上保持静态，等下一次推送带来 UTC 再恢复。
+        // Unsynced: paint the placeholder once and stay static until a push brings a UTC again.
+        if (s_clock.last_minute >= 0) return APP_REDRAW_NONE;
+        s_clock.last_minute = 0;
+        s_clock.settle = false;
+        render(ctx, ctx->fb);
+        s_clock.pending = true;
+        return APP_REDRAW_AREA;
+    }
+
+    const uint32_t local = clock_now_unix() + CLOCK_TZ_OFFSET_SECONDS;
+    const int minute = (int)(local / 60);
+    if (minute == s_clock.last_minute) return APP_REDRAW_NONE;
+    const int day = (int)(local / 86400);
+    const bool day_changed = s_clock.last_day >= 0 && day != s_clock.last_day;
+    s_clock.last_minute = minute;
+    s_clock.last_day = day;
+    s_clock.settle = day_changed || (minute % CLOCK_SETTLE_MINUTES) == 0;
+    if (s_clock.settle) clock_read_base(false);
+
+    // 先按最新状态重画整帧，只把矩形推上屏；其它像素保持不变。
+    // Repaint the whole frame with the latest state and push only the rectangle.
+    render(ctx, ctx->fb);
+    s_clock.pending = true;
+    return APP_REDRAW_AREA;
+}
+
+// /state 的时钟字体：实际字体名 + 是否命中请求；未启用时钟时名字为空。
+// The /state clock font: the real name plus whether the request was met; empty while no clock runs.
+static void canvas_clock_font_state(const char** name, bool* matched, void* ctx) {
+    (void)ctx;
+    const bool active = s_clock.ready && s_clock.present;
+    if (name != NULL) *name = active ? s_clock.font_used : "";
+    if (matched != NULL) *matched = active && s_clock.font_ok;
+}
+
+// 时钟矩形的物理位置：横版逻辑矩形就是物理矩形，但推屏时已回到竖屏，
+// 所以换成它在竖屏坐标里的对应位置（与听书段同一换算）。
+// The clock rectangle's physical position: a landscape logical rect is already physical, but
+// the push runs under portrait, so return its portrait-coordinate image.
+static EpdRect clock_area_physical(void) {
+    const EpdRect area = s_clock.rect;
+    return (EpdRect){
+        READ_PICO_CANVAS_LANDSCAPE_HEIGHT - 1 - (area.y + area.height - 1),
+        area.x, area.height, area.width
+    };
+}
+
+static void update_layout_state(unsigned* page_index, unsigned* page_count, void* ctx);
+static void copy_str(char* dst, size_t cap, const char* src);
 /* ---- 绘制与输入 / Painting and input ---- */
 
 static void render(app_ctx_t* ctx, uint8_t* fb) {
@@ -2380,8 +2796,30 @@ static app_redraw_t canvas_key_long(app_ctx_t* ctx, int key) {
     return APP_REDRAW_NONE;
 }
 
+// 时钟矩形的推屏：分钟走 DU，30 分钟与跳天走页模式定稿。
+// The clock rectangle's push: DU for minutes, the page mode for the 30-minute and midnight settles.
+static bool canvas_present(app_ctx_t* ctx, app_redraw_t redraw) {
+    if (redraw != APP_REDRAW_AREA || !s_clock.pending) return false;
+    s_clock.pending = false;
+    const EpdRect area = clock_area_physical();
+    const enum EpdDrawMode mode = s_clock.settle ? APP_PAGE_REFRESH_MODE : APP_DYNAMIC_REFRESH_MODE;
+    s_clock.settle = false;
+    guard_draw_result(
+        ctx->hl, update_display_area_with(ctx->hl, &E0470_WAVEFORM, mode, area)
+    );
+    // 分钟刷新之后这一分钟不会再有别的刷屏：立刻下电，不占着 8 s 的 keepalive。
+    // Nothing else refreshes until the next minute after a minute push, so drop the rails now
+    // instead of holding the 8 s keepalive.
+    display_rails_off_now();
+    return true;
+}
+
 static EpdRect area_hint(app_ctx_t* ctx) {
     (void)ctx;
+    // 时钟分钟：矩形就是本次要推的那一块（真正的推屏在 present 里按 DU 或定稿模式完成）。
+    // The clock minute: the rectangle is the one block this push covers; present() does the
+    // push itself with the DU or settle mode.
+    if (s_clock.pending) return clock_area_physical();
     if (s_screen != SCREEN_MODE_LISTEN) return (EpdRect){0};
     EpdRect area = s_listen_area;
     if (!s_land) return area;
@@ -2407,5 +2845,6 @@ const app_desc_t app_canvas = {
     .on_key = canvas_key,
     .on_key_long = canvas_key_long,
     .on_gesture = canvas_gesture,
+    .present = canvas_present,
     .area_hint = area_hint,
 };

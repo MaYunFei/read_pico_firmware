@@ -39,7 +39,8 @@ public struct CanvasClient {
         persist: Bool = false,
         clientID: String = "readpico-canvas/1",
         pageCount: Int = 1,
-        page: Int = 1
+        page: Int = 1,
+        clock: String? = nil
     ) async throws -> CanvasResponse {
         try await post(
             body: image,
@@ -48,7 +49,8 @@ public struct CanvasClient {
             persist: persist,
             clientID: clientID,
             pageCount: pageCount,
-            page: page
+            page: page,
+            clock: clock
         )
     }
 
@@ -62,7 +64,8 @@ public struct CanvasClient {
         persist: Bool = false,
         clientID: String = "readpico-canvas/1",
         pageCount: Int = 1,
-        page: Int = 1
+        page: Int = 1,
+        clock: String? = nil
     ) async throws -> CanvasResponse {
         guard bitmap.count == CanvasProtocol.bitmapBytes
             || bitmap.count == CanvasOrientation.landscape.bitmapBytes else {
@@ -75,7 +78,8 @@ public struct CanvasClient {
             persist: persist,
             clientID: clientID,
             pageCount: pageCount,
-            page: page
+            page: page,
+            clock: clock
         )
     }
 
@@ -86,7 +90,8 @@ public struct CanvasClient {
         persist: Bool,
         clientID: String,
         pageCount: Int,
-        page: Int
+        page: Int,
+        clock: String?
     ) async throws -> CanvasResponse {
         guard body.count <= CanvasProtocol.maxBytes else {
             throw CanvasError.imageTooLarge(body.count)
@@ -107,6 +112,12 @@ public struct CanvasClient {
         if pageCount > 1 {
             request.setValue(String(pageCount), forHTTPHeaderField: CanvasProtocol.pagesHeader)
             request.setValue(String(page), forHTTPHeaderField: CanvasProtocol.pageHeader)
+        }
+        // 设备端时钟：矩形与字号一起下发，设备只按这些数画，不推导布局。
+        // Device-side clock: the rectangle and sizes go down together; the device paints by
+        // these numbers and never derives layout.
+        if let clock, !clock.isEmpty {
+            request.setValue(clock, forHTTPHeaderField: CanvasProtocol.clockHeader)
         }
         request.httpBody = body
 

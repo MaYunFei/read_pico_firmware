@@ -133,3 +133,18 @@ extension View {
         #endif
     }
 }
+
+/// 打进 App 的板载 TTF：设备与配套端用同一份文件，时钟字形才一致。
+/// The on-board TTF bundled into the app: the device and the companion share one file, which is
+/// what makes the clock glyphs match.
+enum DashboardClockResources {
+    /// App 包里的字体文件名（不含扩展名）/ the bundled font's file name without its extension.
+    static let fontName = "ChillDuanSansVF"
+
+    /// App 包里的 TTF 路径；没打进包时返回 nil，渲染回落到系统字体。
+    /// The bundled TTF path; nil when the app has no copy, in which case rendering falls back to
+    /// the system font.
+    static var bundledFontURL: URL? {
+        Bundle.main.url(forResource: fontName, withExtension: "ttf")
+    }
+}
