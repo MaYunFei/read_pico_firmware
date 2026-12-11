@@ -1,0 +1,206 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
+ * 定时器的注册与停止。渲染与推送都是假实现，不联网、不碰真机、不碰真定时器。
+ *
+ * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
+ * only when due, the reentry guard, no run after stop, and the timer's registration and stop.
+ * Rendering and pushing are fakes; nothing touches the network, the device or a real timer.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import type { AppConfig } from "../src/app/config.js";
+import { defaultConfig } from "../src/app/config.js";
+import type { RunDeps, RunOutcome } from "../src/app/scheduler.js";
+import { createScheduler, isDue, runOnce } from "../src/app/scheduler.js";
+import type { DeviceTarget, PushOptions, PushResult } from "../src/device/client.js";
+import { PaintError } from "../src/render/paint.js";
+
+// 一次推送的入参，测试用它数调用次数并核对传下去的 persist / minIntervalMs。
+// One push call's arguments; tests count calls through it and check the forwarded persist and
+// minIntervalMs.
+interface PushCall {
+  target: DeviceTarget;
+  pages: Uint8Array[];
+  opts?: PushOptions;
+}
+
+// 假渲染：给几页就返回几页，内容无所谓。
+// Fake render: as many pages as asked for, contents irrelevant.
+function renderPages(count: number): RunDeps["render"] {
+  return () => Array.from({ length: count }, () => new Uint8Array(4));
+}
+
+// 假推送：记下每次入参，结果由调用方给。
+// Fake push: records every call, with the result supplied by the test.
+function pushWith(result: () => Promise<PushResult>): { push: RunDeps["push"]; calls: PushCall[] } {
+  const calls: PushCall[] = [];
+  const push: RunDeps["push"] = (target, pages, opts) => {
+    calls.push({ target, pages, opts });
+    return result();
+  };
+  return { push, calls };
+}
+
+// 配置：缺省值之上只改需要的字段。
+// Config: the defaults with only the fields a case needs changed.
+function testConfig(overrides: { host?: string; intervalMs?: number; persist?: boolean } = {}): AppConfig {
+  const config = defaultConfig();
+  config.device.host = overrides.host ?? config.device.host;
+  config.push.intervalMs = overrides.intervalMs ?? config.push.intervalMs;
+  config.push.persist = overrides.persist ?? config.push.persist;
+  return config;
+}
+
+const OK_ONE_PAGE = { ok: true, pages: 1, elapsedMs: 5 } as const;
+
+// 让出一轮事件循环，给定时器回调里的 promise 链一个跑完的机会。
+// Yields one event-loop turn so the promise chain inside a timer callback can finish.
+function flush(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+test("isDue：首拍、差 1 ms、刚好等于", () => {
+  assert.equal(isDue(1_000_000, 0, 300000), true);
+  assert.equal(isDue(1_000_000, 1_000_000 - 299_999, 300000), false);
+  assert.equal(isDue(1_000_000, 1_000_000 - 300_000, 300000), true);
+});
+
+test("runOnce 成功 → pushed，且 persist / minIntervalMs 与配置一致", async () => {
+  const config = testConfig({ host: "10.0.0.7", intervalMs: 600000, persist: true });
+  const { push, calls } = pushWith(async () => ({ ok: true, pages: 2, elapsedMs: 9 }));
+  const outcome = await runOnce({ config, render: renderPages(2), push });
+
+  assert.deepEqual(outcome, { status: "pushed", pages: 2 });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.target, { host: "10.0.0.7", port: 80 });
+  assert.equal(calls[0]!.opts?.persist, true);
+  assert.equal(calls[0]!.opts?.minIntervalMs, 600000);
+  assert.equal(calls[0]!.pages.length, 2);
+});
+
+test("runOnce 遇到 unreachable → skipped:unreachable", async () => {
+  const { push } = pushWith(async () => ({ ok: false, reason: "unreachable" }));
+  const outcome = await runOnce({ config: testConfig(), render: renderPages(1), push });
+  assert.deepEqual(outcome, { status: "skipped", reason: "unreachable" });
+});
+
+test("runOnce 渲染溢出 → render_failed，push 一次都没被调用", async () => {
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const render: RunDeps["render"] = () => {
+    throw new PaintError("overflow", "需要 9 页，上限 8 / needs 9 pages, limit 8");
+  };
+  const outcome = await runOnce({ config: testConfig(), render, push });
+
+  assert.equal(outcome.status, "render_failed");
+  assert.match(outcome.status === "render_failed" ? outcome.message : "", /overflow|9 页/);
+  assert.equal(calls.length, 0);
+});
+
+test("runOnce 遇到 http_error → push_failed", async () => {
+  const { push } = pushWith(async () => ({ ok: false, reason: "http_error", status: 500, message: "HTTP 500" }));
+  const outcome = await runOnce({ config: testConfig(), render: renderPages(1), push });
+  assert.deepEqual(outcome, { status: "push_failed", reason: "http_error", message: "HTTP 500" });
+});
+
+test("createScheduler：到点才推，间隔前进后才推第三拍", async () => {
+  const now = 5_000_000;
+  const clock = { value: now };
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const scheduler = createScheduler({
+    config: testConfig({ intervalMs: 300000 }),
+    render: renderPages(1),
+    push,
+    now: () => clock.value,
+  });
+
+  assert.deepEqual(await scheduler.tick(), { status: "pushed", pages: 1 });
+  assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "too_soon" });
+  assert.equal(calls.length, 1);
+  assert.equal(scheduler.lastAttemptAt(), now);
+
+  clock.value = now + 300000;
+  assert.deepEqual(await scheduler.tick(), { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 2);
+  assert.equal(scheduler.lastAttemptAt(), now + 300000);
+});
+
+test("createScheduler：上一拍还在跑时再 tick 不产生第二次推送", async () => {
+  let release: (result: PushResult) => void = () => undefined;
+  const gate = new Promise<PushResult>((resolve) => {
+    release = resolve;
+  });
+  const { push, calls } = pushWith(() => gate);
+  const scheduler = createScheduler({
+    config: testConfig(),
+    render: renderPages(1),
+    push,
+    now: () => 7_000_000,
+  });
+
+  const first = scheduler.tick();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "too_soon" });
+  assert.equal(calls.length, 1);
+
+  release({ ok: true, pages: 1, elapsedMs: 5 });
+  assert.deepEqual(await first, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
+});
+
+test("createScheduler：stop() 之后 tick 不再跑", async () => {
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const scheduler = createScheduler({
+    config: testConfig(),
+    render: renderPages(1),
+    push,
+    now: () => 0,
+  });
+  scheduler.stop();
+
+  assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "too_soon" });
+  assert.equal(calls.length, 0);
+});
+
+test("createScheduler：start 注册 15 s 定时器，回调推一次，stop 调停止函数", async () => {
+  const outcomes: RunOutcome[] = [];
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  let registered: { fn: () => void; ms: number } | null = null;
+  let stops = 0;
+  const scheduler = createScheduler(
+    {
+      config: testConfig(),
+      render: renderPages(1),
+      push,
+      now: () => 9_000_000,
+      setInterval: (fn, ms) => {
+        registered = { fn, ms };
+        return () => {
+          stops += 1;
+        };
+      },
+      onOutcome: (outcome) => outcomes.push(outcome),
+    },
+    15000,
+  );
+
+  scheduler.start();
+  assert.equal(registered!.ms, 15000);
+  registered!.fn();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(outcomes, [{ status: "pushed", pages: 1 }]);
+
+  // 同一个静态时钟下再敲一次：不到点，不再推。
+  // Ringing again on the same static clock is not due and pushes nothing.
+  registered!.fn();
+  await flush();
+  assert.equal(calls.length, 1);
+
+  scheduler.stop();
+  assert.equal(stops, 1);
+});

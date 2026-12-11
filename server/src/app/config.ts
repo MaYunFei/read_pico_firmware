@@ -1,0 +1,218 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：推送服务的持久配置：一个 JSON 文件，读时校验、写时原子替换。只管 device / push /
+ * dashboard 三段；不联网、不读环境变量、不读时钟。
+ *
+ * English: The push service's persisted config: one JSON file, validated on read and replaced
+ * atomically on write. It owns the device / push / dashboard sections only; no network, no
+ * environment, no clock.
+ *
+ * 冻结：dashboard 段沿用 dashboard.json 的键名（snake_case），与 parseDashboard 的输入同形，
+ * 所以存盘时要把模型里的 fontSize / deviceClock 转回 font_size / device_clock。
+ * Frozen: The dashboard section keeps dashboard.json's key names (snake_case) so it matches
+ * parseDashboard's input; saving maps fontSize / deviceClock back to font_size / device_clock.
+ */
+
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+
+import type {
+  DashboardBlock,
+  DashboardDeviceClock,
+  DashboardDocument,
+  DashboardItem,
+} from "../render/document.js";
+import { DashboardError, parseDashboard } from "../render/document.js";
+
+/// 配置里缺省不写的设备端口。/ The device port written when the config leaves it out.
+const DEFAULT_PORT = 80;
+/// 两拍之间最短 60 s，与设备插电时的整屏限频一致。/ At least 60 s between ticks, matching the device's plugged-in screen limit.
+const MIN_INTERVAL_MS = 60000;
+/// 缺省 5 分钟一拍。/ One tick every 5 minutes by default.
+const DEFAULT_INTERVAL_MS = 300000;
+/// 缺省设备地址：本机。/ Default device address: this host.
+const DEFAULT_HOST = "127.0.0.1";
+/// 缺省看板标题，同时也是对外产品名。/ The default dashboard title, which is also the product name.
+const DEFAULT_TITLE = "小纸 Pico";
+
+/// 一份完整配置：设备地址、推送节奏、看板文档本体。
+/// One whole config: device address, push cadence and the dashboard document itself.
+export interface AppConfig {
+  /// 设备地址与端口。/ Device address and port.
+  device: { host: string; port: number };
+  /// 推送节奏与持久化开关。/ Push cadence and the persist switch.
+  push: { intervalMs: number; persist: boolean };
+  /// 看板文档，直接用渲染层的模型。/ The dashboard document, straight from the render model.
+  dashboard: DashboardDocument;
+}
+
+/// 配置不合法；`code` 指出哪一段出的问题（`device.host`、`push.intervalMs`、`title` …）。
+/// Invalid config; `code` names the failing section (`device.host`, `push.intervalMs`, `title`, …).
+export class ConfigError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ConfigError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// 错误对象转成一行短文本，放进 ConfigError 的 message。
+// Turns an error into one short line for a ConfigError message.
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// 只有 ENOENT 才算「还没配过」；权限、目录之类的错误照样往上抛。
+// Only ENOENT means "never configured"; permission and directory errors go up.
+function isNotFound(error: unknown): boolean {
+  return isRecord(error) && error.code === "ENOENT";
+}
+
+/* ---- 缺省与校验 / Defaults and validation ---- */
+
+/// 缺省配置：device 127.0.0.1:80、intervalMs 300000（5 分钟）、persist false、
+/// dashboard 用 `{ title: "小纸 Pico", blocks: [] }`。
+export function defaultConfig(): AppConfig {
+  return {
+    device: { host: DEFAULT_HOST, port: DEFAULT_PORT },
+    push: { intervalMs: DEFAULT_INTERVAL_MS, persist: false },
+    dashboard: parseDashboard({ title: DEFAULT_TITLE, blocks: [] }),
+  };
+}
+
+// device 段：host 必填非空，port 缺省 80。
+// The device section: host is required and non-empty, port defaults to 80.
+function parseDevice(raw: unknown): AppConfig["device"] {
+  if (!isRecord(raw)) throw new ConfigError("device", "device must be an object");
+  const host = raw.host;
+  if (typeof host !== "string" || host.trim() === "") {
+    throw new ConfigError("device.host", "device.host must be a non-empty string");
+  }
+  const port = raw.port === undefined ? DEFAULT_PORT : raw.port;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new ConfigError("device.port", "device.port must be an integer in 1..65535");
+  }
+  return { host, port };
+}
+
+// push 段：intervalMs 不足 60 s 或不是整数就报错，persist 缺省 false。
+// The push section: a non-integer or sub-60 s intervalMs is an error, persist defaults to false.
+function parsePush(raw: unknown): AppConfig["push"] {
+  if (raw === undefined) return { intervalMs: DEFAULT_INTERVAL_MS, persist: false };
+  if (!isRecord(raw)) throw new ConfigError("push", "push must be an object");
+  const intervalMs = raw.intervalMs === undefined ? DEFAULT_INTERVAL_MS : raw.intervalMs;
+  if (typeof intervalMs !== "number" || !Number.isInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS) {
+    throw new ConfigError("push.intervalMs", `push.intervalMs must be an integer >= ${MIN_INTERVAL_MS}`);
+  }
+  const persist = raw.persist === undefined ? false : raw.persist;
+  if (typeof persist !== "boolean") {
+    throw new ConfigError("push.persist", "push.persist must be a boolean");
+  }
+  return { intervalMs, persist };
+}
+
+// dashboard 段交给渲染层解析；调用方只需要认 ConfigError 一种错误。
+// The dashboard section is handed to the render layer; callers only handle ConfigError.
+function parseDashboardSection(raw: unknown): DashboardDocument {
+  try {
+    return parseDashboard(raw);
+  } catch (error) {
+    if (error instanceof DashboardError) {
+      throw new ConfigError(error.code, `dashboard: ${error.message}`);
+    }
+    throw error;
+  }
+}
+
+/// 校验单个未知对象，供 loadConfig 与将来的 HTTP PUT 复用。
+export function parseConfig(input: unknown): AppConfig {
+  if (!isRecord(input)) throw new ConfigError("config", "config must be a JSON object");
+  return {
+    device: parseDevice(input.device),
+    push: parsePush(input.push),
+    dashboard: parseDashboardSection(input.dashboard),
+  };
+}
+
+/* ---- 读写 / Reading and writing ---- */
+
+/// 读文件并校验；文件不存在 → 返回 defaultConfig()。JSON 坏 / intervalMs < 60000 / device.host 空 → ConfigError。
+export async function loadConfig(path: string): Promise<AppConfig> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isNotFound(error)) return defaultConfig();
+    throw error;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text) as unknown;
+  } catch (error) {
+    throw new ConfigError("json", `${path} is not valid JSON: ${describe(error)}`);
+  }
+  return parseConfig(raw);
+}
+
+/// 原子写：写到 `<path>.tmp` 再 rename；父目录不存在就建。
+export async function saveConfig(path: string, config: AppConfig): Promise<void> {
+  const text = `${JSON.stringify(toJson(config), null, 2)}\n`;
+  const temp = `${path}.tmp`;
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(temp, text, "utf8");
+  await rename(temp, path);
+}
+
+/* ---- 模型回写 JSON / Model back to JSON ---- */
+
+// 模型 → dashboard.json 的键名。与 parseDashboard 对称：两边改一个就必须改另一个。
+// Model to dashboard.json key names, the mirror of parseDashboard; both change together.
+function dashboardToJson(doc: DashboardDocument): Record<string, unknown> {
+  return {
+    title: doc.title,
+    font_size: doc.fontSize,
+    blocks: doc.blocks.map(blockToJson),
+    subtitle: doc.subtitle,
+    updated: doc.updated,
+    footer: doc.footer,
+    device_clock: doc.deviceClock === undefined ? undefined : clockToJson(doc.deviceClock),
+  };
+}
+
+// 未定义的可选字段由 JSON.stringify 直接丢掉，这里不做取舍。
+// JSON.stringify drops undefined optional fields, so no pick-and-choose happens here.
+function blockToJson(block: DashboardBlock): Record<string, unknown> {
+  return block.type === "text"
+    ? { type: block.type, heading: block.heading, body: block.body }
+    : { type: block.type, heading: block.heading, items: block.items.map(itemToJson) };
+}
+
+function itemToJson(item: DashboardItem): Record<string, unknown> {
+  return { text: item.text, detail: item.detail, status: item.status, done: item.done, due: item.due };
+}
+
+function clockToJson(clock: DashboardDeviceClock): Record<string, unknown> {
+  return {
+    rect: [clock.rect.x, clock.rect.y, clock.rect.width, clock.rect.height],
+    time_px: clock.timePx,
+    date_px: clock.datePx,
+    date_gap: clock.dateGap,
+    font: clock.font,
+  };
+}
+
+function toJson(config: AppConfig): Record<string, unknown> {
+  return {
+    device: { host: config.device.host, port: config.device.port },
+    push: { intervalMs: config.push.intervalMs, persist: config.push.persist },
+    dashboard: dashboardToJson(config.dashboard),
+  };
+}
