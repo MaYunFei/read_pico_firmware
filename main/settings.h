@@ -38,6 +38,18 @@ void app_settings_set_last_boot(uint8_t reason);
 /// 浅睡拿起唤醒。默认关；有加速度计也不会自动开。/ Light-sleep pickup wake. Defaults off; an accelerometer does not turn it on.
 bool app_settings_pickup_wake(void);
 void app_settings_set_pickup_wake(bool on);
+/// 插电静默多少分钟后进 WiFi 省电档。默认关。
+/// Minutes of idle on mains before the WiFi power-save gear; off by default.
+typedef enum {
+    APP_ECO_OFF = 0,   ///< 不进省电档 / never
+    APP_ECO_3MIN = 1,  ///< 3 分钟 / 3 minutes
+    APP_ECO_10MIN = 2, ///< 10 分钟 / 10 minutes
+    APP_ECO_30MIN = 3, ///< 30 分钟 / 30 minutes
+} app_eco_t;
+/// 省电阈值，掉电保留。/ Power-save threshold, kept across power loss.
+app_eco_t app_settings_eco(void);
+/// 越界值按「关」保存。/ Out-of-range values are stored as off.
+void app_settings_set_eco(app_eco_t eco);
 /// 无线屏幕朝向档：竖屏、横屏、自动跟随加速度计。默认竖屏。
 /// / Wireless screen orientation gear: portrait, landscape, or auto-follow the accelerometer. Portrait by default.
 typedef enum {

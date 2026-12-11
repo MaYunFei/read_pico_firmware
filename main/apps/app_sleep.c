@@ -15,6 +15,8 @@
  * is 350mg / 3 samples; description follows the mode. KEY3 is the loop menu handle.
  */
 
+#include <stdio.h>
+
 #include "app.h"
 #include "display.h"
 #include "esp_log.h"
@@ -32,7 +34,7 @@ extern const app_desc_t app_sleep;
 #define SLEEP_POLL_MS 1500
 #define SLEEP_CHIP_H 56
 #define SLEEP_CHIP_GAP 8
-#define SLEEP_CHIP_COLS 4
+#define SLEEP_CHIP_COLS 5
 
 #define SLEEP_HIT_NONE (-1)
 #define SLEEP_HIT_LIGHT 0
@@ -41,6 +43,7 @@ extern const app_desc_t app_sleep;
 #define SLEEP_HIT_TRY 10
 #define SLEEP_HIT_READ 11
 #define SLEEP_HIT_PICKUP 12
+#define SLEEP_HIT_ECO 13
 
 typedef struct {
     int wake_y;
@@ -49,6 +52,7 @@ typedef struct {
     int mode_y;
     int desc_y;
     EpdRect pickup;
+    EpdRect eco;
     EpdRect try_btn;
     EpdRect read_btn;
 } sleep_geom_t;
@@ -71,7 +75,7 @@ static const int k_mode_ids[] = {
     SLEEP_HIT_LIGHT, SLEEP_HIT_DEEP, SLEEP_HIT_OFF,
 };
 static const char* const k_chip_btn[] = {
-    "按键 Key", "拿起 Pickup", "闹钟 Alarm", "来电开机 AC On",
+    "按键 Key", "拿起 Pickup", "闹钟 Alarm", "来电开机 AC On", "省电",
 };
 static const char* const k_bar_btn[] = { "试睡 Try", "读取 Read" };
 
@@ -98,6 +102,7 @@ static sleep_geom_t sleep_geom(void) {
         .mode_y = mode_y,
         .desc_y = mode_y + UI_BTN_H + UI_SECTION_GAP,
         .pickup = sleep_chip_rect(1, chip_y),
+        .eco = sleep_chip_rect(4, chip_y),
         .try_btn = ui_bar_rect(0, 2),
         .read_btn = ui_bar_rect(1, 2),
     };
@@ -185,15 +190,34 @@ static void sleep_notice_text(app_sleep_mode_t mode, const char** zh, const char
     }
 }
 
+// 省电 chip 的文案随档位变；按卡片约定不写「分」字。
+// The eco chip label follows the gear; no unit suffix, per the card.
+static void eco_chip_label(char* out, size_t cap) {
+    switch (app_settings_eco()) {
+        case APP_ECO_3MIN: snprintf(out, cap, "省电3"); break;
+        case APP_ECO_10MIN: snprintf(out, cap, "省电10"); break;
+        case APP_ECO_30MIN: snprintf(out, cap, "省电30"); break;
+        case APP_ECO_OFF:
+        default: snprintf(out, cap, "省电 关"); break;
+    }
+}
+
 static void draw_wake_chips(uint8_t* framebuffer, int y) {
     const bool on[] = {
         true,
         sleep_pickup_on(),
         s_ui.pmu_ok && s_ui.alarm_mode != 0,
         s_ui.pmu_ok && s_ui.wake_on_charge != 0,
+        app_settings_eco() != APP_ECO_OFF,
     };
     for (int i = 0; i < SLEEP_CHIP_COLS; i++) {
-        ui_draw_chip(framebuffer, sleep_chip_rect(i, y), k_chip_btn[i], on[i]);
+        char eco_label[16];
+        const char* label = k_chip_btn[i];
+        if (i == SLEEP_CHIP_COLS - 1) {
+            eco_chip_label(eco_label, sizeof(eco_label));
+            label = eco_label;
+        }
+        ui_draw_chip(framebuffer, sleep_chip_rect(i, y), label, on[i]);
     }
 }
 
@@ -301,6 +325,7 @@ static void draw_sleep_page(uint8_t* framebuffer) {
 
 static int sleep_hit_test(const sleep_geom_t* g, uint16_t x, uint16_t y) {
     if (ui_rect_hit(g->pickup, x, y)) return SLEEP_HIT_PICKUP;
+    if (ui_rect_hit(g->eco, x, y)) return SLEEP_HIT_ECO;
     int hit = ui_grid_hit(x, y, 3, 1, g->mode_y, UI_BTN_H, k_mode_ids);
     if (hit >= 0) return hit;
     if (ui_rect_hit(g->try_btn, x, y)) return SLEEP_HIT_TRY;
@@ -333,6 +358,12 @@ static app_redraw_t sleep_on_hit(app_ctx_t* ctx, int hit) {
             app_settings_set_pickup_wake(!app_settings_pickup_wake());
             ESP_LOGI(TAG, "pickup wake %s", sleep_pickup_on() ? "on" : "off");
             return APP_REDRAW_PAGE;
+        case SLEEP_HIT_ECO: {
+            const app_eco_t next = (app_eco_t)((app_settings_eco() + 1) % (APP_ECO_30MIN + 1));
+            app_settings_set_eco(next);
+            ESP_LOGI(TAG, "mains eco %u", (unsigned)next);
+            return APP_REDRAW_PAGE;
+        }
         case SLEEP_HIT_READ:
             sleep_reload(ctx);
             return APP_REDRAW_PAGE;

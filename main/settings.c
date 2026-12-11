@@ -23,6 +23,7 @@
 #define NVS_KEY_WAKE "lwake"
 #define NVS_KEY_BOOT "lboot"
 #define NVS_KEY_PICKUP "pickup"
+#define NVS_KEY_ECO "eco"
 #define NVS_KEY_BOOK_PX "bk_px"
 #define NVS_KEY_BOOK_LSPACE "bk_lspace"
 #define NVS_KEY_BOOK_SHAKE "bk_shake"
@@ -34,6 +35,7 @@ static char s_font[FONT_PATH_MAX];
 static uint8_t s_last_wake;
 static uint8_t s_last_boot;
 static bool s_pickup_wake;
+static app_eco_t s_eco = APP_ECO_OFF;
 static uint8_t s_book_px = 48;
 static uint8_t s_book_line_spacing = 150;
 static bool s_book_shake;
@@ -78,6 +80,8 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_BOOT, &boot) == ESP_OK) s_last_boot = boot;
     uint8_t pickup = 0;
     if (nvs_get_u8(h, NVS_KEY_PICKUP, &pickup) == ESP_OK) s_pickup_wake = pickup != 0;
+    uint8_t eco;
+    if (nvs_get_u8(h, NVS_KEY_ECO, &eco) == ESP_OK && eco <= APP_ECO_30MIN) s_eco = (app_eco_t)eco;
     uint8_t book_px = 48, book_shake = 0;
     if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
     if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
@@ -158,6 +162,17 @@ void app_settings_set_pickup_wake(bool on) {
     if (s_pickup_wake == on) return;
     s_pickup_wake = on;
     nvs_put_u8(NVS_KEY_PICKUP, on ? 1 : 0);
+}
+
+app_eco_t app_settings_eco(void) {
+    return s_eco;
+}
+
+void app_settings_set_eco(app_eco_t eco) {
+    if (eco > APP_ECO_30MIN) eco = APP_ECO_OFF;
+    if (s_eco == eco) return;
+    s_eco = eco;
+    nvs_put_u8(NVS_KEY_ECO, (uint8_t)eco);
 }
 
 void app_settings_set_font_path(const char* path) {
