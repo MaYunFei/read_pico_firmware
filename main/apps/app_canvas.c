@@ -64,6 +64,9 @@ static const char* TAG = "canvas_page";
 static const char* TAG_LISTEN = "listen_page";
 
 #define CANVAS_POLL_MS 1000
+// 充电态只给 /state 用，5 秒一次 8 字节免帧读即可。
+// The charge state only feeds /state; one 8-byte frame-free read every 5 s is enough.
+#define CANVAS_POWER_POLL_MS 5000
 // 未拿到地址时缩短状态轮询，让“已连接”和 IP 更快上屏。
 // Poll status faster until an address arrives so "connected" and the IP reach the screen sooner.
 #define CANVAS_CONNECT_POLL_MS 250
@@ -144,6 +147,9 @@ static read_pico_net_mode_t s_mode = READ_PICO_NET_MODE_STA;
 static esp_err_t s_start_error;
 static read_pico_canvas_status_t s_status;
 static int64_t s_poll_ms;
+// 充电态的独立低频轮询时刻，与状态轮询分开。
+// Own low-rate poll stamp for the charge state, kept apart from the status poll.
+static int64_t s_power_poll_ms;
 
 /* ---- 设备端时钟 / Device-side clock ---- */
 
@@ -704,6 +710,34 @@ static const char* canvas_orientation(bool* fixed, void* ctx) {
     return s_land ? "landscape" : "portrait";
 }
 
+// 充电态用配套端可读的英文 token；与 docs/PROTOCOL.md 的 /state 表一致。
+// Charge states get tokens the companion can read; they match the /state table in docs/PROTOCOL.md.
+static const char* canvas_charge_token(uint8_t state) {
+    switch (state) {
+        case PMU_CHARGE_NOT_CHARGING: return "idle";
+        case PMU_CHARGE_CHARGING: return "charging";
+        case PMU_CHARGE_FULL_INFERRED: return "full";
+        case PMU_CHARGE_FAULT: return "fault";
+        default: return "unknown";
+    }
+}
+
+// 只读 PMU 快照，不发 I2C 命令：这个回调在 HTTP 任务里跑，命令配对没有互斥保护。
+// Reads the PMU snapshot only and issues no I2C command: this callback runs in the HTTP
+// task, where command/response pairing has no mutex.
+static void canvas_power_state(const char** charge, bool* on_usb, void* ctx) {
+    (void)ctx;
+    const pmu_snapshot_t* s = read_pico_pmu_get();
+    uint8_t state = s != NULL ? s->charge_state : PMU_CHARGE_UNKNOWN;
+    // QUICK 的 VALID 位为 1 时它的充电态更新，优先用它。
+    // The QUICK copy is fresher once its VALID bit is set, so prefer it.
+    if (s != NULL && (s->qb_flags & 0x01) != 0) state = s->qb_charge;
+    if (charge != NULL) *charge = canvas_charge_token(state);
+    if (on_usb != NULL) {
+        *on_usb = s != NULL && (s->flags & PMU_STATUS_CHARGE_PIN_HIGH) != 0;
+    }
+}
+
 // HTTP 任务里字体刚落盘：只清“字体已解析”标记，下一次 tick 重新扫卡并换字体。
 // 这里不碰字形缓存也不画屏；绘制仍由主循环做。
 // A font just landed in the HTTP task: clear the "font resolved" flag only, so the next tick
@@ -723,6 +757,7 @@ static esp_err_t start_service(read_pico_net_mode_t mode) {
         .page_state = canvas_page_state,
         .state_page = canvas_state_page,
         .clock_font = canvas_clock_font_state,
+        .power_state = canvas_power_state,
         .orientation = canvas_orientation,
         .on_font_stored = canvas_font_stored,
     };
@@ -1983,6 +2018,7 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_last_ms = 0;
     s_show_status = true;
     s_poll_ms = 0;
+    s_power_poll_ms = 0;
     // 档位决定起始朝向；自动档先把传感器打开，等 6D 判定自己去换。
     // The gear picks the starting orientation; auto powers the sensor up and lets the 6D verdict turn it.
     s_gear = app_settings_canvas_orient();
@@ -2323,6 +2359,13 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
     // Auto gear checks the orientation first; a turn presents itself and ends this tick.
     const app_redraw_t turned = orientation_tick(ctx);
     if (turned != APP_REDRAW_NONE) return turned;
+
+    // 充电态：低频、免帧、只读快照，页面自己的轮询不算用户活动。
+    // Charge state: low rate, frame-free, snapshot only; a page poll is not user activity.
+    if (s_power_poll_ms == 0 || ctx->now_ms - s_power_poll_ms >= CANVAS_POWER_POLL_MS) {
+        s_power_poll_ms = ctx->now_ms;
+        (void)read_pico_pmu_quick_refresh();
+    }
 
     // 配网子视图先扫描；其余轮询让路。
     // The provisioning sub-view scans first; other polling yields.

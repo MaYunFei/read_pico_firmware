@@ -290,6 +290,8 @@ On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and 
 | `last_ms` | number | 最近一次处理毫秒数，含请求的持久化写入 / last processing duration in ms, including a requested persist |
 | `last_upload_ms` | number | 最近成功帧的设备开机毫秒数；0 表示没有 / device uptime ms of the last frame; 0 if none |
 | `uptime_ms` | number | 设备开机毫秒数 / device uptime in ms |
+| `charge_state` | string | 充电态：`unknown` / `idle` / `charging` / `full` / `fault`；旧固件或未配置页面没有该字段 / charge state: `unknown`, `idle`, `charging`, `full` or `fault`; absent on older firmware or when the page does not supply it |
+| `on_usb` | bool | 是否接着 USB 电源（PMU 的 CHARGE_PIN_HIGH）；与 `charge_state` 同时出现 / whether USB power is present (the PMU's CHARGE_PIN_HIGH); appears together with `charge_state` |
 | `clock_font` | string | 设备端时钟**实际**使用的字体名；未启用时钟为空串，旧固件没有该字段 / the font the device clock actually uses; empty while no clock runs, absent on older firmware |
 | `clock_font_ok` | bool | 请求的 `font` 是否在卡上命中；未启用时钟为 false / whether the requested `font` was found on the card; false while no clock runs |
 | `sd_free` | number | TF 卡剩余字节；无卡或旧固件没有该字段，按 0 处理 / free bytes on the TF card; absent without a card or on older firmware, read as 0 |
@@ -303,6 +305,7 @@ On the merged Wireless screen the headers carry both `X-Canvas-Protocol: 1` and 
  "orientation":"portrait","width":684,"height":1216,"page_count":3,"page_index":1,
  "frames":3,"failures":0,
  "last_ms":238,"last_upload_ms":120000,"uptime_ms":500000,
+ "charge_state":"charging","on_usb":true,
  "clock_font":"","clock_font_ok":false,"sd_free":15200000000,"sd_total":16000000000}
 ```
 

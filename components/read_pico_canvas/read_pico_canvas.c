@@ -286,6 +286,15 @@ static esp_err_t state_handler(httpd_req_t* req) {
     cJSON_AddNumberToObject(json, "last_ms", last_ms);
     cJSON_AddNumberToObject(json, "last_upload_ms", last_upload_ms);
     cJSON_AddNumberToObject(json, "uptime_ms", (double)(esp_timer_get_time() / 1000));
+    // 电源：配套端据此决定推送节奏，也让「插着还是电池」在浏览器里可查。
+    // Power: the companion paces its pushes by this, and it makes "mains or battery" checkable.
+    if (s_cfg.power_state != NULL) {
+        const char* charge = "unknown";
+        bool on_usb = false;
+        s_cfg.power_state(&charge, &on_usb, s_cfg.sink_ctx);
+        cJSON_AddStringToObject(json, "charge_state", charge != NULL ? charge : "unknown");
+        cJSON_AddBoolToObject(json, "on_usb", on_usb);
+    }
     // 设备端时钟实际用的字体：发送端用它发现「卡上没有这个 TTF」，避免两侧字形悄悄不一致。
     // The font the device clock actually uses; the sender compares it to catch a missing TTF
     // before the two sides drift apart.

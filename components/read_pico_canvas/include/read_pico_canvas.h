@@ -123,6 +123,12 @@ typedef struct {
     /// The name must stay valid during the call and is empty while no device clock runs; `matched`
     /// says the requested font was found on the card and is in use.
     void (*clock_font)(const char** name, bool* matched, void* ctx);
+    /// 可选：返回充电态与是否接 USB，供统一 GET /state。`charge` 取
+    /// "unknown" / "idle" / "charging" / "full" / "fault" 之一，指针须在调用期间有效。
+    /// Optional: the charge state and whether USB power is present, for the unified GET /state.
+    /// `charge` is one of "unknown" / "idle" / "charging" / "full" / "fault" and must stay valid
+    /// during the call.
+    void (*power_state)(const char** charge, bool* on_usb, void* ctx);
     /// 可选：返回 `"portrait"` 或 `"landscape"`，并把 *fixed 置为“手动档固定朝向”。
     /// GET /state 报这个朝向；fixed 为真时，另一朝向的帧按 400 拒绝。
     /// Optional: return `"portrait"` or `"landscape"` and set *fixed when a manual gear pins it.
