@@ -157,6 +157,25 @@ static int64_t s_last_present_ms;
 // 最近一次因插电被推迟的帧号，只为让 hold 日志每帧一条而不是每 tick 一条。
 // Sequence of the frame last deferred on mains, so the hold log is one line per frame, not per tick.
 static unsigned s_held_seq;
+// 省电档：主循环侧最后一次输入、HTTP 任务侧最后一次请求（秒），以及当前是否在省电档。
+// 秒值必须是 32 位：HTTP 任务与主循环并发，64 位写会撕裂。
+// Power save: the last loop-side input, the last request in seconds from the HTTP task, and whether
+// the max-modem gear is on. The seconds are 32-bit because the HTTP task and the loop race, and a
+// 64-bit store would tear.
+static int64_t s_last_activity_ms;
+static volatile uint32_t s_http_activity_s;
+static bool s_eco_on;
+
+// 睡眠页设定的省电阈值；关档（APP_ECO_OFF）返回 0，调用方据此永不降档。
+// The power-save threshold from the sleep page; the off gear (APP_ECO_OFF) returns 0 and never drops.
+static int64_t eco_threshold_ms(void) {
+    switch (app_settings_eco()) {
+        case APP_ECO_3MIN: return 3 * 60 * 1000;
+        case APP_ECO_10MIN: return 10 * 60 * 1000;
+        case APP_ECO_30MIN: return 30 * 60 * 1000;
+        default: return 0; // APP_ECO_OFF
+    }
+}
 
 /* ---- 设备端时钟 / Device-side clock ---- */
 
@@ -532,6 +551,9 @@ static bool canvas_turn_page(int delta) {
 
 static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t* frame, void* ctx) {
     (void)ctx;
+    // 任意请求都是活动：在主循环下一轮判定省电档之前先打戳。
+    // Any request is activity: stamp it before the next loop-side power-save verdict.
+    s_http_activity_s = (uint32_t)(esp_timer_get_time() / 1000000);
     if (!frame || !s_frame_lock) return READ_PICO_CANVAS_SINK_BUSY;
 
     unsigned page_count = frame->page_count ? frame->page_count : 1;
@@ -2028,6 +2050,12 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_power_poll_ms = 0;
     s_last_present_ms = 0;
     s_held_seq = 0;
+    // 省电档每次进页重新计时并落回默认档；进页本身算一次输入，所以起点是当前时刻。
+    // Power save restarts its timer on every entry and falls back to the default gear; entering the
+    // page is itself an input, so the clock starts now. ctx->now_ms is not yet refreshed here.
+    s_last_activity_ms = esp_timer_get_time() / 1000;
+    s_eco_on = false;
+    ESP_LOGI(TAG, "canvas eco %llds", (long long)(eco_threshold_ms() / 1000));
     // 档位决定起始朝向；自动档先把传感器打开，等 6D 判定自己去换。
     // The gear picks the starting orientation; auto powers the sensor up and lets the 6D verdict turn it.
     s_gear = app_settings_canvas_orient();
@@ -2090,6 +2118,13 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_gear = app_settings_canvas_orient();
     s_land = false;
     epd_set_rotation(EPD_ROT_INVERTED_PORTRAIT);
+    // 离页必回落默认档：省电标志留在 read_pico_net 里，不复位下次进页会莫名又进省电。
+    // Leaving always returns to the default gear: the flag lives in read_pico_net, and not resetting
+    // it would put the next entry back into power save unasked.
+    if (s_eco_on) {
+        s_eco_on = false;
+        (void)read_pico_net_set_power_save(false);
+    }
     // 先停服务：画布停止会先停 HTTP、解绑听书路由，之后才能释放正文与版面。
     // Stop first: canvas stop tears down HTTP and detaches listen routes before text and layout are freed.
     read_pico_canvas_stop();
@@ -2363,11 +2398,33 @@ static app_redraw_t cycle_orientation(app_ctx_t* ctx) {
     return present_orientation_change(ctx);
 }
 
+// 省电档判定：插电、超阈值、且停在画布模式时才降档；其它一切情况立即回落。
+// Power-save verdict: drop to max modem only when on mains, past the threshold and still on canvas;
+// everything else falls back at once.
+static void eco_tick(app_ctx_t* ctx) {
+    const int64_t threshold = eco_threshold_ms();
+    const pmu_snapshot_t* pmu = read_pico_pmu_get();
+    const bool on_mains = pmu != NULL && (pmu->flags & PMU_STATUS_CHARGE_PIN_HIGH) != 0;
+    const int64_t http_ms = (int64_t)s_http_activity_s * 1000;
+    const int64_t last = s_last_activity_ms > http_ms ? s_last_activity_ms : http_ms;
+    const bool want = on_mains && threshold > 0 && s_screen == SCREEN_MODE_CANVAS &&
+        (ctx->now_ms < last || ctx->now_ms - last >= threshold);
+    if (want == s_eco_on) return;
+    s_eco_on = want;
+    const esp_err_t err = read_pico_net_set_power_save(want);
+    ESP_LOGI(TAG, "wifi ps %s (%s)", want ? "max_modem" : "min_modem", esp_err_to_name(err));
+}
+
 static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
     // 自动档先看朝向；换向时它自己刷完并结束本轮。
     // Auto gear checks the orientation first; a turn presents itself and ends this tick.
     const app_redraw_t turned = orientation_tick(ctx);
     if (turned != APP_REDRAW_NONE) return turned;
+
+    // 触摸与按键都算用户活动；本轮的手势先把省电计时拉满，再判要不要降档。
+    // Touch and keys count as user activity: a gesture refreshes the timer before the verdict.
+    if (ctx->pressed || ctx->released || ctx->consumed) s_last_activity_ms = ctx->now_ms;
+    eco_tick(ctx);
 
     // 充电态：低频、免帧、只读快照，页面自己的轮询不算用户活动。
     // Charge state: low rate, frame-free, snapshot only; a page poll is not user activity.

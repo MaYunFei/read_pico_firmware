@@ -72,6 +72,13 @@ void read_pico_net_stop(void);
 bool read_pico_net_running(void);
 /// 驱动有界重连；由当前页每轮调用。/ Drive bounded retries; called each tick by the current page.
 void read_pico_net_service_poll(void);
+/// 切 WiFi 省电档。max_modem 为真时用 WIFI_PS_MAX_MODEM（beacon 之间睡，DTIM 缓存的帧照收），
+/// 为假时回 IDF 默认的 WIFI_PS_MIN_MODEM。网络未启动时只记下选择，下次 start 成功后自动应用。
+/// Switch the WiFi power-save gear. max_modem selects WIFI_PS_MAX_MODEM (sleeps between beacons and
+/// still receives frames buffered for DTIM); false returns to the IDF default WIFI_PS_MIN_MODEM.
+/// While the network is stopped the choice is only remembered and applied on the next start.
+esp_err_t read_pico_net_set_power_save(bool max_modem);
+
 /// 跨任务复制状态快照。/ Copy a status snapshot across tasks.
 void read_pico_net_get_status(read_pico_net_status_t* out);
 

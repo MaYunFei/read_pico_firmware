@@ -54,6 +54,7 @@ static esp_event_handler_instance_t s_wifi_events;
 static esp_event_handler_instance_t s_ip_events;
 static bool s_wifi_events_registered;
 static bool s_ip_events_registered;
+static bool s_max_modem;
 
 /* ---- 状态 / State ---- */
 
@@ -354,6 +355,12 @@ void read_pico_net_stop(void) {
     portEXIT_CRITICAL(&s_lock);
 }
 
+esp_err_t read_pico_net_set_power_save(bool max_modem) {
+    s_max_modem = max_modem;
+    if (!s_started) return ESP_OK;
+    return esp_wifi_set_ps(max_modem ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM);
+}
+
 esp_err_t read_pico_net_start(const read_pico_net_cfg_t* cfg) {
     if (!cfg || (cfg->mode != READ_PICO_NET_MODE_AP && cfg->mode != READ_PICO_NET_MODE_STA)) {
         return ESP_ERR_INVALID_ARG;
@@ -442,6 +449,7 @@ esp_err_t read_pico_net_start(const read_pico_net_cfg_t* cfg) {
     err = esp_wifi_start();
     if (err != ESP_OK) goto fail;
     s_started = true;
+    if (s_max_modem) esp_wifi_set_ps(WIFI_PS_MAX_MODEM);
 
     portENTER_CRITICAL(&s_lock);
     s_state.stopping = false;
