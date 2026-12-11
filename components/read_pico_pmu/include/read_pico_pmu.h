@@ -161,6 +161,9 @@ esp_err_t read_pico_pmu_quick_refresh(void);
 /// Sync the charge LED with the current charge state: off when full, on otherwise (including
 /// unknown / fault / not charging). The switch lives in PMU RAM only and returns to the
 /// default "on" after a CW32 reset, so every boot and every charge-state change re-sends it.
+/// 本函数按当前快照去重：状态没变时是空操作，可以放在 5 s 级 tick 上反复调用。
+/// The call dedupes against the snapshot: unchanged state is a no-op, so a 5 s tick may call
+/// it repeatedly.
 esp_err_t read_pico_pmu_sync_charge_led(void);
 
 /// 读一次墙上时间（UTC 秒）与对时标志；不刷快照、不联网。

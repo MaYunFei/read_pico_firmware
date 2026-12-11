@@ -53,11 +53,27 @@
 // Retry the saved SD font shortly after a card appears or mounts.
 #define FONT_RETRY_INTERVAL_MS 3000
 #define MEDIA_POLL_INTERVAL_MS 500
+// 充电灯策略是设备级的，跟当前页面无关；快照跟 5 s tick 走，开关只在充电态变化时才重发。
+// The charge LED is device-level, not page-level: the snapshot follows a 5 s tick and the switch
+// is only re-sent when the charge state changes.
+#define APP_CHARGE_LED_MS 5000
 
 static int64_t s_lock_ignore_until_ms;
 
 void app_lock_ignore_for(int64_t ms) {
     s_lock_ignore_until_ms = esp_timer_get_time() / 1000 + ms;
+}
+
+static void charge_led_tick(int64_t now_ms, const app_desc_t* current) {
+    static int64_t last_ms;
+    // 自检页连着占用 PMU，这时不插队发命令。
+    // A page that holds the PMU keeps its event queue; do not interleave commands.
+    if (!read_pico_pmu_ready() || current->holds_pmu) return;
+    if (last_ms != 0 && now_ms - last_ms < APP_CHARGE_LED_MS) return;
+    last_ms = now_ms;
+    // 读不到新快照就不动灯：拿旧值重发会把该亮的灯关掉。
+    // Without a fresh snapshot the LED stays as is; a stale value could switch off a lit one.
+    if (read_pico_pmu_quick_refresh() == ESP_OK) (void)read_pico_pmu_sync_charge_led();
 }
 
 void app_present(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t redraw) {
@@ -447,6 +463,7 @@ void app_loop_run(const app_loop_config_t* config) {
 
         ctx.now_ms = esp_timer_get_time() / 1000;
         rails_idle_check(ctx.now_ms);
+        charge_led_tick(ctx.now_ms, current);
 
         // 电源键短按或空闲超时 = 锁屏。自检页要连着占用 PMU，这时不抢它的事件队列。
         // Short power-key press or idle timeout locks. A page that holds the PMU keeps its event queue.

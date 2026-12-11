@@ -26,6 +26,9 @@ static uint16_t s_seq = 1;
 static bool s_ready;
 static uint8_t s_last_payload[PMU_FRAME_PAYLOAD_SIZE];
 static uint8_t s_last_plen;
+// 上次成功下发的灯开关；-1 表示未知（PMU 复位后回默认 1，所以每次 init 都清回 -1）。
+// Last enable actually sent; -1 means unknown (PMU resets to 1, so init clears it).
+static int8_t s_led_sent = -1;
 
 /* ---- 帧收发 / Frame I/O ---- */
 uint16_t pmu_crc16_ccitt_false(const uint8_t* data, uint16_t length) {
@@ -663,8 +666,12 @@ esp_err_t read_pico_pmu_sync_charge_led(void) {
     const uint8_t state = (s_snap.qb_flags & k_quick_flag_battery_valid) != 0
         ? s_snap.qb_charge : s_snap.charge_state;
     const uint8_t enable = state == PMU_CHARGE_FULL_INFERRED ? 0 : 1;
+    // 状态没变就不发命令，免得 5 s tick 上每轮刷一条日志。
+    // Nothing to send while the state stays the same, so a 5 s tick stays quiet.
+    if (s_led_sent == (int8_t)enable) return ESP_OK;
     esp_err_t err = read_pico_pmu_cmd(PMU_CMD_CONFIG_SET_CHARGE_LED, &enable, 1);
     if (err == ESP_OK) {
+        s_led_sent = (int8_t)enable;
         ESP_LOGI(TAG, "charge LED %s (%s)", enable ? "on" : "off", pmu_charge_name(state));
     } else {
         ESP_LOGW(
@@ -721,6 +728,7 @@ esp_err_t pmu_wall_clock_set(uint32_t unix_sec) {
 
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus_handle, const read_pico_pmu_config_t* config) {
     memset(&s_snap, 0, sizeof(s_snap));
+    s_led_sent = -1;
     if (config == NULL || bus_handle == NULL) return ESP_ERR_INVALID_ARG;
 
     uint16_t addr = config->i2c_addr ? config->i2c_addr : PMU_I2C_ADDR;
@@ -804,6 +812,7 @@ esp_err_t read_pico_pmu_deinit(void) {
     s_bus = NULL;
     s_dev = NULL;
     s_ready = false;
+    s_led_sent = -1;
     memset(&s_snap, 0, sizeof(s_snap));
     return ESP_OK;
 }

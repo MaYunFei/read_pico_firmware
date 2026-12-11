@@ -36,7 +36,7 @@
 | 1 | `/state` 能读到充电状态与是否接电源（USB / 电池） | `curl /state` 输出含 `charge_state` 与 `on_usb`，插拔电源时值随之变化 |
 | 2 | 充电中不发整屏高频刷新：整屏推送合并到不少于设定间隔，且始终呈现最新一帧；分钟时钟不受影响 | 纯函数宿主测试全绿；串口日志：充电中整页刷新间隔 ≥ 设定值；分钟 DU 仍每 60 s 一次 |
 | 3 | 充满后灯全灭 | 目视：充满后无呼吸、无常亮；`/state` 读到 `charge_state` 为 `full`；再插电进入充电时呼吸灯恢复 |
-| 4 | 插电且无人交互 N 分钟（睡眠页「省电」chip：关 / 3 / 10 / 30 分）切到 WiFi 省电档，`/state` 仍可达（延迟变大）；触摸、按键或任意 HTTP 请求立即回常规档 | 串口日志出现 `wifi ps max_modem` → 期间 `curl /state` 仍成功 → 触摸后日志出现 `wifi ps min_modem`；耗时记入日志 |
+| 4 | 插电且无人交互 N 分钟（睡眠页「省电」chip：关 / 3 / 10 / 30 分）切到 WiFi 省电档，`/state` 仍可达（延迟变大）；触摸、按键或图片推送（`POST /image`）立即回常规档 | 串口日志出现 `wifi ps max_modem` → 期间 `curl /state` 仍成功 → 触摸后日志出现 `wifi ps min_modem`；耗时记入日志 |
 | 5 | 拔电后恢复常规：灯策略回落、刷新不再合并、WiFi 回到常规档 | 拔电 30 s 内 `/state` 可达，日志出现 `mains lost, normal mode` |
 | 6 | 不回归：画布传图、听书、设备端时钟、字体入库全部正常 | `swift test` 211 条全绿；`run_canvas_host_tests.sh` / `run_font_store_host_tests.sh` ok；真机各页走一遍 |
 
@@ -55,8 +55,12 @@
 - 灯开关必须**在开机与充电态变化时都重发**：只在开机发一次时，充电中开机、充满后就一直亮着。
   `read_pico_pmu_sync_charge_led()` 自己做去重（记住上次发出的 enable，相同则不发命令），
   所以可以放在 5 s 级 tick 上反复调用。
-- 省电档要能被打断的路径：触摸与按键走 `app_loop` 的输入分发；HTTP 请求在 sink 回调里打活动戳。
+- 省电档要能被打断的路径：触摸与按键走 `app_loop` 的输入分发；只有图片推送（`POST /image`）在
+  `canvas_sink` 里打活动戳。`GET /state`、`PUT /fonts`、`WS /listen` **不算**活动：看板轮询与长连接
+  会把设备反复拉回常规档，省电档就白降了；它们本身在省电档下仍能正常收发，只是延迟变大。
   页面自己的轮询刷新**不算**活动（与 `app_loop` 现有「页面轮询不重置 idle」规则一致）。
-- 省电档必须可打断且不留残留：任何 HTTP 请求、按键、触摸都立即回 `MIN_MODEM`，
+- 真机实测（2026-12-11，T-005 固件）：183 s 踩到阈值打 `wifi ps max_modem`；期间 `curl /state` 200、
+  约 0.44 s；`POST /image` 立即回落 `min_modem`；`GET /state` 不回落——与本条约束一致。
+- 省电档必须可打断且不留残留：图片推送、按键、触摸都立即回 `MIN_MODEM`，
   不能出现「设备失联且叫不醒」或「拔电后还在省电档」。
 - 取舍记录见 `docs/adr/0001-m18-plugged-eco-mode.md`。
