@@ -42,6 +42,7 @@
 #include "canvas_convert.h"
 #include "canvas_decode.h"
 #include "canvas_persist.h"
+#include "charge_policy.h"
 #include "display.h"
 #include "e0470_epaper_waveform.h"
 #include "esp_heap_caps.h"
@@ -150,6 +151,12 @@ static int64_t s_poll_ms;
 // 充电态的独立低频轮询时刻，与状态轮询分开。
 // Own low-rate poll stamp for the charge state, kept apart from the status poll.
 static int64_t s_power_poll_ms;
+// 上一次整屏推送的时刻；插电限频只认它。
+// Stamp of the last whole-page present; the mains rate limit keys off it.
+static int64_t s_last_present_ms;
+// 最近一次因插电被推迟的帧号，只为让 hold 日志每帧一条而不是每 tick 一条。
+// Sequence of the frame last deferred on mains, so the hold log is one line per frame, not per tick.
+static unsigned s_held_seq;
 
 /* ---- 设备端时钟 / Device-side clock ---- */
 
@@ -2019,6 +2026,8 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_show_status = true;
     s_poll_ms = 0;
     s_power_poll_ms = 0;
+    s_last_present_ms = 0;
+    s_held_seq = 0;
     // 档位决定起始朝向；自动档先把传感器打开，等 6D 判定自己去换。
     // The gear picks the starting orientation; auto powers the sensor up and lets the 6D verdict turn it.
     s_gear = app_settings_canvas_orient();
@@ -2399,10 +2408,26 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
 
     unsigned seq = s_frame_seq;
     if (seq != s_seen_seq) {
-        s_seen_seq = seq;
-        s_show_status = false;
-        ESP_LOGI(TAG, "present frame %u decode=%lldms", seq, (long long)s_last_ms);
-        return APP_REDRAW_FULL;
+        // 插电时限频，绝不丢帧：不推进 s_seen_seq，缓冲里永远是最新一帧。
+        // On mains the push is rate-limited, never dropped: s_seen_seq stays put, so the buffer
+        // still holds the newest frame.
+        const pmu_snapshot_t* pmu = read_pico_pmu_get();
+        const bool on_mains = pmu != NULL && (pmu->flags & PMU_STATUS_CHARGE_PIN_HIGH) != 0;
+        if (charge_present_due(on_mains, ctx->now_ms, s_last_present_ms)) {
+            s_seen_seq = seq;
+            s_show_status = false;
+            s_last_present_ms = ctx->now_ms;
+            s_held_seq = 0;
+            ESP_LOGI(TAG, "present frame %u decode=%lldms", seq, (long long)s_last_ms);
+            return APP_REDRAW_FULL;
+        }
+        // 推迟上屏不结束本轮：状态页轮询与听书回切照走；日志每帧一条，避免每 tick 刷爆串口。
+        // A deferred present must not end this tick: status polling and the listen hand-back still
+        // run; one log line per held frame keeps the UART from flooding every tick.
+        if (seq != s_held_seq) {
+            s_held_seq = seq;
+            ESP_LOGI(TAG, "hold frame %u (mains)", seq);
+        }
     }
 
     // 新章节排好版后自动切到听书；失败时保留上一章继续显示当前模式。
