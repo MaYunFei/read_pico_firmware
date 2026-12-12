@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 mindreset
+# SPDX-License-Identifier: Apache-2.0
+#
+# 中文：构建上下文过滤。原生模块（@napi-rs/canvas）必须在镜像内 npm ci 装成 linux-x64，
+#   所以宿主 node_modules 与 dist 一律不进上下文；运行时数据、口令与日志也不进。
+#
+# English: Build-context filter. Native modules (@napi-rs/canvas) must be installed for linux-x64 by
+#   npm ci inside the image, so the host node_modules and dist never enter the context; runtime data,
+#   the password file and logs stay out too.
+#
+# 冻结：不在这里排除 test/。tsconfig 的 include 是 ["src","test"]，缺了 test 会让 tsc 把
+#   rootDir 推断成 src，产物落到 dist/main.js，与 start 脚本要的 dist/src/server/main.js 不符；
+#   test 只被 build 阶段 COPY，runtime 阶段没有它。
+# Frozen: test/ is not excluded here. tsconfig includes ["src","test"], and without test tsc infers
+#   rootDir=src, which puts the output in dist/main.js instead of the dist/src/server/main.js the
+#   start script expects; test is only COPYed into the build stage, never into the runtime stage.
+
+node_modules
+dist
+data
+*.log
+.env
+.DS_Store

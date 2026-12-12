@@ -160,7 +160,42 @@ READPICO_PORT=8080
 READPICO_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
 ```
 
-### 8. 安全边界
+### 8. Docker 部署
+
+前置只有 Docker Engine（含 `compose` 插件），宿主**不用**装 Node：镜像里已经带 Node 22、Noto CJK
+字体与 `libnss-mdns`。数据只落在宿主的 `server/data/`。
+
+```bash
+cd server
+printf 'READPICO_PASSWORD=change-me\n' > .env       # 口令放这里；.env 不要入库
+sudo mkdir -p data && sudo chown -R 1000:1000 data  # 容器内 node 是 uid 1000，否则写配置/照片/书会 500
+docker compose up -d --build
+docker compose logs -f
+```
+
+验证进程活着（`/api/health` 是唯一免鉴权的路由）：
+
+```bash
+curl -u readpico:<口令> http://127.0.0.1:8080/api/health
+# {"ok":true,"version":"0.0.0"}
+```
+
+`docker-compose.yml` 用 `network_mode: host`：容器要按设备当前的 DHCP 地址去访问 mDNS 名
+`readpico.local`，而 bridge 网络不转多播、容器内的 NSS 也不走宿主解析；共享宿主网络命名空间后，
+局域网请求的 `remoteAddress` 仍是真实 LAN IP，「没口令只信本机直连」的判定照旧成立。代价是没有端口
+映射，`READPICO_PORT` 直接占宿主端口。
+
+升级与回滚：
+
+```bash
+git pull && docker compose up -d --build                                    # 升级
+docker compose down && git checkout <tag> && docker compose up -d --build   # 回滚
+```
+
+Docker 与 systemd 是**二选一**，两个同时跑会抢 8080。`.env` 里也可以写 `READPICO_FONT`，但镜像已自带
+Noto CJK，通常不用。
+
+### 9. 安全边界
 
 服务是**明文 HTTP + Basic**，只适合内网：Basic 只是把 `口令` 做了一次 base64，网线上抓得到。
 
@@ -275,6 +310,43 @@ sudo systemctl enable --now readpico-server
 ```
 
 Keep the password, port and font path in `/etc/readpico.env`; the unit loads it when present.
+
+### Docker deployment
+
+The only prerequisite is Docker Engine with the `compose` plugin; the host needs **no** Node — the
+image already carries Node 22, the Noto CJK font and `libnss-mdns`. All data stays in the host's
+`server/data/`.
+
+```bash
+cd server
+printf 'READPICO_PASSWORD=change-me\n' > .env       # password lives here; keep .env out of git
+sudo mkdir -p data && sudo chown -R 1000:1000 data  # node is uid 1000 inside, a wrong owner turns writes into 500s
+docker compose up -d --build
+docker compose logs -f
+```
+
+Check the process is alive (`/api/health` is the only route without a password):
+
+```bash
+curl -u readpico:<password> http://127.0.0.1:8080/api/health
+# {"ok":true,"version":"0.0.0"}
+```
+
+`docker-compose.yml` uses `network_mode: host`, because the container has to reach the device's mDNS
+name `readpico.local` at whatever address DHCP handed it out: a bridge network forwards no multicast
+and the container's NSS does not consult the host's resolver. Sharing the host network namespace also
+keeps `remoteAddress` a real LAN IP, so "no password means loopback only" still holds. The price is no
+port mapping: `READPICO_PORT` takes the port on the host directly.
+
+Upgrade and roll back:
+
+```bash
+git pull && docker compose up -d --build                                    # upgrade
+docker compose down && git checkout <tag> && docker compose up -d --build   # roll back
+```
+
+Docker and systemd are **either/or** — running both fights over 8080. `READPICO_FONT` may also go in
+`.env`, but the image already ships Noto CJK, so it is rarely needed.
 
 ### Security boundary
 

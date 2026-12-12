@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 mindreset
+# SPDX-License-Identifier: Apache-2.0
+#
+# 中文：`docker compose up -d --build` 起推送服务。数据只挂宿主 `./data`，不挂源码。
+#
+# English: `docker compose up -d --build` starts the push service. Only the host `./data` is
+#   mounted; the source tree is not.
+#
+# 冻结：必须是 host 网络（容器要解析设备 mDNS 名 readpico.local，bridge 不转多播），
+#   且 READPICO_PASSWORD 无值时启动必须失败，不许悄悄退化成「只允许本机」。
+# Frozen: it must use the host network (the container resolves the device mDNS name
+#   readpico.local, and bridge forwards no multicast), and a missing READPICO_PASSWORD must fail the
+#   start instead of silently degrading to loopback-only.
+
+services:
+  readpico:
+    build: .
+    image: readpico-server:local
+    container_name: readpico-server
+    restart: unless-stopped
+    # 必须 host：容器要解析设备 mDNS 名 readpico.local，且局域网请求的 remoteAddress 要是真实 LAN IP。
+    # Must be host: the container resolves the device mDNS name readpico.local, and a LAN request's
+    # remoteAddress has to be the real LAN IP.
+    network_mode: host
+    environment:
+      READPICO_PORT: "8080"
+      READPICO_CONFIG: /app/data/config.json
+      # 没有值时 compose 直接拒启，避免悄悄退化成「只允许本机」。
+      # Without a value compose refuses to start, so it never silently degrades to loopback-only.
+      READPICO_PASSWORD: ${READPICO_PASSWORD:?set it in .env}
+      # READPICO_FONT: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+    volumes:
+      # 宿主目录要先建好并交给 uid 1000：sudo mkdir -p data && sudo chown -R 1000:1000 data
+      # 容器内 node 就是 uid 1000，归属不对时写配置/照片/书会 500。
+      # Create the host directory first and give it uid 1000: sudo mkdir -p data &&
+      # sudo chown -R 1000:1000 data. The container's node is uid 1000, and a wrong owner turns
+      # config, photo and book writes into 500s.
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

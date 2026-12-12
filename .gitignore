@@ -118,3 +118,6 @@ server/dist/
 
 # 推送服务的运行时数据（配置、日志）不入库 / Push service runtime data stays out of the tree
 server/data/
+
+# Docker 部署的口令文件（compose 自动读取）绝不入库 / The compose password file must never be committed
+server/.env
