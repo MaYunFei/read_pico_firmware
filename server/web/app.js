@@ -1,17 +1,19 @@
 /*
- * 中文：网页壳的脚本，原生 JS、无构建。只做六件事：读设备状态、拉服务端预览图、手动推一拍、
- * 上传照片并把它设为定时内容、编辑并保存看板、只读显示定时间隔与内容源。看板的页面模型、
- * 收发转换与校验在 model.js（同目录的 ES module，纯函数），这里只负责画表单并把它接上 DOM。
+ * 中文：网页壳的脚本，原生 JS、无构建。只做七件事：读设备状态、拉服务端预览图、手动推一拍、
+ * 上传照片并把它设为定时内容、管书库（上传 / 列表 / 同步到设备传书页）、编辑并保存看板、
+ * 只读显示定时间隔与内容源。看板的页面模型、收发转换与校验在 model.js（同目录的 ES module，
+ * 纯函数），这里只负责画表单并把它接上 DOM。
  * 所有请求都走相对路径的 /api；口令存在本标签页的 sessionStorage 里，只以 Basic 头带出，
  * 关掉即失效，不进 URL、不写持久存储。
  *
- * English: The page shell's script: plain JS, no build step. It does six things only — read the
+ * English: The page shell's script: plain JS, no build step. It does seven things only — read the
  * device state, fetch the server-rendered preview, push once by hand, upload a photo and make it
- * the timer's source, edit and save the dashboard, and show the cadence and the content source
- * read-only. The board's page model, its two JSON edges and the checks live in model.js (a pure ES
- * module next door); this file only paints the form and wires it to the DOM. Every request goes to
- * a relative /api path; the password lives in this tab's sessionStorage and leaves only as a Basic
- * header — gone when the tab closes, never in a URL, never in a persistent store.
+ * the timer's source, keep the book library (upload, list, sync to the device's Transfer page),
+ * edit and save the dashboard, and show the cadence and the content source read-only. The board's
+ * page model, its two JSON edges and the checks live in model.js (a pure ES module next door); this
+ * file only paints the form and wires it to the DOM. Every request goes to a relative /api path;
+ * the password lives in this tab's sessionStorage and leaves only as a Basic header — gone when the
+ * tab closes, never in a URL, never in a persistent store.
  */
 
 import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./model.js";
@@ -380,6 +382,207 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       else setResult("设置请求失败 / the request failed: " + error.message, "bad");
     } finally {
       els.photoSet.disabled = false;
+    }
+  }
+
+  /* ---- 书库 / Books ---- */
+
+  // 字节换 KB：不足 1 KB 报 1 KB，与照片上传的提示口径一致。
+  // Bytes to KB: anything under 1 KB reads as 1 KB, the same wording the photo upload uses.
+  function formatKiB(bytes) {
+    if (typeof bytes !== "number" || !isFinite(bytes)) return "—";
+    return Math.max(1, Math.round(bytes / 1024)) + " KB";
+  }
+
+  // 应答正文：不是 JSON（反代的 HTML 之类的）就当没有，不让它把整段流程打断。
+  // The response body: anything that is not JSON (a proxy's HTML, say) counts as none, so it never
+  // breaks the flow.
+  async function readJson(response) {
+    try {
+      return await response.json();
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // 失败原因：优先用后端的 message，其次用状态码。
+  // The failure's reason: the backend's own message first, the status code second.
+  function failureText(payload, response) {
+    if (payload !== null && typeof payload === "object" && typeof payload.message === "string") return payload.message;
+    return "HTTP " + response.status;
+  }
+
+  function setBooksResult(text, tone) {
+    els.booksResult.textContent = text;
+    if (tone) els.booksResult.setAttribute("data-tone", tone);
+    else els.booksResult.removeAttribute("data-tone");
+  }
+
+  // 设备状态那一行三句话：就绪时报剩余空间、不在传书页要人切页、别的只说读不到。
+  // Three sentences for the device line: free space when ready, switch pages when elsewhere, and
+  // just "unreadable" for anything else.
+  function bookDeviceText(device) {
+    if (device === null || typeof device !== "object") return "读不到设备 / the device could not be read";
+    if (device.ok === true) {
+      if (typeof device.freeBytes !== "number" || !isFinite(device.freeBytes)) return "设备就绪 / the device is ready";
+      var free = Math.max(0, Math.round(device.freeBytes / 1024));
+      return "设备就绪，" + free + " KB 可用 / ready, " + free + " KB free";
+    }
+    if (device.reason === "not_transfer") return "设备不在传书页，切到传书页后再同步 / the device is not on the Transfer page";
+    if (device.reason === "unreachable") return "读不到设备，是否同一网络？ / the device is unreachable";
+    return "设备暂时不可用：" + String(device.reason) + " / the device is not available right now";
+  }
+
+  // 设备状态沿用设备卡那三个 data-state，配色不用另写一套。
+  // The device line reuses the device card's three data-state values, so no second palette.
+  function bookDeviceState(device) {
+    if (device === null || typeof device !== "object" || device.ok !== true) {
+      return device !== null && typeof device === "object" && device.reason === "not_transfer" ? "elsewhere" : "offline";
+    }
+    return "online";
+  }
+
+  // 一本书在设备上的状态：设备读不到就未知，否则按名字找，大小一致才是设备已有。
+  // One book's state on the device: unknown when the device could not be read, otherwise found by
+  // name, and only an equal size counts as already there.
+  function bookRowStatus(book, device) {
+    if (device === null || typeof device !== "object" || device.ok !== true || !Array.isArray(device.items)) {
+      return "unknown";
+    }
+    for (var index = 0; index < device.items.length; index += 1) {
+      var item = device.items[index];
+      if (item !== null && typeof item === "object" && item.name === book.name) {
+        return item.size === book.bytes ? "same" : "size";
+      }
+    }
+    return "only";
+  }
+
+  var BOOK_STATUS = {
+    same: ["设备已有 / on device", "online"],
+    size: ["大小不同 / size differs", "elsewhere"],
+    only: ["只在服务器 / server only", "elsewhere"],
+    unknown: ["设备状态未知 / device unknown", "offline"],
+  };
+
+  // 服务器书目一行：名字、大小与时间，右侧一个设备状态小标。设备那一段读不到也把服务器书目列完。
+  // One server book per row: name, size and time, with the device state as a small tag on the right.
+  // The server list is shown in full even when the device section could not be read.
+  function renderBooks(payload) {
+    var server = payload !== null && typeof payload === "object" && Array.isArray(payload.server) ? payload.server : [];
+    var device = payload !== null && typeof payload === "object" && payload.device ? payload.device : null;
+    els.booksDevice.textContent = bookDeviceText(device);
+    els.booksDevice.dataset.state = bookDeviceState(device);
+
+    els.bookList.textContent = "";
+    if (server.length === 0) {
+      els.bookList.appendChild(element("p", "photo-empty", "服务器上还没有书 / no books on the server yet"));
+      return;
+    }
+    server.forEach(function (book) {
+      var row = element("div", "book-row");
+      row.appendChild(element("span", "book-name", book.name));
+      row.appendChild(element("span", "book-meta", formatKiB(book.bytes) + " · " + formatTime(book.modified)));
+      var status = BOOK_STATUS[bookRowStatus(book, device)];
+      var tag = element("span", "book-status", status[0]);
+      tag.dataset.state = status[1];
+      row.appendChild(tag);
+      els.bookList.appendChild(row);
+    });
+  }
+
+  async function loadBooks() {
+    try {
+      var response = await api("/api/books");
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      renderBooks(await response.json());
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+      els.booksDevice.dataset.state = "offline";
+      els.booksDevice.textContent = "读不到书库 / the library could not be read";
+      els.bookList.textContent = "";
+      els.bookList.appendChild(element("p", "photo-empty", "读不到书库列表 / the book list could not be read"));
+    }
+  }
+
+  // 上传：成功后刷新列表并报一本的名字与大小；失败原因直接用后端口径。
+  // Upload: a success refreshes the list and reports the one book's name and size; a failure is
+  // written in the backend's own words.
+  async function uploadBook() {
+    var file = els.bookFile.files && els.bookFile.files[0];
+    if (!file) {
+      setBooksResult("先选一本书 / choose a book first", "warn");
+      return;
+    }
+    els.bookUpload.disabled = true;
+    setBooksResult("上传中… / uploading…", "");
+    try {
+      var body = new FormData();
+      body.append("file", file, file.name);
+      var response = await api("/api/book", { method: "POST", body: body });
+      var payload = await readJson(response);
+      if (!response.ok) {
+        setBooksResult("上传失败 / upload failed: " + failureText(payload, response), "bad");
+        return;
+      }
+      setBooksResult("已上传 " + payload.name + " " + formatKiB(payload.bytes) + " / uploaded", "good");
+      els.bookFile.value = "";
+      await loadBooks();
+    } catch (error) {
+      if (error.message === "unauthorized") setBooksResult("需要口令 / password required", "warn");
+      else setBooksResult("上传请求失败 / the upload request failed: " + error.message, "bad");
+    } finally {
+      els.bookUpload.disabled = false;
+    }
+  }
+
+  // 同步：设备不在传书页时把后端那句 `hint` 原样贴在提示行，推了哪几本、还剩几本都在同一行说完。
+  // Sync: when the device is elsewhere the backend's own `hint` goes into the status line, and what
+  // was pushed and what is left are said in that same line.
+  async function syncBooks() {
+    els.bookSync.disabled = true;
+    setBooksResult("同步中… / syncing…", "");
+    try {
+      var response = await api("/api/books/sync", { method: "POST" });
+      var payload = await readJson(response);
+      if (!response.ok) {
+        setBooksResult("同步失败 / sync failed: " + failureText(payload, response), "bad");
+        return;
+      }
+      if (payload === null || typeof payload !== "object" || payload.ok !== true) {
+        setBooksResult(failureText(payload, response), "warn");
+        await loadBooks();
+        return;
+      }
+      var pushed = Array.isArray(payload.pushed) ? payload.pushed : [];
+      var failed = Array.isArray(payload.failed) ? payload.failed : [];
+      var text =
+        pushed.length === 0
+          ? "设备上已经是最新的 / the device is up to date"
+          : "已推送 " + pushed.length + " 本 / " + pushed.length + " pushed: " + pushed.join("、");
+      if (typeof payload.remaining === "number" && payload.remaining > 0) {
+        text += "；还有 " + payload.remaining + " 本留给下一次 / " + payload.remaining + " left for next time";
+      }
+      if (failed.length > 0) {
+        text +=
+          "；失败 " +
+          failed.length +
+          " 本 / " +
+          failed.length +
+          " failed: " +
+          failed
+            .map(function (row) {
+              return row !== null && typeof row === "object" ? row.name + "（" + row.reason + "）" : String(row);
+            })
+            .join("、");
+      }
+      setBooksResult(text, failed.length > 0 ? "bad" : "good");
+      await loadBooks();
+    } catch (error) {
+      if (error.message === "unauthorized") setBooksResult("需要口令 / password required", "warn");
+      else setBooksResult("同步请求失败 / the sync request failed: " + error.message, "bad");
+    } finally {
+      els.bookSync.disabled = false;
     }
   }
 
@@ -882,6 +1085,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     loadInterval();
     loadPreview();
     loadImages();
+    loadBooks();
     loadDashboard();
   }
 
@@ -907,6 +1111,12 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.photoPush = document.getElementById("photo-push");
     els.photoSelected = document.getElementById("photo-selected");
     els.photoList = document.getElementById("photo-list");
+    els.booksDevice = document.getElementById("books-device");
+    els.bookFile = document.getElementById("book-file");
+    els.bookUpload = document.getElementById("book-upload");
+    els.bookSync = document.getElementById("book-sync");
+    els.bookList = document.getElementById("book-list");
+    els.booksResult = document.getElementById("books-result");
     els.auth = document.getElementById("auth");
     els.authForm = document.getElementById("auth-form");
     els.password = document.getElementById("password");
@@ -932,6 +1142,8 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.photoUpload.addEventListener("click", uploadPhoto);
     els.photoSet.addEventListener("click", usePhotoForTimer);
     els.photoPush.addEventListener("click", pushNow);
+    els.bookUpload.addEventListener("click", uploadBook);
+    els.bookSync.addEventListener("click", syncBooks);
     // 图片取不到（401 之外的原因：路由缺失、渲染 500）也要说出来，不让空格子沉默。
     // A preview that fails for any reason other than 401 (route missing, render 500) is reported
     // rather than left as a silent empty box.

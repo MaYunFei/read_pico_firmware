@@ -76,12 +76,14 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 `push.source` 选内容源（`dashboard` 看板 / `image` 照片）；照片走 **16 级灰 PNG**，看板继续走 1bpp。
 照片存在配置文件旁边的 `data/images/`，文件名是内容的 sha1 前 12 位加后缀，页面或 `POST /api/image`
 传进来都会落在这里；`push.image` 写的就是这个文件名。
+书库存在同一层的 `data/books/`：文件名保留原样（先 `basename`，再把不认的字符换成 `_`），
+扩展名只认 `.txt` / `.epub`，单本最多 64 MiB。
 
 ### 5. 网页怎么用
 
 `npm start` 之后，浏览器打开 `http://<服务器>:8080/` 就是全部操作，不用装 App、没有构建步骤。
 
-页面上六块：
+页面上七块：
 
 1. **设备状态**：在线（画布页）/ 不在画布页 / 离线，加充电态与已收帧数，以及服务端上一次推送的结果和时间，
    还有当前**内容源**（看板 / 照片）。
@@ -91,8 +93,12 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 3. **立即推送**：等于 `POST /api/push`，跑的时候按钮禁用，按结果说「已推送 N 页」或不可达/失败原因。
 4. **照片**：选一张 PNG / JPEG / WebP（≤ 8 MiB）按「上传」，成功后显示「已上传，<KB>」并刷新预览；
    此时出现「设为定时内容」与「立即推送」两个按钮。载入页面时列出盘上前 5 张，点一行即选中。
-5. **看板编辑**：标题/副标题/页脚/字号/区块与条目，保存即 `PUT /api/dashboard`，见下面「怎么编辑看板」。
-6. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
+5. **书库**：选一本 TXT / EPUB（≤ 64 MiB）按「上传」，成功后刷新列表并提示「已上传 <名> <KB>」；
+   列表每行的右侧标出设备状态：`设备已有` / `只在服务器` / `大小不同`，卡片顶部一行说设备是否就绪
+   （就绪时报剩余空间，不在传书页时提示切页）。「同步到设备」调 `POST /api/books/sync`，一次最多推
+   10 本，剩下的留给下一次；设备不在传书页时把后端那句 `hint` 原样显示在提示行。
+6. **看板编辑**：标题/副标题/页脚/字号/区块与条目，保存即 `PUT /api/dashboard`，见下面「怎么编辑看板」。
+7. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
 
 宽屏是两栏（左预览右状态），手机上单栏，360 px 宽不横向滚动。
 
@@ -129,6 +135,10 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 | POST | `/api/image` | 上传一张照片（`multipart/form-data`，字段 `file`，可选 `fit=contain\|cover`、`rotate=0\|90\|180\|270`），回 `{ id, bytes, width, height }` |
 | GET | `/api/images` | 已存照片清单 `{ images: [{ id, bytes, modified }] }`，按修改时间倒序，最多 100 条 |
 | GET | `/api/preview.png` | 服务端渲染的那一帧，PNG；`?page=N` 选页，`?mono=1` 取黑白；内容源是照片时回那张照片 |
+| POST | `/api/book` | 上传一本书（`multipart/form-data`，字段 `file`，扩展名只收 `.txt` / `.epub`，≤ 64 MiB），回 `{ name, bytes }`；同名同大小幂等 |
+| GET | `/api/books` | 服务器书目与设备书目对照：`{ server: [{ name, bytes, modified }], device: { ok, freeBytes?, items?, reason? } }`；设备不在传书页时 `device.reason = "not_transfer"`，HTTP 仍 200 |
+| POST | `/api/books/sync` | 把设备没有或大小不同的书按 `PUT /upload` 推过去，一次最多 10 本；回 `{ ok, pushed, skipped, failed, remaining }`，设备不在传书页时回 `ok:false` 与 `hint` |
+| DELETE | `/api/book?name=` | 删服务器上的书（不动设备），不存在 404 |
 | GET | `/`、`/style.css`、`/app.js`、`/model.js` | 网页壳与编辑器的页面模型，免鉴权（数据都在 `/api` 后面） |
 
 ### 7. 开机自启
@@ -213,18 +223,23 @@ edit `data/config.json` and restart. `push.intervalMs` is at least 60000, matchi
 plugged-in screen rate limit. `push.source` picks what to push (`dashboard` or `image`): a photo
 rides as a **16-level gray PNG**, the dashboard stays 1bpp. Photos live in `data/images/` beside the
 config file, named by the content's sha1 prefix plus an extension, and `push.image` names that file.
+Books live in `data/books/` next door: the name is kept as sent (after `basename`, with unrecognised
+characters turned into `_`), the extension must be `.txt` or `.epub`, and one book tops at 64 MiB.
 
 ### The web page
 
 After `npm start`, open `http://<server>:8080/` — that is the whole UI: no app to install, no build
-step. It has six panels: the device state (online on the Canvas page / elsewhere / offline, plus
+step. It has seven panels: the device state (online on the Canvas page / elsewhere / offline, plus
 USB and charge state, accepted frames, the last push outcome with its time and the current content
 source), the server-rendered preview (`/api/preview.png`, gray; `?mono=1` for the device's
 black-and-white threshold, and the photo itself when the source is `image`), a **Push now** button
 (the same as `POST /api/push`, disabled while it runs), the **photo** panel (pick a PNG / JPEG / WebP
 up to 8 MiB, **Upload**; on success it reports the size and refreshes the preview and offers
-**Use for the timer** and **Push now**, and the five newest stored photos are listed to pick from),
-the dashboard editor and the cadence read-only from `push.intervalMs` in `/api/config`.
+**Use for the timer** and **Push now**, and the five newest stored photos are listed to pick from), the **book library** panel (pick a TXT or
+EPUB up to 64 MiB and **Upload**; every row shows the device state — on the device, server only, or
+another size — the panel's top line says whether the device is ready and how much space is free,
+and **Sync to device** pushes what is missing ten books at a time), the dashboard editor and the
+cadence read-only from `push.intervalMs` in `/api/config`.
 
 Wide screens get two columns (preview left, status right); phones get one column with no horizontal
 scroll at 360 px. With a password set the page asks for it once and keeps it in this tab's

@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <!--
-  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、照片上传、看板编辑器、定时间隔说明。
-  所有数据都从 /api 拿；页面本身是静态的，没有秘密。
+  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、照片上传、书库、看板编辑器、
+  定时间隔说明。所有数据都从 /api 拿；页面本身是静态的，没有秘密。
 
   English: The page shell. One mobile-first page: the status strip, the server-rendered preview,
-  the push button, the photo upload, the dashboard editor and the cadence note. Every datum comes
-  from /api; the page itself is static and holds no secrets.
+  the push button, the photo upload, the book library, the dashboard editor and the cadence note.
+  Every datum comes from /api; the page itself is static and holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -68,6 +68,21 @@
           </div>
           <p class="photo-selected" id="photo-selected" hidden></p>
           <div class="photo-list" id="photo-list"></div>
+        </section>
+
+        <section class="card card-books" aria-labelledby="books-heading">
+          <h2 id="books-heading">书库 / Books</h2>
+          <p class="state" id="books-device" data-state="unknown">正在读取… / reading…</p>
+          <label class="photo-pick" for="book-file">
+            <span>选一本 TXT / EPUB，最多 64 MiB<br /><span class="en">Pick one TXT or EPUB, up to 64 MiB</span></span>
+            <input id="book-file" type="file" accept=".txt,.epub,text/plain,application/epub+zip" />
+          </label>
+          <div class="buttons">
+            <button type="button" id="book-upload">上传 / Upload</button>
+            <button type="button" id="book-sync" class="secondary">同步到设备 / Sync to device</button>
+          </div>
+          <div class="book-list" id="book-list"></div>
+          <p class="result" id="books-result" role="status" aria-live="polite"></p>
         </section>
 
         <section class="card card-editor" id="editor" aria-labelledby="editor-heading">

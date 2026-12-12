@@ -15,7 +15,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, mkdtemp, rm, stat } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -708,4 +708,443 @@ test("POST /api/image：fit / rotate 写在文件之后也认，且真的改变�
     assert.equal(response.statusCode, 200);
     assert.match((response.json() as { id: string }).id, /^[0-9a-f]{12}\.png$/);
   });
+});
+
+/* ---- 书库 / Books ---- */
+
+// 书库目录跟着配置文件走：`data/books/` 就在 `data/config.json` 旁边。
+// The book directory follows the config file: `data/books/` sits beside `data/config.json`.
+function booksDirOf(configPath: string): string {
+  return join(dirname(configPath), "books");
+}
+
+// 一本书的 multipart 体：文件名决定落盘名字与扩展名。
+// One book's multipart body; the file name decides the stored name and the extension.
+function bookPayload(filename: string, value: Buffer | string): { payload: Buffer; headers: Record<string, string> } {
+  return multipartPayload([{ name: "file", filename, type: "text/plain", value }]);
+}
+
+// 设备的 `/books` 一页 16 条，与固件一致。
+// The device's `/books` answers 16 entries a page, like the firmware.
+const DEVICE_PAGE_SIZE = 16;
+
+/// 假传书页的开关：不在传书页、设备上的书、某一页故意报错。
+/// The fake Transfer page's switches: off the page, the device's books, one page answering 500.
+interface FakeTransferDeviceOptions {
+  /// true 时 `/info` 与 `/books` 都 404，即设备不在传书页。/ True makes `/info` and `/books` 404, i.e. the device is off the page.
+  notTransfer?: boolean;
+  /// 设备上的书目，每次上传都会真的加进去，好让第二次同步看到它。/ The device's books; every upload really adds one so a second sync sees it.
+  books?: readonly { name: string; size: number }[];
+  /// 这一页（0 基）回 500，用来造「翻页中途失败」。/ This page (0-based) answers 500, faking a mid-walk failure.
+  failPage?: number;
+}
+
+/// 一台本机假传书页：`/info`、`/books`、`/upload` 三个地址，其余 404。
+/// A loopback fake Transfer page serving `/info`, `/books` and `/upload`; everything else is 404.
+interface FakeTransferDevice {
+  port: number;
+  /// 收到的 `PUT /upload`，按到达顺序。/ The `PUT /upload` calls that arrived, in order.
+  uploads: { name: string; bytes: number }[];
+  close(): Promise<void>;
+}
+
+async function startFakeTransferDevice(options: FakeTransferDeviceOptions = {}): Promise<FakeTransferDevice> {
+  const books: { name: string; size: number }[] = [...(options.books ?? [])];
+  const uploads: { name: string; bytes: number }[] = [];
+  const server: Server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://fake");
+    const json = (status: number, body: unknown): void => {
+      const payload = JSON.stringify(body);
+      response.writeHead(status, {
+        "content-type": "application/json",
+        "content-length": String(Buffer.byteLength(payload)),
+      });
+      response.end(payload);
+    };
+
+    if (url.pathname === "/info") {
+      if (options.notTransfer === true) {
+        json(404, { code: "not_found" });
+        return;
+      }
+      json(200, { free_bytes: 8_388_608, file_limit: 100_000_000, mode: "sta", root: "/sdcard/books" });
+      return;
+    }
+
+    if (url.pathname === "/books") {
+      if (options.notTransfer === true) {
+        json(404, { code: "not_found" });
+        return;
+      }
+      const page = Number(url.searchParams.get("page") ?? "0");
+      if (options.failPage === page) {
+        json(500, { code: "boom" });
+        return;
+      }
+      json(200, {
+        root: "/sdcard/books",
+        total: books.length,
+        pages: Math.max(1, Math.ceil(books.length / DEVICE_PAGE_SIZE)),
+        items: books.slice(page * DEVICE_PAGE_SIZE, (page + 1) * DEVICE_PAGE_SIZE),
+      });
+      return;
+    }
+
+    if (url.pathname === "/upload") {
+      // 正文是书本身，读空它再回应，否则连接不会正常收尾；上传真的落进书目，第二次同步才看得见。
+      // The body is the book, so it is drained before answering; the upload really joins the listing
+      // so a second sync can see it.
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      request.on("end", () => {
+        const name = url.searchParams.get("name") ?? "";
+        const size = Buffer.concat(chunks).length;
+        uploads.push({ name, bytes: size });
+        books.push({ name, size });
+        json(200, { ok: true });
+      });
+      return;
+    }
+
+    json(404, { code: "not_found" });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  return {
+    port,
+    uploads,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    },
+  };
+}
+
+// 把设备指到假设备上：与调度用例同一套写法。
+// Points the device at the fake, the same way the scheduling cases do.
+async function pointAtDevice(app: FastifyInstance, port: number): Promise<void> {
+  const response = await app.inject({
+    method: "PUT",
+    url: "/api/config",
+    headers: JSON_HEADERS,
+    payload: JSON.stringify(configBody(60000, port)),
+  });
+  assert.equal(response.statusCode, 200);
+}
+
+test("POST /api/book：.txt 落在 data/books/ 里，同名同大小再传仍只有一份", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const upload = bookPayload("三体 第一部.txt", "第一章\n");
+    const first = await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+
+    assert.equal(first.statusCode, 200);
+    const answer = first.json() as { name: string; bytes: number };
+    assert.equal(answer.name, "三体 第一部.txt");
+    assert.equal((await stat(join(booksDirOf(configPath), answer.name))).size, answer.bytes);
+
+    const second = await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+    assert.equal(second.statusCode, 200);
+    assert.deepEqual(second.json(), answer);
+    // 目录里只有一份：同名同大小是幂等，不是又写了一遍。
+    // One copy on disk only: a same-name file of the same size is idempotent, not a second write.
+    assert.deepEqual(await readdir(booksDirOf(configPath)), ["三体 第一部.txt"]);
+  });
+});
+
+test("POST /api/book：.pdf 415 且不落盘；名字带 ../ 被清洗到 books/ 之内", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const pdf = bookPayload("三体.pdf", "%PDF-1.7");
+    const refused = await app.inject({ method: "POST", url: "/api/book", headers: pdf.headers, payload: pdf.payload });
+    assert.equal(refused.statusCode, 415);
+    assert.equal((refused.json() as { code: string }).code, "type");
+    // 拒绝时一个字节都不写：目录根本不存在。
+    // A refusal writes nothing at all: the directory is not even there.
+    await assert.rejects(stat(booksDirOf(configPath)));
+
+    const sneaky = bookPayload("../../etc/三体:第一部?.txt", "第一章\n");
+    const accepted = await app.inject({ method: "POST", url: "/api/book", headers: sneaky.headers, payload: sneaky.payload });
+    assert.equal(accepted.statusCode, 200);
+    const name = (accepted.json() as { name: string }).name;
+    // 落盘的名字只剩一段路径：没有 `/`，没有目录出去，不认的字符都成了 `_`。
+    // The stored name is one path segment: no `/`, nothing escapes, unrecognised characters became `_`.
+    assert.equal(name, "三体_第一部_.txt");
+    assert.equal(await readFile(join(booksDirOf(configPath), name), "utf8"), "第一章\n");
+    assert.deepEqual(await readdir(booksDirOf(configPath)), [name]);
+  });
+});
+
+test("POST /api/book：超过 64 MiB → 413 且不落盘", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const oversize = bookPayload("大部头.txt", Buffer.alloc(65 * 1024 * 1024, 0x41));
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/book",
+      headers: oversize.headers,
+      payload: oversize.payload,
+    });
+
+    assert.equal(response.statusCode, 413);
+    assert.equal((response.json() as { code: string }).code, "too_large");
+    await assert.rejects(stat(booksDirOf(configPath)));
+  });
+});
+
+test("GET /api/books：设备不在传书页 → HTTP 200，device 段 ok=false 且 reason=not_transfer", async () => {
+  const device = await startFakeTransferDevice({ notTransfer: true });
+  try {
+    await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+      await pointAtDevice(app, device.port);
+      const response = await app.inject({ method: "GET", url: "/api/books" });
+
+      assert.equal(response.statusCode, 200);
+      const body = response.json() as { server: unknown[]; device: { ok: boolean; reason: string } };
+      assert.deepEqual(body.server, []);
+      assert.deepEqual(body.device, { ok: false, reason: "not_transfer" });
+    });
+  } finally {
+    await device.close();
+  }
+});
+
+test("GET /api/books：设备 17 本分 2 页 → 回来 17 条（真的翻了页）", async () => {
+  const many = Array.from({ length: 17 }, (_, index) => ({ name: `book-${index}.txt`, size: index + 1 }));
+  const device = await startFakeTransferDevice({ books: many });
+  try {
+    await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+      await pointAtDevice(app, device.port);
+      const response = await app.inject({ method: "GET", url: "/api/books" });
+
+      assert.equal(response.statusCode, 200);
+      const body = response.json() as { device: { ok: boolean; freeBytes: number; items: { name: string; size: number }[] } };
+      assert.equal(body.device.ok, true);
+      assert.equal(body.device.freeBytes, 8_388_608);
+      assert.equal(body.device.items.length, 17);
+      assert.deepEqual(
+        body.device.items.map((item) => item.name).sort(),
+        many.map((item) => item.name).sort(),
+      );
+    });
+  } finally {
+    await device.close();
+  }
+});
+
+test("POST /api/books/sync：缺 2 本 + 大小不同 1 本 → 推 3 本；再同步一次全部 skipped", async () => {
+  const device = await startFakeTransferDevice({ books: [{ name: "旧版本.txt", size: 1 }] });
+  try {
+    await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+      await pointAtDevice(app, device.port);
+      for (const [name, text] of [
+        ["新书甲.txt", "甲\n".repeat(20)],
+        ["新书乙.epub", "乙".repeat(300)],
+        ["旧版本.txt", "这一份比设备上的长\n"],
+      ] as const) {
+        const upload = bookPayload(name, text);
+        const created = await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+        assert.equal(created.statusCode, 200);
+      }
+
+      const first = await app.inject({ method: "POST", url: "/api/books/sync" });
+      assert.equal(first.statusCode, 200);
+      const firstBody = first.json() as {
+        ok: boolean;
+        pushed: string[];
+        skipped: string[];
+        failed: { name: string; reason: string }[];
+        remaining: number;
+      };
+      assert.equal(firstBody.ok, true);
+      assert.deepEqual(firstBody.pushed.sort(), ["新书乙.epub", "新书甲.txt", "旧版本.txt"].sort());
+      assert.deepEqual(firstBody.skipped, []);
+      assert.deepEqual(firstBody.failed, []);
+      assert.equal(firstBody.remaining, 0);
+      // 串行一本一次请求：三次上传，名字都编好码。
+      // Serial, one request a book: three uploads with their names encoded.
+      assert.deepEqual(device.uploads.map((entry) => entry.name).sort(), ["新书乙.epub", "新书甲.txt", "旧版本.txt"].sort());
+
+      const second = await app.inject({ method: "POST", url: "/api/books/sync" });
+      const secondBody = second.json() as { ok: boolean; pushed: string[]; skipped: string[]; remaining: number };
+      assert.equal(secondBody.ok, true);
+      assert.deepEqual(secondBody.pushed, []);
+      assert.equal(secondBody.skipped.length, 3);
+      assert.equal(secondBody.remaining, 0);
+      assert.equal(device.uploads.length, 3);
+    });
+  } finally {
+    await device.close();
+  }
+});
+
+test("POST /api/books/sync：设备不在传书页 → 200、ok=false、带 hint，且一个 /upload 都没有", async () => {
+  const device = await startFakeTransferDevice({ notTransfer: true });
+  try {
+    await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+      await pointAtDevice(app, device.port);
+      const upload = bookPayload("等着推.txt", "一章\n");
+      const created = await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+      assert.equal(created.statusCode, 200);
+
+      const response = await app.inject({ method: "POST", url: "/api/books/sync" });
+      assert.equal(response.statusCode, 200);
+      const body = response.json() as { ok: boolean; reason: string; hint: string };
+      assert.equal(body.ok, false);
+      assert.equal(body.reason, "not_transfer");
+      assert.equal(body.hint, "请把设备切到传书页");
+      assert.deepEqual(device.uploads, []);
+    });
+  } finally {
+    await device.close();
+  }
+});
+
+test("DELETE /api/book：删掉的从列表里消失，删不存在的 404", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    // 设备指到没人听的端口上：这条用例只关心服务器那一份。
+    // The device points at a dead port: this case is about the server's own copy only.
+    await pointAtDevice(app, 1);
+    for (const name of ["留着.txt", "删掉.epub"]) {
+      const upload = bookPayload(name, `${name}\n`);
+      const created = await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+      assert.equal(created.statusCode, 200);
+    }
+
+    const removed = await app.inject({ method: "DELETE", url: `/api/book?name=${encodeURIComponent("删掉.epub")}` });
+    assert.equal(removed.statusCode, 200);
+    assert.deepEqual(removed.json(), { ok: true, name: "删掉.epub" });
+
+    const listing = await app.inject({ method: "GET", url: "/api/books" });
+    const body = listing.json() as { server: { name: string }[]; device: { ok: boolean; reason: string } };
+    assert.deepEqual(
+      body.server.map((row) => row.name),
+      ["留着.txt"],
+    );
+    assert.deepEqual(body.device, { ok: false, reason: "unreachable" });
+
+    const missing = await app.inject({ method: "DELETE", url: `/api/book?name=${encodeURIComponent("删掉.epub")}` });
+    assert.equal(missing.statusCode, 404);
+    assert.equal((missing.json() as { code: string }).code, "missing");
+  });
+});
+
+test("书库四条路由也在口令后面：设了口令后不带 Basic 一律 401", async () => {
+  await withApp({ auth: WITH_PASSWORD }, async ({ app }) => {
+    const upload = bookPayload("口令后面.txt", "一章\n");
+    const requests = [
+      { method: "GET" as const, url: "/api/books" },
+      { method: "POST" as const, url: "/api/book", headers: upload.headers, payload: upload.payload },
+      { method: "DELETE" as const, url: "/api/book?name=a.txt" },
+      { method: "POST" as const, url: "/api/books/sync" },
+    ];
+    for (const request of requests) {
+      const refused = await app.inject({ ...request, remoteAddress: REMOTE_LAN });
+      assert.equal(refused.statusCode, 401, `${request.method} ${request.url} 没有被拦住 / was not refused`);
+    }
+
+    const allowed = await app.inject({
+      method: "GET",
+      url: "/api/books",
+      remoteAddress: REMOTE_LAN,
+      headers: { authorization: basicHeader("readpico", "s3cret") },
+    });
+    assert.equal(allowed.statusCode, 200);
+  });
+});
+
+test("静态回归：/、/app.js、/api/health 仍正常且带书库卡", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const page = await app.inject({ method: "GET", url: "/" });
+    assert.equal(page.statusCode, 200);
+    assert.match(page.body, /id="book-file"/);
+    assert.match(page.body, /id="book-list"/);
+
+    const script = await app.inject({ method: "GET", url: "/app.js" });
+    assert.equal(script.statusCode, 200);
+    assert.match(String(script.headers["content-type"]), /javascript/);
+
+    const health = await app.inject({ method: "GET", url: "/api/health" });
+    assert.equal(health.statusCode, 200);
+    assert.equal((health.json() as { ok: boolean }).ok, true);
+  });
+});
+
+/* ---- 书库边界 / Book boundaries ---- */
+
+test("POST /api/book：同名不同大小以新的一份为准", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const short = bookPayload("同一本.txt", "短的\n");
+    const long = bookPayload("同一本.txt", "长得多的一章\n");
+    const first = await app.inject({ method: "POST", url: "/api/book", headers: short.headers, payload: short.payload });
+    const second = await app.inject({ method: "POST", url: "/api/book", headers: long.headers, payload: long.payload });
+
+    assert.equal(first.statusCode, 200);
+    assert.equal(second.statusCode, 200);
+    assert.ok((second.json() as { bytes: number }).bytes > (first.json() as { bytes: number }).bytes);
+    assert.equal(await readFile(join(booksDirOf(configPath), "同一本.txt"), "utf8"), "长得多的一章\n");
+    assert.deepEqual(await readdir(booksDirOf(configPath)), ["同一本.txt"]);
+  });
+});
+
+test("设备书目翻页中途失败：GET 只说读不到，同步一本都不发", async () => {
+  const many = Array.from({ length: 17 }, (_, index) => ({ name: `page-book-${index}.txt`, size: index + 1 }));
+  const device = await startFakeTransferDevice({ books: many, failPage: 1 });
+  try {
+    await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+      await pointAtDevice(app, device.port);
+      const upload = bookPayload("要推的.txt", "一章\n");
+      await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+
+      // 第 0 页读到了、第 1 页 500：整份书目按读不到算，不拿半份去对账。
+      // Page 0 read fine and page 1 answered 500, so the whole listing counts as unreadable rather
+      // than reconciling against half of it.
+      const listing = await app.inject({ method: "GET", url: "/api/books" });
+      const body = listing.json() as { server: { name: string }[]; device: { ok: boolean; reason: string } };
+      assert.equal(listing.statusCode, 200);
+      assert.deepEqual(
+        body.server.map((row) => row.name),
+        ["要推的.txt"],
+      );
+      assert.deepEqual(body.device, { ok: false, reason: "http_error" });
+
+      const sync = await app.inject({ method: "POST", url: "/api/books/sync" });
+      const syncBody = sync.json() as { ok: boolean; reason: string; hint: string };
+      assert.equal(sync.statusCode, 200);
+      assert.equal(syncBody.ok, false);
+      assert.equal(syncBody.reason, "http_error");
+      assert.equal(typeof syncBody.hint, "string");
+      assert.deepEqual(device.uploads, []);
+    });
+  } finally {
+    await device.close();
+  }
+});
+
+test("POST /api/books/sync：一次最多 10 本，剩下的报 remaining，下一次推完", async () => {
+  const device = await startFakeTransferDevice({ books: [] });
+  try {
+    await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+      await pointAtDevice(app, device.port);
+      for (let index = 0; index < 12; index += 1) {
+        const upload = bookPayload(`批量-${String(index).padStart(2, "0")}.txt`, `第 ${index} 本\n`);
+        const created = await app.inject({ method: "POST", url: "/api/book", headers: upload.headers, payload: upload.payload });
+        assert.equal(created.statusCode, 200);
+      }
+
+      const first = await app.inject({ method: "POST", url: "/api/books/sync" });
+      const firstBody = first.json() as { ok: boolean; pushed: string[]; skipped: string[]; remaining: number };
+      assert.equal(firstBody.pushed.length, 10);
+      assert.equal(firstBody.skipped.length, 0);
+      assert.equal(firstBody.remaining, 2);
+      assert.equal(device.uploads.length, 10);
+
+      const second = await app.inject({ method: "POST", url: "/api/books/sync" });
+      const secondBody = second.json() as { ok: boolean; pushed: string[]; skipped: string[]; remaining: number };
+      assert.equal(secondBody.pushed.length, 2);
+      assert.equal(secondBody.skipped.length, 10);
+      assert.equal(secondBody.remaining, 0);
+      assert.equal(device.uploads.length, 12);
+    });
+  } finally {
+    await device.close();
+  }
 });

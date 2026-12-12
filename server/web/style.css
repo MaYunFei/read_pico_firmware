@@ -75,6 +75,7 @@ body {
     "preview"
     "actions"
     "photo"
+    "books"
     "editor"
     "note";
 }
@@ -110,6 +111,10 @@ body {
 
 .card-photo {
   grid-area: photo;
+}
+
+.card-books {
+  grid-area: books;
 }
 
 .card-note {
@@ -330,6 +335,69 @@ code {
   color: var(--ink-soft);
 }
 
+/* 书库卡：选文件与按钮直接沿用照片卡的那一套 token；只有书行自己的名字、大小/时间与设备状态
+   三个格子是新加的，且都是行内小字，不造第二套视觉。
+   The book card: the file picker and buttons reuse the photo card's tokens as they are; only the
+   row's three cells — name, size/time and the device state — are new, all of them small inline text
+   rather than a second look. */
+.book-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.book-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.book-name {
+  flex: 1 1 140px;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.book-meta {
+  flex: 0 0 auto;
+  color: var(--ink-soft);
+}
+
+/* 设备状态只靠颜色深浅与边框区分，不引图标：设备已有是绿的，只在服务器 / 大小不同是黄的。
+   The device state reads by colour and weight alone, no icons: on the device is green, server-only
+   and a different size are amber. */
+.book-status {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow-wrap: anywhere;
+}
+
+.book-status[data-state="online"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.book-status[data-state="elsewhere"] {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.book-status[data-state="offline"] {
+  color: var(--ink-soft);
+}
+
 .card-auth {
   margin-top: 12px;
 }
@@ -498,6 +566,7 @@ button.small {
       "preview status"
       "preview actions"
       "preview photo"
+      "preview books"
       "preview note"
       "editor editor";
     align-items: start;

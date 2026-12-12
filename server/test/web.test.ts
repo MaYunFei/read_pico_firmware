@@ -354,3 +354,48 @@ test("GET /style.css 带照片卡的样式，且网格里有 photo 区", async (
     assert.match(response.body, /"photo"/);
   });
 });
+
+/* ---- 书库卡 / The book card ---- */
+
+test("GET / 带书库卡：选文件的 input 与状态行、列表容器都在", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /书库 \/ Books/);
+    // 只接受这两种书，与后端的扩展名白名单一致。
+    // Only these two kinds, matching the backend's extension whitelist.
+    assert.match(response.body, /accept="\.txt,\.epub,text\/plain,application\/epub\+zip"/);
+    assert.match(response.body, /id="book-upload"/);
+    assert.match(response.body, /id="book-sync"/);
+    assert.match(response.body, /id="books-device"/);
+    assert.match(response.body, /id="books-result"/);
+  });
+});
+
+test("GET /app.js 上传走 POST /api/book、同步走 POST /api/books/sync", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /"\/api\/book"/);
+    assert.match(response.body, /"\/api\/books\/sync"/);
+    assert.match(response.body, /"\/api\/books"/);
+    // 三种设备状态各对应一句人话，遥测页拿到的 reason 直接落在这里。
+    // Each of the three device states has its own sentence, keyed off the reason the API returns.
+    assert.match(response.body, /not_transfer/);
+    assert.match(response.body, /设备已有/);
+    assert.match(response.body, /只在服务器/);
+    assert.match(response.body, /大小不同/);
+  });
+});
+
+test("GET /style.css 有书库卡的位置与书行样式", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /\.card-books/);
+    assert.match(response.body, /\.book-status/);
+  });
+});
