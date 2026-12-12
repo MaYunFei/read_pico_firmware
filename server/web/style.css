@@ -1,10 +1,12 @@
 /*
- * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；760 px 以上分两栏（左预览、右状态），
- * 看板编辑器横跨整宽放在最下面。不引外部字体与 CSS 框架，一个文件说完。
+ * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；顶部是四栏标签与一行常驻状态条，
+ * 768 px 以上看板栏开两列（左预览贴住滚动、右编辑器），其余三栏始终单列。
+ * 不引外部字体与 CSS 框架，一个文件说完。
  *
- * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; two columns
- * (preview left, status right) from 760 px up, with the dashboard editor spanning the full width
- * below. No external font, no CSS framework, one file.
+ * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; the top holds the
+ * four section tabs and one always-on status line, and from 768 px the Dashboard pane opens two
+ * columns (the preview sticks while the editor scrolls); the other three panes stay single-column.
+ * No external font, no CSS framework, one file.
  */
 
 :root {
@@ -66,18 +68,85 @@ body {
   color: var(--ink-soft);
 }
 
-.grid {
-  display: grid;
+/* 顶部四栏：窄屏可横向滑动，滚页面时贴住顶端，用纸色托住下面的内容。
+   The four top sections: the strip scrolls sideways on a narrow screen, sticks to the top while the
+   page scrolls, and sits on the paper colour so the content below reads as a separate layer. */
+.tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 6px 0;
+  overflow-x: auto;
+  background: var(--paper);
+}
+
+.tab {
+  flex: 1 0 auto;
+  min-height: 44px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* 中英双行按钮与 tab 的第二行：只用在这两处，其余按钮的文案不拆行。
+   The second line of a tab or of the 立即推送 button: used only there; no other button splits. */
+.tab-en {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+/* 常驻状态条：设备状态、上次推送、立即推送与操作结果挤在一行，窄屏自动换行。
+   The always-on status line: device state, last push, Push now and the result of the last action on
+   one row, wrapping on a narrow screen. */
+.statusline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+
+.statusline .state {
+  margin: 0;
+  font-size: 15px;
+}
+
+.statusline #push {
+  flex: 0 0 auto;
+}
+
+.statusline .result {
+  margin: 0;
+}
+
+/* 一栏一屏：没选中的栏不占位，选中的栏按单列卡片排；宽屏只给看板栏开两列。
+   One section at a time: an unselected pane takes no space, a selected one stacks its cards in one
+   column, and only the Dashboard pane opens two columns on a wide screen. */
+.pane {
+  display: none;
   gap: 12px;
+}
+
+.pane[data-active] {
+  display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas:
-    "status"
-    "preview"
-    "actions"
-    "photo"
-    "books"
-    "editor"
-    "note";
 }
 
 .card {
@@ -97,32 +166,14 @@ body {
   color: var(--ink-soft);
 }
 
-.card-status {
-  grid-area: status;
-}
-
-.card-preview {
-  grid-area: preview;
-}
-
-.card-actions {
-  grid-area: actions;
-}
-
+/* 照片卡与书库卡各占自己那一栏；类名留给 `app.js` 与测试。
+   The photo and book cards each own their pane; the class names stay for `app.js` and the tests. */
 .card-photo {
   grid-area: photo;
 }
 
 .card-books {
   grid-area: books;
-}
-
-.card-note {
-  grid-area: note;
-}
-
-.card-editor {
-  grid-area: editor;
 }
 
 .state {
@@ -173,11 +224,16 @@ body {
   overflow: hidden;
 }
 
+/* 预览按面板真实比例（684 × 1216）留白，图没到时也不塌成零高。
+   The preview reserves the panel's real ratio (684 × 1216) so the frame does not collapse before
+   the image arrives. */
 .preview {
   display: block;
   width: 100%;
   max-width: 420px;
   height: auto;
+  aspect-ratio: 684 / 1216;
+  object-fit: contain;
   border: 1px solid var(--line);
   background: #fff;
 }
@@ -552,24 +608,22 @@ button.small {
   font-size: 13px;
 }
 
-/* 760 px 以上两栏：预览在左、状态与操作在右。两栏都不固定宽度，360 px 时回落单栏。
-   Two columns from 760 px: the preview on the left, status and actions on the right. Neither
-   column has a fixed width, and at 360 px the layout falls back to one column. */
+/* 768 px 以上看板栏两列：预览在左并贴住滚动、编辑器在右。窄屏回落单列。
+   From 768 px the Dashboard pane opens two columns: the preview stays on the left and sticks while
+   the editor scrolls on the right. A narrow screen falls back to one column. */
 @media (min-width: 768px) {
   .shell {
     padding: 24px;
   }
 
-  .grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 340px);
-    grid-template-areas:
-      "preview status"
-      "preview actions"
-      "preview photo"
-      "preview books"
-      "preview note"
-      "editor editor";
+  .pane[data-pane="dashboard"] {
+    grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
     align-items: start;
+  }
+
+  .pane[data-pane="dashboard"] .card-preview {
+    position: sticky;
+    top: 72px;
   }
 
   .editor-fields {

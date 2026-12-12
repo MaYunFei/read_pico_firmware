@@ -1089,6 +1089,31 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     loadDashboard();
   }
 
+  /* ---- 顶部四栏 / The four top sections ---- */
+
+  var PANES = ["dashboard", "photo", "books", "device"];
+  var DEFAULT_PANE = "dashboard";
+
+  // 地址栏 # 里的栏名，认不出就回看板：刷新后与分享出去的链接都停在同一栏。
+  // The section name in the URL hash, falling back to the dashboard: a reload or a shared link
+  // lands on the same section.
+  function paneFromHash() {
+    var name = location.hash.replace(/^#/, "");
+    return PANES.indexOf(name) >= 0 ? name : DEFAULT_PANE;
+  }
+
+  // 只切显示与选中态，不动数据：各栏的数据还是 refreshAll() 一次取齐。
+  // Only visibility and the selected state change here, never the data: refreshAll() still fetches
+  // every section's data at once.
+  function showPane(name) {
+    PANES.forEach(function (key) {
+      var pane = document.getElementById("pane-" + key);
+      if (pane) pane.toggleAttribute("data-active", key === name);
+      var tab = document.querySelector('.tab[data-pane="' + key + '"]');
+      if (tab) tab.setAttribute("aria-selected", key === name ? "true" : "false");
+    });
+  }
+
   /* ---- 装配 / Wiring ---- */
 
   function pick() {
@@ -1136,6 +1161,18 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   function start() {
     pick();
     password = sessionStorage.getItem(PASSWORD_KEY) || "";
+
+    showPane(paneFromHash());
+    document.querySelectorAll(".tab").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        var target = tab.dataset.pane;
+        showPane(target);
+        history.replaceState(null, "", "#" + target);
+      });
+    });
+    window.addEventListener("hashchange", function () {
+      showPane(paneFromHash());
+    });
 
     els.push.addEventListener("click", pushNow);
     els.refresh.addEventListener("click", loadPreview);

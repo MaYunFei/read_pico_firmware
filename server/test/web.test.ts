@@ -345,13 +345,46 @@ test("GET /app.js 上传走 /api/image，设内容源走 /api/config，列表走
   });
 });
 
-test("GET /style.css 带照片卡的样式，且网格里有 photo 区", async () => {
+test("GET /style.css 带照片卡的样式，且栏切换靠 pane 的 active 态", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
     assert.match(response.body, /\.card-photo\s*\{/);
-    assert.match(response.body, /"photo"/);
+    assert.match(response.body, /\.pane\[data-active\]/);
+
+    const page = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(page.statusCode, 200);
+    assert.match(page.body, /data-pane="photo"/);
+  });
+});
+
+/* ---- 顶部四栏 / The four top sections ---- */
+
+test("GET / 分成四栏：四个 pane 与一个立即推送按钮", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    // 四栏各一个 pane，第一个默认展开。
+    // One pane per section, the first one open by default.
+    assert.match(response.body, /data-pane="dashboard"/);
+    assert.match(response.body, /data-pane="photo"/);
+    assert.match(response.body, /data-pane="books"/);
+    assert.match(response.body, /data-pane="device"/);
+    assert.match(response.body, /data-pane="dashboard"[^>]*data-active/);
+    assert.match(response.body, /id="push"/);
+  });
+});
+
+test("GET /app.js 带栏切换：showPane 与 hashchange", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /function showPane\(/);
+    assert.match(response.body, /hashchange/);
   });
 });
 
