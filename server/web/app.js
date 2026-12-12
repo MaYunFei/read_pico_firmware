@@ -1,13 +1,19 @@
 /*
- * 中文：网页壳的脚本，原生 JS，无构建、无 import。只做四件事：读设备状态、拉服务端预览图、
- * 手动推一拍、只读显示定时间隔。所有请求都走相对路径的 /api；口令存在本标签页的
- * sessionStorage 里，只以 Basic 头带出，不写 localStorage、不进 URL。
+ * 中文：网页壳的脚本，原生 JS、无构建。只做五件事：读设备状态、拉服务端预览图、手动推一拍、
+ * 编辑并保存看板、只读显示定时间隔。看板的页面模型、收发转换与校验在 model.js（同目录的 ES module，
+ * 纯函数），这里只负责画表单并把它接上 DOM。所有请求都走相对路径的 /api；口令存在本标签页的
+ * sessionStorage 里，只以 Basic 头带出，关掉即失效，不进 URL、不写持久存储。
  *
- * English: The page shell's script: plain JS, no build step, no imports. It does four things only —
- * read the device state, fetch the server-rendered preview, push once by hand, and show the cadence
- * read-only. Every request goes to a relative /api path; the password lives in this tab's
- * sessionStorage and leaves only as a Basic header — never in localStorage, never in a URL.
+ * English: The page shell's script: plain JS, no build step. It does five things only — read the
+ * device state, fetch the server-rendered preview, push once by hand, edit and save the dashboard,
+ * and show the cadence read-only. The board's page model, its two JSON edges and the checks live in
+ * model.js (a pure ES module next door); this file only paints the form and wires it to the DOM.
+ * Every request goes to a relative /api path; the password lives in this tab's sessionStorage and
+ * leaves only as a Basic header — gone when the tab closes, never in a URL, never in a persistent
+ * store.
  */
+
+import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./model.js";
 
 "use strict";
 
@@ -15,10 +21,21 @@
   var PASSWORD_KEY = "readpico:password";
   var BASIC_USER = "readpico";
 
+  // 状态条的轮询间隔：10 s 一次。
+  // The status strip polls once every 10 s.
+  var POLL_INTERVAL_MS = 10000;
+
   var password = "";
   var previewUrl = null;
 
   var els = {};
+
+  // 编辑器只保页面模型：camelCase，与服务端的文档模型同名；snake_case 只出现在收发两端。
+  // 不在表单里的键（`updated` / `device_clock`）在模型的 `extras` 里，保存时原样带回去。
+  // The editor holds the page model only, in camelCase like the server's document model;
+  // snake_case appears at the request and response edges and nowhere else. Keys the form does not
+  // own (`updated` / `device_clock`) stay in the model's `extras` and ride along on save.
+  var draft = null;
 
   /* ---- 小工具 / Small helpers ---- */
 
@@ -104,7 +121,11 @@
 
   /* ---- 三个区块 / The three panels ---- */
 
-  async function loadDevice() {
+  // `soft` 是轮询用的：失败时只把状态改成离线，不清掉上一次读到的电量、帧数与推送时间。
+  // `soft` is the polling flavour: on failure only the state turns offline; the last known power,
+  // frame count and push time are left alone.
+  async function loadDevice(options) {
+    var soft = Boolean(options && options.soft);
     var device;
     try {
       var response = await api("/api/device");
@@ -112,7 +133,8 @@
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.state.dataset.state = "offline";
-      els.state.textContent = "读不到服务 / the service is unreachable";
+      els.state.textContent = "离线 / offline";
+      if (!soft) els.hint.hidden = false;
       return;
     }
 
@@ -123,6 +145,7 @@
     if (offline) {
       els.state.dataset.state = "offline";
       els.state.textContent = "离线 / offline";
+      if (soft) return;
       els.power.textContent = "—";
       els.frames.textContent = "—";
       els.hint.hidden = false;
@@ -202,10 +225,505 @@
     }
   }
 
+  /* ---- 看板编辑器 / The dashboard editor ---- */
+
+  // 表单拥有的键由 model.js 负责，这里只留区块类型的下拉文案。
+  // model.js owns the form's keys; only the kind dropdown's wording lives here.
+  var BLOCK_KINDS = [
+    ["text", "文字 / Text"],
+    ["list", "清单 / List"],
+    ["cards", "卡片 / Cards"],
+  ];
+
+  function element(tag, className, content) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (content !== undefined) node.textContent = content;
+    return node;
+  }
+
+  function button(label, className, onClick) {
+    var node = element("button", className, label);
+    node.type = "button";
+    node.addEventListener("click", onClick);
+    return node;
+  }
+
+  function moveButton(label, title, onClick) {
+    var node = button(label, "secondary small", onClick);
+    node.setAttribute("aria-label", title);
+    node.title = title;
+    return node;
+  }
+
+  /* ---- 绘制表单 / Painting the form ---- */
+
+  function field(labelText, control) {
+    var wrap = element("label", "field");
+    wrap.appendChild(element("span", "field-label", labelText));
+    wrap.appendChild(control);
+    return wrap;
+  }
+
+  // 文字输入框：只负责取值与取消红框，必填与否交给 model.js 的 validate。
+  // A text input: it holds the value and clears the red frame; model.js's validate owns what is
+  // required.
+  function textInput(className, value, options) {
+    var settings = options || {};
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = className;
+    input.value = value;
+    if (settings.placeholder) input.placeholder = settings.placeholder;
+    if (settings.label) input.setAttribute("aria-label", settings.label);
+    input.addEventListener("input", function () {
+      // 一敲字就把红框取消，错误提示交给下一次保存。
+      // Typing clears the red frame; the next save reports again.
+      input.removeAttribute("data-invalid");
+      if (settings.onInput) settings.onInput(input.value);
+    });
+    return input;
+  }
+
+  function itemNode(block, item) {
+    var asCard = block.type === "cards";
+    var row = element("div", "item");
+
+    if (asCard) {
+      row.appendChild(
+        field(
+          "状态 / Status",
+          textInput("item-status", item.status, {
+            placeholder: "可空 / optional",
+            label: "状态 / Status",
+            onInput: function (value) {
+              item.status = value;
+            },
+          }),
+        ),
+      );
+    } else {
+      var done = document.createElement("input");
+      done.type = "checkbox";
+      done.className = "item-done";
+      done.checked = item.done === true;
+      done.setAttribute("aria-label", "完成 / Done");
+      done.addEventListener("change", function () {
+        item.done = done.checked;
+      });
+      row.appendChild(field("完成 / Done", done));
+    }
+
+    row.appendChild(
+      field(
+        "文字 / Text",
+        textInput("item-text", item.text, {
+          placeholder: "必填 / required",
+          label: "文字 / Text",
+          onInput: function (value) {
+            item.text = value;
+          },
+        }),
+      ),
+    );
+    row.appendChild(
+      field(
+        "说明 / Detail",
+        textInput("item-detail", item.detail, {
+          placeholder: "可空 / optional",
+          label: "说明 / Detail",
+          onInput: function (value) {
+            item.detail = value;
+          },
+        }),
+      ),
+    );
+
+    var actions = element("div", "item-actions");
+    actions.appendChild(
+      moveButton("↑", "上移 / Move up", function () {
+        moveItem(block, item, -1);
+      }),
+    );
+    actions.appendChild(
+      moveButton("↓", "下移 / Move down", function () {
+        moveItem(block, item, 1);
+      }),
+    );
+    actions.appendChild(
+      button("删除 / Remove", "secondary small", function () {
+        removeItem(block, item);
+      }),
+    );
+    row.appendChild(actions);
+
+    item.node = row;
+    return row;
+  }
+
+  function itemsNode(block) {
+    var wrap = element("div", "items");
+    block.items.forEach(function (item) {
+      wrap.appendChild(itemNode(block, item));
+    });
+    wrap.appendChild(
+      button("加一条 / Add row", "secondary small", function () {
+        block.items.push(emptyItem(block.type === "cards"));
+        renderBlocks();
+      }),
+    );
+    return wrap;
+  }
+
+  // 区块头一行带序号：错误提示里的「第 2 个块」能直接对到眼前这一块。
+  // The block header starts with its number, so an error saying "block 2" points at the block on screen.
+  function blockNode(block, index) {
+    var node = element("article", "block");
+    node.dataset.kind = block.type;
+
+    var kind = document.createElement("select");
+    kind.className = "block-kind";
+    kind.setAttribute("aria-label", "区块类型 / Block kind");
+    BLOCK_KINDS.forEach(function (pair) {
+      var option = document.createElement("option");
+      option.value = pair[0];
+      option.textContent = pair[1];
+      kind.appendChild(option);
+    });
+    kind.value = block.type;
+    kind.addEventListener("change", function () {
+      switchKind(block, kind.value);
+      renderBlocks();
+    });
+
+    var head = element("div", "block-head");
+    head.appendChild(element("span", "block-no", "区块 " + (index + 1) + " / block " + (index + 1)));
+    head.appendChild(field("类型 / Kind", kind));
+    head.appendChild(
+      field(
+        "小标题 / Heading",
+        textInput("block-heading", block.heading, {
+          placeholder: "可空 / optional",
+          label: "小标题 / Heading",
+          onInput: function (value) {
+            block.heading = value;
+          },
+        }),
+      ),
+    );
+    head.appendChild(
+      button("删除 / Remove", "secondary small", function () {
+        removeBlock(block);
+      }),
+    );
+    node.appendChild(head);
+
+    if (block.type === "text") {
+      var body = document.createElement("textarea");
+      body.className = "block-body";
+      body.rows = 4;
+      body.value = block.body;
+      body.setAttribute("aria-label", "正文 / Body");
+      body.addEventListener("input", function () {
+        body.removeAttribute("data-invalid");
+        block.body = body.value;
+      });
+      node.appendChild(field("正文 / Body", body));
+    } else {
+      node.appendChild(itemsNode(block));
+    }
+
+    block.node = node;
+    return node;
+  }
+
+  function renderBlocks() {
+    els.blocks.textContent = "";
+    if (draft === null) return;
+    if (draft.blocks.length === 0) {
+      els.blocks.appendChild(
+        element("p", "blocks-empty", "还没有区块，用下面的按钮加一个 / no blocks yet — add one below"),
+      );
+      return;
+    }
+    draft.blocks.forEach(function (block, index) {
+      els.blocks.appendChild(blockNode(block, index));
+    });
+  }
+
+  function fillEditor() {
+    els.title.value = draft.title;
+    els.subtitle.value = draft.subtitle;
+    els.footer.value = draft.footer;
+    els.fontSize.value = draft.fontSize;
+    [els.title, els.subtitle, els.footer, els.fontSize].forEach(function (control) {
+      control.removeAttribute("data-invalid");
+    });
+    renderBlocks();
+  }
+
+  // 四个标量字段直接写回页面模型；一改就把红框取消，错误提示留给下一次保存。
+  // The four scalar fields write straight into the page model; a change clears the red frame and
+  // leaves the next save to report again.
+  function bindScalar(control, key, event) {
+    control.addEventListener(event, function () {
+      control.removeAttribute("data-invalid");
+      if (draft !== null) draft[key] = control.value;
+    });
+  }
+
+  /* ---- 编辑动作 / Edits ---- */
+
+  function moveItem(block, item, delta) {
+    var from = block.items.indexOf(item);
+    var to = from + delta;
+    if (from === -1 || to < 0 || to >= block.items.length) return;
+    block.items.splice(to, 0, block.items.splice(from, 1)[0]);
+    renderBlocks();
+  }
+
+  function removeItem(block, item) {
+    var at = block.items.indexOf(item);
+    if (at === -1) return;
+    block.items.splice(at, 1);
+    renderBlocks();
+  }
+
+  function removeBlock(block) {
+    var at = draft.blocks.indexOf(block);
+    if (at === -1) return;
+    draft.blocks.splice(at, 1);
+    renderBlocks();
+  }
+
+  // 换类型时把内容搬过去，不丢已敲的字；卡片不带 done，清单不带 status。
+  // Switching kinds carries the content over so nothing typed is lost; cards drop done and lists
+  // drop status.
+  function switchKind(block, kind) {
+    if (kind === block.type) return;
+    if (kind === "text") {
+      var lines = block.items
+        ? block.items.map(function (item) {
+            return item.text;
+          })
+        : [];
+      block.type = "text";
+      block.body = lines.join("\n");
+      delete block.items;
+      return;
+    }
+    var items = block.items;
+    if (block.type === "text") {
+      items = block.body
+        .split("\n")
+        .filter(function (line) {
+          return line.trim() !== "";
+        })
+        .map(function (line) {
+          return { text: line, detail: "" };
+        });
+    }
+    block.type = kind;
+    block.items = items.map(function (item) {
+      return itemModel(item, kind === "cards");
+    });
+    delete block.body;
+  }
+
+  function addBlock(kind) {
+    if (draft === null) return;
+    var block = emptyBlock(kind);
+    draft.blocks.push(block);
+    renderBlocks();
+    // 新区块在末尾，把光标直接放进它的第一个输入框。
+    // The new block is last, so the caret goes straight into its first input.
+    var first = block.node ? block.node.querySelector("input, textarea") : null;
+    if (first) first.focus();
+  }
+
+  /* ---- 校验与保存 / Validation and saving ---- */
+
+  function markInvalid(control) {
+    if (!control) return;
+    control.setAttribute("data-invalid", "");
+    control.focus();
+  }
+
+  // 存成功就把红框全收掉：上次失败留下的标记不该挂在已经存好的表单上。
+  // A successful save clears every red frame, so a failure's marks never outlive the fix.
+  function clearInvalid() {
+    els.editorForm.querySelectorAll("[data-invalid]").forEach(function (control) {
+      control.removeAttribute("data-invalid");
+    });
+  }
+
+  function setEditorResult(message, tone) {
+    els.editorResult.textContent = message;
+    if (tone) els.editorResult.setAttribute("data-tone", tone);
+    else els.editorResult.removeAttribute("data-tone");
+  }
+
+  // 页面模型里的路径 → 表单上的控件。路径由 model.js 的 validate 给出，形如 `title` 或
+  // `blocks[3].items[0].text`；定位不到就返回 null，不猜。
+  // A page-model path becomes the control on the form. The paths come from model.js's validate as
+  // `title` or `blocks[3].items[0].text`; null is returned when nothing matches instead of guessing.
+  function controlForPath(path) {
+    if (typeof path !== "string") return null;
+    if (path === "title") return els.title;
+    if (path === "subtitle") return els.subtitle;
+    if (path === "footer") return els.footer;
+    if (path === "fontSize") return els.fontSize;
+    var atBlock = /^blocks\[(\d+)\]/.exec(path);
+    if (atBlock === null || draft === null) return null;
+    var block = draft.blocks[Number(atBlock[1])];
+    if (block === undefined || !block.node) return null;
+    var atItem = /^blocks\[\d+\]\.items\[(\d+)\]/.exec(path);
+    if (atItem !== null) {
+      var item = block.items ? block.items[Number(atItem[1])] : undefined;
+      var row = item !== undefined && item.node ? item.node.querySelector(".item-text") : null;
+      return row !== null ? row : block.node.querySelector("input, textarea");
+    }
+    if (/\.body$/.test(path)) return block.node.querySelector(".block-body");
+    return block.node.querySelector("input, textarea");
+  }
+
+  // 把出错的地方都标红、光标放到第一处；提示只说第一处，多处时补一句总数。
+  // Frames every offending control and puts the caret on the first; the line names the first problem
+  // and adds a count when there is more than one.
+  function reportProblems(problems) {
+    var first = null;
+    problems.forEach(function (problem) {
+      var control = controlForPath(problem.path);
+      if (control === null) return;
+      control.setAttribute("data-invalid", "");
+      if (first === null) first = control;
+    });
+    if (first !== null) first.focus();
+    var message = problems[0].message;
+    if (problems.length > 1) message += "（共 " + problems.length + " 处 / " + problems.length + " problems）";
+    setEditorResult(message, "bad");
+  }
+
+  // 400 的 message 里带 `blocks[i].items[j]` 路径，code 直接说 `title` / `font_size`：
+  // 能定位就把光标放到那个字段上，定位不到就只显示 message。
+  // A 400's message carries a `blocks[i].items[j]` path and its code names `title` / `font_size`
+  // outright; when it can be located the caret goes there, and when it cannot only the message shows.
+  function focusFromCode(code, message) {
+    if (code === "title") return markInvalid(els.title);
+    if (code === "font_size") return markInvalid(els.fontSize);
+    if (typeof message !== "string") return;
+    var atBlock = /blocks\[(\d+)\]/.exec(message);
+    if (atBlock === null) return;
+    var atItem = /items\[(\d+)\]/.exec(message);
+    var tail = atItem === null ? "" : ".items[" + atItem[1] + "].text";
+    markInvalid(controlForPath("blocks[" + atBlock[1] + "]" + tail));
+  }
+
+  function clockText(at) {
+    var date = new Date(at);
+    function pad(value) {
+      return value < 10 ? "0" + value : String(value);
+    }
+    return pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+  }
+
+  // 页面载入时把盘上那份看板填进表单；读不到只改编辑器那一行，不动其他面板。
+  // Fills the form with the dashboard on disk at load time; a failure only touches the editor's own
+  // line and leaves the other panels alone.
+  async function loadDashboard() {
+    try {
+      var response = await api("/api/dashboard");
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      draft = fromJson(await response.json());
+      fillEditor();
+      setEditorResult("", "");
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+      setEditorResult("读不到看板 / the dashboard could not be read: " + error.message, "bad");
+    }
+  }
+
+  async function saveDashboard() {
+    if (draft === null) {
+      setEditorResult("看板还没读到 / the dashboard has not loaded yet", "bad");
+      return;
+    }
+    // 校验在 model.js：有错就一个字都不发，只把光标与红框放到位，等用户改完再存。
+    // Validation lives in model.js: with a problem nothing is sent at all — the caret and the red
+    // frames move to the offenders and the user fixes them first.
+    var problems = validate(draft);
+    if (problems.length > 0) {
+      reportProblems(problems);
+      return;
+    }
+    els.save.disabled = true;
+    setEditorResult("保存中… / saving…", "");
+    try {
+      var response = await api("/api/dashboard", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(toJson(draft)),
+      });
+      var payload = null;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        payload = null;
+      }
+      if (!response.ok) {
+        // 失败时一个字都不清：表单、光标、后端 message 全留在原处。
+        // Nothing is cleared on failure: the form, the caret and the backend message all stay put.
+        var message =
+          payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
+        setEditorResult("保存失败 / save failed: " + message, "bad");
+        focusFromCode(payload !== null ? payload.code : undefined, message);
+        return;
+      }
+      setEditorResult("已保存 / saved · " + clockText(Date.now()), "good");
+      clearInvalid();
+      await loadPreview();
+    } catch (error) {
+      if (error.message === "unauthorized") setEditorResult("需要口令 / password required", "warn");
+      else setEditorResult("保存请求失败 / the save request failed: " + error.message, "bad");
+    } finally {
+      els.save.disabled = false;
+    }
+  }
+
+  /* ---- 状态轮询 / Status polling ---- */
+
+  var pollTimer = null;
+
+  function startPolling() {
+    if (pollTimer !== null) return;
+    pollTimer = setInterval(function () {
+      loadDevice({ soft: true });
+    }, POLL_INTERVAL_MS);
+  }
+
+  function stopPolling() {
+    if (pollTimer === null) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  // 页面藏起来就停轮询，回到前台立刻补一次再续上：手机上不后台空转。
+  // A hidden page stops polling; coming back takes one sample at once and resumes, so a phone does
+  // not keep waking up in the background.
+  function onVisibilityChange() {
+    if (document.hidden) {
+      stopPolling();
+      return;
+    }
+    loadDevice({ soft: true });
+    startPolling();
+  }
+
   function refreshAll() {
     loadDevice();
     loadInterval();
     loadPreview();
+    loadDashboard();
   }
 
   /* ---- 装配 / Wiring ---- */
@@ -225,6 +743,17 @@
     els.auth = document.getElementById("auth");
     els.authForm = document.getElementById("auth-form");
     els.password = document.getElementById("password");
+    els.editorForm = document.getElementById("editor-form");
+    els.title = document.getElementById("dash-title");
+    els.subtitle = document.getElementById("dash-subtitle");
+    els.footer = document.getElementById("dash-footer");
+    els.fontSize = document.getElementById("dash-font-size");
+    els.blocks = document.getElementById("dash-blocks");
+    els.save = document.getElementById("save");
+    els.editorResult = document.getElementById("editor-result");
+    els.addText = document.getElementById("add-text");
+    els.addList = document.getElementById("add-list");
+    els.addCards = document.getElementById("add-cards");
   }
 
   function start() {
@@ -251,7 +780,27 @@
       refreshAll();
     });
 
+    els.editorForm.addEventListener("submit", function (event) {
+      event.preventDefault();
+      saveDashboard();
+    });
+    bindScalar(els.title, "title", "input");
+    bindScalar(els.subtitle, "subtitle", "input");
+    bindScalar(els.footer, "footer", "input");
+    bindScalar(els.fontSize, "fontSize", "change");
+    els.addText.addEventListener("click", function () {
+      addBlock("text");
+    });
+    els.addList.addEventListener("click", function () {
+      addBlock("list");
+    });
+    els.addCards.addEventListener("click", function () {
+      addBlock("cards");
+    });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     refreshAll();
+    startPolling();
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

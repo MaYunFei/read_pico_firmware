@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <!--
-  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、定时间隔说明。
+  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、看板编辑器、定时间隔说明。
   所有数据都从 /api 拿；页面本身是静态的，没有秘密。
 
   English: The page shell. One mobile-first page: the status strip, the server-rendered preview,
-  the push button and the cadence note. Every datum comes from /api; the page itself is static and
-  holds no secrets.
+  the push button, the dashboard editor and the cadence note. Every datum comes from /api; the page
+  itself is static and holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -13,7 +13,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>小纸 Pico 看板 / Read Pico dashboard</title>
     <link rel="stylesheet" href="/style.css" />
-    <script defer src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </head>
   <body>
     <main class="shell">
@@ -49,6 +49,50 @@
             <button type="button" id="refresh" class="secondary">刷新预览 / Refresh preview</button>
           </div>
           <p class="result" id="result" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card card-editor" id="editor" aria-labelledby="editor-heading">
+          <h2 id="editor-heading">看板 / Dashboard</h2>
+          <form id="editor-form" class="editor" novalidate>
+            <div class="editor-fields">
+              <label class="field" for="dash-title">
+                <span class="field-label">标题 / Title</span>
+                <input id="dash-title" name="title" type="text" required autocomplete="off" />
+              </label>
+              <label class="field" for="dash-subtitle">
+                <span class="field-label">副标题 / Subtitle</span>
+                <input id="dash-subtitle" name="subtitle" type="text" autocomplete="off" />
+              </label>
+              <label class="field" for="dash-footer">
+                <span class="field-label">页脚 / Footer</span>
+                <input id="dash-footer" name="footer" type="text" autocomplete="off" />
+              </label>
+              <label class="field" for="dash-font-size">
+                <span class="field-label">字号 / Type scale</span>
+                <select id="dash-font-size" name="font_size">
+                  <option value="small">小 / Small</option>
+                  <option value="standard">标准 / Standard</option>
+                  <option value="large">大 / Large</option>
+                  <option value="xlarge">特大 / Extra large</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="field">
+              <span class="field-label">区块 / Blocks</span>
+              <div class="blocks" id="dash-blocks"></div>
+              <div class="buttons">
+                <button type="button" id="add-text" class="secondary small">加文字块 / Add text</button>
+                <button type="button" id="add-list" class="secondary small">加清单块 / Add list</button>
+                <button type="button" id="add-cards" class="secondary small">加卡片块 / Add cards</button>
+              </div>
+            </div>
+
+            <div class="buttons">
+              <button type="submit" id="save">保存并预览 / Save and preview</button>
+            </div>
+            <p class="result" id="editor-result" role="status" aria-live="polite"></p>
+          </form>
         </section>
 
         <section class="card card-note" aria-labelledby="note-heading">

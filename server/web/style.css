@@ -1,9 +1,10 @@
 /*
- * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；760 px 以上分两栏（左预览、右状态）。
- * 不引外部字体与 CSS 框架，一个文件说完。
+ * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；760 px 以上分两栏（左预览、右状态），
+ * 看板编辑器横跨整宽放在最下面。不引外部字体与 CSS 框架，一个文件说完。
  *
  * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; two columns
- * (preview left, status right) from 760 px up. No external font, no CSS framework, one file.
+ * (preview left, status right) from 760 px up, with the dashboard editor spanning the full width
+ * below. No external font, no CSS framework, one file.
  */
 
 :root {
@@ -73,6 +74,7 @@ body {
     "status"
     "preview"
     "actions"
+    "editor"
     "note";
 }
 
@@ -107,6 +109,10 @@ body {
 
 .card-note {
   grid-area: note;
+}
+
+.card-editor {
+  grid-area: editor;
 }
 
 .state {
@@ -263,6 +269,136 @@ code {
   border-radius: 10px;
 }
 
+/* 看板编辑器：字段与区块都沿用卡片里的同一套 token，不新造视觉。不允许横向溢出 ——
+   所有输入框与网格列都是 minmax(0, 1fr)。
+   The dashboard editor: fields and blocks reuse the card tokens instead of a second set. Nothing may
+   overflow sideways, so every input and grid column is minmax(0, 1fr). */
+.editor {
+  display: grid;
+  gap: 12px;
+}
+
+.editor-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.editor .field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.editor .field-label {
+  font-size: 13px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.editor input,
+.editor select,
+.editor textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.editor textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+/* 出错的字段：红框 + 实线加粗，色盲也能看出位置。
+   A field that failed: a red frame with a thicker line, so the position reads without colour. */
+.editor [data-invalid] {
+  border: 2px solid var(--bad);
+}
+
+.editor .field input[type="checkbox"] {
+  width: 24px;
+  min-height: 24px;
+  margin: 10px 0;
+}
+
+.blocks {
+  display: grid;
+  gap: 10px;
+}
+
+.blocks-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+/* 区块：淡底比卡片再深一层，与卡片本身区分；子控件用回卡片底色。
+   A block: one shade deeper than the card so the nesting reads, with its controls back on --card. */
+.block {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.block input,
+.block select,
+.block textarea {
+  background: var(--card);
+}
+
+.block-head {
+  display: grid;
+  gap: 8px;
+  align-items: end;
+}
+
+/* 区块序号：错误提示里的「第 2 个区块」与眼前的块对得上。序号占整行，两栏时也不挤。
+   The block number: "block 2" in an error message matches the block on screen. It takes the whole
+   row, so it never squeezes the two-column layout. */
+.block-no {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.items {
+  display: grid;
+  gap: 8px;
+}
+
+.item {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+
+.item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 小按钮：行内操作不抢主按钮的宽度。
+   Small buttons: in-row actions never take the primary button's width. */
+button.small {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
 /* 760 px 以上两栏：预览在左、状态与操作在右。两栏都不固定宽度，360 px 时回落单栏。
    Two columns from 760 px: the preview on the left, status and actions on the right. Neither
    column has a fixed width, and at 360 px the layout falls back to one column. */
@@ -276,7 +412,21 @@ code {
     grid-template-areas:
       "preview status"
       "preview actions"
-      "preview note";
+      "preview note"
+      "editor editor";
     align-items: start;
+  }
+
+  .editor-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .block-head {
+    grid-template-columns: minmax(0, 140px) minmax(0, 1fr) auto;
+  }
+
+  .item {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+    align-items: end;
   }
 }

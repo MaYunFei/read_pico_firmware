@@ -78,18 +78,37 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 
 `npm start` 之后，浏览器打开 `http://<服务器>:8080/` 就是全部操作，不用装 App、没有构建步骤。
 
-页面上四块：
+页面上五块：
 
 1. **设备状态**：在线（画布页）/ 不在画布页 / 离线，加充电态与已收帧数，以及服务端上一次推送的结果和时间。
    离线时按提示核对：设备是不是停在画布页？是不是同一网络？
 2. **预览图**：服务端渲染出来的那一帧，就是会被推上去的内容。灰阶，`?mono=1` 可以看设备黑白阈值后的样子。
 3. **立即推送**：等于 `POST /api/push`，跑的时候按钮禁用，按结果说「已推送 N 页」或不可达/失败原因。
-4. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
+4. **看板编辑**：标题/副标题/页脚/字号/区块与条目，保存即 `PUT /api/dashboard`，见下面「怎么编辑看板」。
+5. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
 
 宽屏是两栏（左预览右状态），手机上单栏，360 px 宽不横向滚动。
 
 设了口令时页面会弹一次口令输入，只存在当前标签页的 `sessionStorage`，关掉标签页就没了；
 不写 `localStorage`，也不把口令拼进 URL。没设口令（只允许本机直连）时页面不拦。
+
+#### 怎么编辑看板
+页面载入时先 `GET /api/dashboard` 把盘上那份看板填进编辑器，改完按「保存并预览」：
+
+- 标题必填，副标题与页脚可空；字号四档（小 / 标准 / 大 / 特大），对应 `font_size` 的
+  `small / standard / large / xlarge`。
+- 区块可加可删，每个区块选类型：文字块只有一个正文框；清单与卡片是一组条目，条目可增删、可上下移动。
+  条目文字必填，说明可空；卡片另有状态标签，清单另有勾选。
+- **不在页面上编辑 `due`（到期日）**：服务端渲染还没有 `due` 的分支，先不暴露，
+  免得存进配置却看不见。以后渲染支持了再加。
+- 编辑器不管 `updated` 与 `device_clock` 两段：读的时候记下来，保存时原样写回，改看板不会把它们删掉。
+- 保存期间按钮禁用，成功后显示一行「已保存 · HH:MM:SS」并立即刷新预览图；
+  服务端回 400 时表单一个字都不清，把光标放到出错的字段上（红框）并显示后端的 `message`。
+- 表单关掉了浏览器原生校验（`novalidate`），校验在 `web/model.js` 里：标题必填、清单/卡片条目的文字必填，
+  有错就一个请求都不发，出错的格子标红、光标放到第一处，并写明「第 2 个清单的第 1 条缺文字」。
+  这个文件是零依赖的纯函数模块（页面模型 ↔ JSON、校验），浏览器与 Node 单测 import 同一份。
+- 设备状态条每 10 s 自轮询一次；标签页切到后台时暂停，切回来立刻补一次。
+  轮询失败只把状态改成「离线」，上一次成功读到的电量与推送时间留在原地。
 
 ### 6. 常用接口
 
@@ -101,7 +120,7 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 | POST | `/api/push` | 立刻推一拍，返回 `pushed` / `skipped` / `render_failed` / `push_failed` |
 | GET | `/api/device` | 设备当前页、USB 与充电态、最近一拍结果 |
 | GET | `/api/preview.png` | 服务端渲染的那一帧，PNG；`?page=N` 选页，`?mono=1` 取黑白 |
-| GET | `/`、`/style.css`、`/app.js` | 网页壳，免鉴权（数据都在 `/api` 后面） |
+| GET | `/`、`/style.css`、`/app.js`、`/model.js` | 网页壳与编辑器的页面模型，免鉴权（数据都在 `/api` 后面） |
 
 ### 7. 开机自启
 
@@ -187,16 +206,34 @@ plugged-in screen rate limit.
 ### The web page
 
 After `npm start`, open `http://<server>:8080/` — that is the whole UI: no app to install, no build
-step. It has four panels: the device state (online on the Canvas page / elsewhere / offline, plus
+step. It has five panels: the device state (online on the Canvas page / elsewhere / offline, plus
 USB and charge state, accepted frames and the last push outcome with its time), the server-rendered
 preview (`/api/preview.png`, gray; `?mono=1` for the device's black-and-white threshold), a
-**Push now** button (the same as `POST /api/push`, disabled while it runs) and the cadence
-read-only from `push.intervalMs` in `/api/config`.
+**Push now** button (the same as `POST /api/push`, disabled while it runs), the dashboard editor and
+the cadence read-only from `push.intervalMs` in `/api/config`.
 
 Wide screens get two columns (preview left, status right); phones get one column with no horizontal
 scroll at 360 px. With a password set the page asks for it once and keeps it in this tab's
 `sessionStorage` only — never in `localStorage`, never in a URL. With no password (loopback only)
 the page does not ask.
+
+#### Editing the dashboard
+The page loads the board with `GET /api/dashboard` into the editor; **Save and preview** sends it
+back with `PUT /api/dashboard` and re-fetches the preview on success. The title is required; the
+subtitle and footer may be empty; the type scale is one of `small / standard / large / xlarge`.
+Blocks can be added and removed; a block is text (one body box) or a list / cards block whose rows
+can be added, removed and moved. A row's text is required and its detail optional; cards carry a
+status tag, lists carry a done checkbox. `due` has no edit control on purpose — the renderer has no
+`due` branch yet, so exposing it would store a date nobody can see. `updated` and `device_clock` are
+left untouched by the editor and written back verbatim. A 400 keeps the form as typed, frames the
+failing field and shows the backend's `message`.
+The form turns off the browser's own validation (`novalidate`) and checks in `web/model.js` instead:
+the title and every list/card row text are required, a problem sends no request at all, frames the
+field, puts the caret on the first one and says which block and row it is. That file is a
+zero-dependency pure module (page model ↔ JSON, validation), imported both by the page and by the
+Node tests.
+The status strip polls `/api/device` every 10 s, pauses while the tab is hidden and samples once on
+return; a failed poll only turns the state to offline and keeps the last known power and push time.
 
 ### Autostart
 
