@@ -3,6 +3,11 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-12-13
+
+- 网页改版（M19.5）：从「七张卡平铺」改为**顶部四栏**——看板 / 照片 / 书库 / 设备，一次只看看一栏，栏选择写进地址栏 `#`，刷新后停在原栏；分栏上方一行**常驻状态条**（设备状态、上次推送、立即推送、结果），任何一栏都能立刻推。看板栏在宽屏为「左预览 + 右编辑器」，预览按面板真实比例 684:1216 显示并跟着滚动；照片与书库卡大屏拆成「左上传区 + 右列表」。按钮改成「中文主 + 英文小字」，不再在窄容器里折成两三行。同时修掉四处旧问题：未选照片时「设为定时内容 / 立即推送」两个按钮一直可见（`hidden` 被 `.buttons` 的 `display` 压掉）、清单/卡片行把两个输入框挤到 17 px 宽、看板栏两栅在 768–1023 把编辑器压到 288 px，以及容器重启后状态条显示 1970 年时间戳。栏切换可用方向键 / Home / End。
+  Web revamp (M19.5): the page moves from seven flat cards to **four top sections** — Dashboard, Photo, Books, Device — one at a time, with the section stored in the URL hash so a reload or a shared link lands where you were. An **always-on status line** above them carries the device state, the last push, Push now and the result, so any section can push immediately. The Dashboard section is a two-column layout on a wide screen with the preview shown at the panel's real 684:1216 ratio and sticking while the editor scrolls; the Photo and Book cards split into an upload column and a list on a wide screen. Buttons now show the Chinese label with the English one as a small second line, so they no longer wrap into two or three lines in a narrow column. Four older defects are fixed: the two photo buttons stayed visible before a photo was picked (`hidden` lost to `.buttons`' `display`), list and card rows squeezed two inputs to 17 px, the Dashboard's two columns shrank the editor to 288 px between 768 and 1023, and the status line showed a 1970 timestamp after a container restart. Sections also answer to the arrow keys, Home and End.
+
 ## 2026-12-11
 
 - 插电与充电态优化（M18）：长期插在 USB 上当墙钟/看板的三件事一起处理。① 充满自动关充电指示灯：PMU 的指示灯开关（`0x0504`）同时管「充电红呼吸」与「充满白常亮」，没有只关呼吸的分组，所以充满时整灯熄灭、再进入充电时恢复呼吸；该开关只存 PMU 的 RAM，复位后回默认开，因此每次开机与每次充电态变化都要重发。② `GET /state` 新增 `charge_state`（`unknown` / `idle` / `charging` / `full` / `fault`）与 `on_usb`，浏览器里能直接看「插着还是电池」。③ 插着 USB 时整屏推送最多每 60 s 一次（帧照收，落地的永远是最新一帧），拔电立即恢复逐帧；时钟分钟的 DU 刷新不受影响。④ 睡眠页唤醒源一行新增第 5 个「省电」chip，点击循环 关 / 3 / 10 / 30 分钟并存 NVS：插电且无人交互满设定时长后 WiFi 切到 `WIFI_PS_MAX_MODEM`（仍保持关联，DTIM 缓存的请求照收，只是延迟变大），触摸、按键、任意 HTTP 请求、拔电或离页都立即回默认档。**不改充电曲线**：不设截止电压/电流，不做 80% 停充，充满后照旧浮充；也不开 `CONFIG_PM_ENABLE`/自动浅睡。
