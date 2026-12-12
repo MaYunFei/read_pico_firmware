@@ -275,6 +275,13 @@ body {
   color: var(--bad);
 }
 
+/* 属性优先于布局类：`.buttons` 这类块自带 `display`，会压掉浏览器默认的 `[hidden] { display: none }`。
+   The attribute wins over layout classes: blocks like `.buttons` carry their own `display`, which
+   beats the UA `[hidden] { display: none }`. */
+[hidden] {
+  display: none !important;
+}
+
 .buttons {
   display: flex;
   flex-wrap: wrap;

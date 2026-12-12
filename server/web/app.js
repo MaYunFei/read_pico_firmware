@@ -1110,8 +1110,22 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       var pane = document.getElementById("pane-" + key);
       if (pane) pane.toggleAttribute("data-active", key === name);
       var tab = document.querySelector('.tab[data-pane="' + key + '"]');
-      if (tab) tab.setAttribute("aria-selected", key === name ? "true" : "false");
+      if (tab) {
+        tab.setAttribute("aria-selected", key === name ? "true" : "false");
+        tab.tabIndex = key === name ? 0 : -1;
+      }
     });
+  }
+
+  function paneTabs() {
+    return Array.prototype.slice.call(document.querySelectorAll(".tab"));
+  }
+
+  function focusTab(tabs, index) {
+    var next = tabs[(index + tabs.length) % tabs.length];
+    next.focus();
+    showPane(next.dataset.pane);
+    history.replaceState(null, "", "#" + next.dataset.pane);
   }
 
   /* ---- 装配 / Wiring ---- */
@@ -1168,6 +1182,24 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
         var target = tab.dataset.pane;
         showPane(target);
         history.replaceState(null, "", "#" + target);
+      });
+    });
+    var tabs = paneTabs();
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener("keydown", function (event) {
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+          event.preventDefault();
+          focusTab(tabs, index + 1);
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+          event.preventDefault();
+          focusTab(tabs, index - 1);
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          focusTab(tabs, 0);
+        } else if (event.key === "End") {
+          event.preventDefault();
+          focusTab(tabs, tabs.length - 1);
+        }
       });
     });
     window.addEventListener("hashchange", function () {

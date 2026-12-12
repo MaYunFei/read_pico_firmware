@@ -454,3 +454,26 @@ test("GET / 照片与书库卡带两栏容器，按钮英文是小字", async ()
     assert.match(css.body, /\.btn-en/);
   });
 });
+
+/* ---- tab 键盘操作 / Keyboard on the tablist ---- */
+
+test("GET /style.css 里 [hidden] 压过布局类；GET /app.js 带 tab 方向键", async () => {
+  await withApp(async (app) => {
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(css.statusCode, 200);
+    // `.buttons` 这类块自带 display，靠属性优先的 reset 才能真的藏起来。
+    // Blocks like `.buttons` carry their own display, so only an attribute-first reset hides them.
+    assert.match(css.body, /\[hidden\]/);
+    assert.match(css.body, /display: none !important/);
+
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(js.statusCode, 200);
+    // 方向键在四栏之间移动，roving tabindex 让 Tab 键只停在选中的那一栏。
+    // The arrow keys move across the four sections, and the roving tabindex leaves only the
+    // selected section in the Tab order.
+    assert.match(js.body, /ArrowRight/);
+    assert.match(js.body, /tabIndex/);
+  });
+});
