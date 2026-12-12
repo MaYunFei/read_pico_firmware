@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "start": "node dist/src/server/main.js",
     "pretest": "npm run build",
     "test": "node --test dist/test/*.test.js"
   },
@@ -17,6 +18,7 @@
     "typescript": "5.7.2"
   },
   "dependencies": {
-    "@napi-rs/canvas": "1.2.1"
+    "@napi-rs/canvas": "1.2.1",
+    "fastify": "5.12.9"
   }
 }

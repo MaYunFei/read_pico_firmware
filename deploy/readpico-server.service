@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 mindreset
+# SPDX-License-Identifier: Apache-2.0
+#
+# 中文：systemd 单元，把 Read Pico 推送服务拉起来。
+#   装法见 server/README.md：文件放 /etc/systemd/system/，程序放 /opt/readpico-server，
+#   口令与端口写 /etc/readpico.env（可选，缺了也能起）。
+#
+# English: The systemd unit that starts the Read Pico push service.
+#   See server/README.md: copy this file to /etc/systemd/system/, put the program under
+#   /opt/readpico-server, and keep the password and port in /etc/readpico.env (optional).
+#
+# 冻结：不在这里写死口令；口令只从 EnvironmentFile 来。
+# Frozen: Never hardcode the password here; it comes from EnvironmentFile only.
+
+[Unit]
+Description=Read Pico push service
+Documentation=https://github.com/MindReset/read_pico_firmware/blob/main/server/README.md
+# 等网络起来再连设备；设备不在也不影响启动，调度器下一拍自己重试。
+# Wait for the network before talking to the device; an absent device never blocks boot, the
+# scheduler simply retries on a later tick.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=readpico
+WorkingDirectory=/opt/readpico-server
+# 口令、端口、字体路径都在这里；文件不存在也能启动（没口令即只允许本机）。
+# Password, port and font path live here; the unit still starts when the file is absent, and
+# without a password only loopback is accepted.
+EnvironmentFile=-/etc/readpico.env
+ExecStart=/usr/bin/node dist/src/server/main.js
+# 崩了就拉回来，但别把重启风暴打满日志。
+# Restart on failure, without letting a restart storm flood the journal.
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,190 @@
+# Read Pico 推送服务 / Read Pico push service
+
+把一份看板 JSON 画成 1bpp 帧，定时推到同一内网里的「小纸 Pico」无线屏幕页。
+Turns a dashboard JSON into 1bpp frames and pushes them on a timer to the Read Pico wireless
+screen page on the same LAN.
+
+服务器本身只跑 Node：它不依赖固件、不依赖设备在线，设备不在就下一拍再来。
+
+---
+
+## 中文
+
+### 1. 安装与运行
+
+需要 **Node ≥ 22**（`fetch`、`AbortSignal.timeout` 与 `node --test` 都要求它）。
+
+```bash
+cd server
+npm ci
+npm run build
+npm start
+```
+
+`npm start` 跑的是编译产物 `dist/src/server/main.js`，所以改完代码要先 `npm run build`。
+宿主测试不占端口、不连真机：`npm test`。
+
+### 2. 中文字体
+
+画中文要一套 CJK 字体，服务找不到就抛 `PaintError("font")`，整拍记为 `render_failed`。
+按顺序找：`READPICO_FONT` → 常见路径（macOS 的苹方、Linux 的 Noto CJK / 文泉驿）→ 已装家族。
+
+Debian / Ubuntu 上装一份就够：
+
+```bash
+sudo apt install fonts-noto-cjk
+```
+
+装在别处或想锁定字形时显式指定：
+
+```bash
+READPICO_FONT=/usr/share/fonts/truetype/custom/MyFont.ttf npm start
+```
+
+路径写错会直接报错，不会悄悄画成豆腐块。
+
+### 3. 环境变量
+
+| 变量 | 缺省 | 含义 |
+| --- | --- | --- |
+| `READPICO_CONFIG` | `./data/config.json` | 配置文件路径；不存在时首次启动写一份缺省值（目录会一起建） |
+| `READPICO_PORT` | `8080` | 监听端口，只接受 1..65535 的整数 |
+| `READPICO_PASSWORD` | 空 | 空 = 只允许本机访问；设了就要求 Basic 口令，用户名固定 `readpico` |
+| `READPICO_FONT` | 空 | 指定的 CJK 字体文件路径 |
+
+### 4. 首次运行
+
+```bash
+npm start
+# listen 0.0.0.0:8080, device 127.0.0.1:80, every 300000 ms, auth localhost-only
+```
+
+启动日志只有一行：监听地址、设备地址、推送间隔、鉴权方式。
+
+先确认进程活着：浏览器打开 `http://<服务器>:8080/api/health`，应返回 `{"ok":true,"version":"0.0.0"}`。
+再把设备地址写进去（命令行演示，网页编辑器在下一轮）：
+
+```bash
+curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
+  -H 'Content-Type: application/json' \
+  -d '{"device":{"host":"192.168.1.20","port":80},
+       "push":{"intervalMs":300000,"persist":false},
+       "dashboard":{"title":"小纸 Pico","blocks":[]}}'
+```
+
+也可以直接编辑 `data/config.json` 后重启。`push.intervalMs` 最小 60000，与设备插电时的整屏限频一致。
+
+### 5. 常用接口
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/health` | 进程是否活着，唯一免鉴权的路由 |
+| GET / PUT | `/api/config` | 读 / 换整份配置（改完会重建调度器并立即生效） |
+| GET / PUT | `/api/dashboard` | 只读写看板那一段 |
+| POST | `/api/push` | 立刻推一拍，返回 `pushed` / `skipped` / `render_failed` / `push_failed` |
+| GET | `/api/device` | 设备当前页、USB 与充电态、最近一拍结果 |
+
+### 6. 开机自启
+
+```bash
+sudo useradd --system --home /opt/readpico-server --shell /usr/sbin/nologin readpico
+sudo mkdir -p /opt/readpico-server && sudo chown readpico:readpico /opt/readpico-server
+# 把 server/ 的内容（含编译产物 dist/, node_modules/）放到 /opt/readpico-server
+sudo cp deploy/readpico-server.service /etc/systemd/system/
+sudo systemctl enable --now readpico-server
+journalctl -u readpico-server -f
+```
+
+口令、端口、字体路径写进 `/etc/readpico.env`（unit 用 `EnvironmentFile=-` 可选加载，文件不存在也能起）：
+
+```ini
+READPICO_PASSWORD=change-me
+READPICO_PORT=8080
+READPICO_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+```
+
+### 7. 安全边界
+
+服务是**明文 HTTP + Basic**，只适合内网：Basic 只是把 `口令` 做了一次 base64，网线上抓得到。
+
+经反代 / 隧道暴露时**必须**设 `READPICO_PASSWORD`：没设口令时服务只信任真正的本机直连——
+除回环地址外，还要求请求不带任何反代头（`X-Forwarded-For`、`Forwarded`、`CF-Connecting-IP`、
+`X-Real-IP`），带这些头的请求一律 401。反代与隧道会让外部请求看起来来自 127.0.0.1，所以
+「不设口令」不能和「只有本机能用」画等号。
+
+要跨网访问，请先设好口令，再套 Cloudflare Tunnel 或 WireGuard 之类的加密隧道：
+
+```bash
+cloudflared tunnel --url http://127.0.0.1:8080
+```
+
+**不要把 8080 直接映射到公网**，也不要在路由器上做 8080 的端口转发。
+
+---
+
+## English
+
+### Install and run
+
+Node **22 or newer** is required (`fetch`, `AbortSignal.timeout` and `node --test` all need it).
+
+```bash
+cd server
+npm ci
+npm run build
+npm start
+```
+
+`npm start` runs the compiled entry `dist/src/server/main.js`, so rebuild after editing.
+Host tests take no port and touch no device: `npm test`.
+
+### Chinese font
+
+Painting Chinese needs a CJK family; without one every tick fails as `render_failed` with
+`PaintError("font")`. The lookup order is `READPICO_FONT`, then the usual paths (PingFang on macOS,
+Noto CJK and WenQuanYi on Linux), then installed families. On Debian or Ubuntu:
+
+```bash
+sudo apt install fonts-noto-cjk
+```
+
+Point `READPICO_FONT` at a specific file to pin a face; a wrong path fails loudly instead of
+painting tofu.
+
+### Environment
+
+`READPICO_CONFIG` defaults to `./data/config.json` (written with defaults on the very first boot),
+`READPICO_PORT` to `8080`, `READPICO_PASSWORD` to empty. An empty password means loopback only; a
+set one means Basic auth with the user name fixed to `readpico`. `READPICO_FONT` optionally names
+the CJK font file.
+
+### First run
+
+`npm start`, then open `http://<server>:8080/api/health`. Set the device address with a `PUT` to
+`/api/config` (a web editor arrives in the next card), or edit `data/config.json` and restart.
+`push.intervalMs` is at least 60000, matching the device's plugged-in screen rate limit.
+
+### Autostart
+
+```bash
+sudo useradd --system --home /opt/readpico-server --shell /usr/sbin/nologin readpico
+sudo mkdir -p /opt/readpico-server && sudo chown readpico:readpico /opt/readpico-server
+# put server/ (with dist/ and node_modules/) under /opt/readpico-server
+sudo cp deploy/readpico-server.service /etc/systemd/system/
+sudo systemctl enable --now readpico-server
+```
+
+Keep the password, port and font path in `/etc/readpico.env`; the unit loads it when present.
+
+### Security boundary
+
+Plain HTTP with Basic auth, for a LAN only: Basic is base64, not encryption.
+
+Exposing it through a reverse proxy or tunnel **requires** setting `READPICO_PASSWORD`. With no
+password set the service trusts direct local connections only: the address must be loopback *and*
+the request must carry no proxy header (`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`,
+`X-Real-IP`) — any of them answers 401. A proxy or tunnel makes outside requests look like
+they come from 127.0.0.1, so "no password" does not mean "only this machine can reach it".
+
+For access from outside, set a password first and then put it behind Cloudflare Tunnel or
+WireGuard — never port-forward 8080 straight to the internet.

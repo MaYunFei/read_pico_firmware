@@ -115,3 +115,6 @@ tasks/
 # 服务器端 Node 产物（server/）/ Node artifacts under server/
 server/node_modules/
 server/dist/
+
+# 推送服务的运行时数据（配置、日志）不入库 / Push service runtime data stays out of the tree
+server/data/
