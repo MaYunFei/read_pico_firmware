@@ -103,12 +103,15 @@ body {
   border-color: var(--accent);
 }
 
-/* 中英双行按钮与 tab 的第二行：只用在这两处，其余按钮的文案不拆行。
-   The second line of a tab or of the 立即推送 button: used only there; no other button splits. */
-.tab-en {
+/* 中英双行按钮与 tab 的第二行：tabs、状态条里那个按钮和卡片里的静态按钮都用这同一个块。
+   The second line of a tab, of the button in the status line and of the cards' static buttons: one
+   shared block for all of them. */
+.tab-en,
+.btn-en {
   display: block;
   font-size: 11px;
   font-weight: 400;
+  line-height: 1.25;
   opacity: 0.75;
 }
 
@@ -166,14 +169,30 @@ body {
   color: var(--ink-soft);
 }
 
-/* 照片卡与书库卡各占自己那一栏；类名留给 `app.js` 与测试。
-   The photo and book cards each own their pane; the class names stay for `app.js` and the tests. */
+/* 卡内两栏：窄屏上下叠，768 px 以上左窄右宽（见文件末尾的媒体查询）。
+   Two columns inside one card: stacked on a narrow screen, a narrow left column and a wide right one
+   from 768 px (see the media query at the end of the file). */
+.card-split {
+  display: grid;
+  gap: 12px;
+}
+
+.card-pane {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+
+/* 照片卡与书库卡各占自己那一栏；类名留给 `app.js` 与测试，命名区已随 `.grid` 删掉。
+   The photo and book cards each own their pane; the class names stay for `app.js` and the tests, the
+   named areas are gone with `.grid`. */
 .card-photo {
-  grid-area: photo;
+  min-width: 0;
 }
 
 .card-books {
-  grid-area: books;
+  min-width: 0;
 }
 
 .state {
@@ -236,6 +255,18 @@ body {
   object-fit: contain;
   border: 1px solid var(--line);
   background: #fff;
+}
+
+/* 窄屏给预览封顶：按 684 × 1216 走宽度会把预览撑得太高，改成按高度封顶。
+   Cap the preview on a narrow screen: following the 684 × 1216 width makes it far too tall, so it is
+   capped by height instead. */
+@media (max-width: 767px) {
+  .preview {
+    width: auto;
+    height: 46vh;
+    max-width: 100%;
+    margin: 0 auto;
+  }
 }
 
 .preview-note {
@@ -608,9 +639,10 @@ button.small {
   font-size: 13px;
 }
 
-/* 768 px 以上看板栏两列：预览在左并贴住滚动、编辑器在右。窄屏回落单列。
-   From 768 px the Dashboard pane opens two columns: the preview stays on the left and sticks while
-   the editor scrolls on the right. A narrow screen falls back to one column. */
+/* 768 px 以上：看板栏两列（预览在左并贴住滚动、编辑器在右），照片卡与书库卡内部也拆左右两栏。窄屏回落单列。
+   From 768 px: the Dashboard pane opens two columns (the preview stays on the left and sticks while
+   the editor scrolls on the right), and the photo and book cards split into their own left and right
+   columns. A narrow screen falls back to one column. */
 @media (min-width: 768px) {
   .shell {
     padding: 24px;
@@ -624,6 +656,18 @@ button.small {
   .pane[data-pane="dashboard"] .card-preview {
     position: sticky;
     top: 72px;
+  }
+
+  .card-split {
+    grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .photo-list,
+  .book-list {
+    margin-top: 0;
+    max-height: 56vh;
+    overflow-y: auto;
   }
 
   .editor-fields {

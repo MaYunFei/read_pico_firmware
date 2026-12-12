@@ -37,7 +37,7 @@
         <p class="result" id="result" role="status" aria-live="polite"></p>
       </div>
 
-      <div class="pane" data-pane="dashboard" data-active id="pane-dashboard">
+      <div class="pane" data-pane="dashboard" role="tabpanel" data-active id="pane-dashboard">
         <section class="card card-preview" aria-labelledby="preview-heading">
           <h2 id="preview-heading">预览 / Preview</h2>
           <div class="preview-frame">
@@ -77,57 +77,69 @@
               <span class="field-label">区块 / Blocks</span>
               <div class="blocks" id="dash-blocks"></div>
               <div class="buttons">
-                <button type="button" id="add-text" class="secondary small">加文字块 / Add text</button>
-                <button type="button" id="add-list" class="secondary small">加清单块 / Add list</button>
-                <button type="button" id="add-cards" class="secondary small">加卡片块 / Add cards</button>
+                <button type="button" id="add-text" class="secondary small">加文字块<span class="btn-en">Add text</span></button>
+                <button type="button" id="add-list" class="secondary small">加清单块<span class="btn-en">Add list</span></button>
+                <button type="button" id="add-cards" class="secondary small">加卡片块<span class="btn-en">Add cards</span></button>
               </div>
             </div>
 
             <div class="buttons">
-              <button type="submit" id="save">保存并预览 / Save and preview</button>
+              <button type="submit" id="save">保存并预览<span class="btn-en">Save and preview</span></button>
             </div>
             <p class="result" id="editor-result" role="status" aria-live="polite"></p>
           </form>
         </section>
       </div>
 
-      <div class="pane" data-pane="photo" id="pane-photo">
+      <div class="pane" data-pane="photo" role="tabpanel" id="pane-photo">
         <section class="card card-photo" aria-labelledby="photo-heading">
           <h2 id="photo-heading">照片 / Photo</h2>
-          <label class="photo-pick" for="photo-file">
-            <span>选一张 PNG / JPEG / WebP，最多 8 MiB<br /><span class="en">Pick one PNG, JPEG or WebP, up to 8 MiB</span></span>
-            <input id="photo-file" type="file" accept="image/png,image/jpeg,image/webp" />
-          </label>
-          <div class="buttons">
-            <button type="button" id="photo-upload">上传 / Upload</button>
+          <div class="card-split">
+            <div class="card-pane">
+              <label class="photo-pick" for="photo-file">
+                <span>选一张 PNG / JPEG / WebP，最多 8 MiB<br /><span class="en">Pick one PNG, JPEG or WebP, up to 8 MiB</span></span>
+                <input id="photo-file" type="file" accept="image/png,image/jpeg,image/webp" />
+              </label>
+              <div class="buttons">
+                <button type="button" id="photo-upload">上传<span class="btn-en">Upload</span></button>
+              </div>
+              <div class="buttons" id="photo-actions" hidden>
+                <button type="button" id="photo-set">设为定时内容<span class="btn-en">Use for the timer</span></button>
+                <button type="button" id="photo-push" class="secondary">立即推送<span class="btn-en">Push now</span></button>
+              </div>
+              <p class="photo-selected" id="photo-selected" hidden></p>
+            </div>
+            <div class="card-pane">
+              <div class="photo-list" id="photo-list"></div>
+            </div>
           </div>
-          <div class="buttons" id="photo-actions" hidden>
-            <button type="button" id="photo-set">设为定时内容 / Use for the timer</button>
-            <button type="button" id="photo-push" class="secondary">立即推送 / Push now</button>
-          </div>
-          <p class="photo-selected" id="photo-selected" hidden></p>
-          <div class="photo-list" id="photo-list"></div>
         </section>
       </div>
 
-      <div class="pane" data-pane="books" id="pane-books">
+      <div class="pane" data-pane="books" role="tabpanel" id="pane-books">
         <section class="card card-books" aria-labelledby="books-heading">
           <h2 id="books-heading">书库 / Books</h2>
-          <p class="state" id="books-device" data-state="unknown">正在读取… / reading…</p>
-          <label class="photo-pick" for="book-file">
-            <span>选一本 TXT / EPUB，最多 64 MiB<br /><span class="en">Pick one TXT or EPUB, up to 64 MiB</span></span>
-            <input id="book-file" type="file" accept=".txt,.epub,text/plain,application/epub+zip" />
-          </label>
-          <div class="buttons">
-            <button type="button" id="book-upload">上传 / Upload</button>
-            <button type="button" id="book-sync" class="secondary">同步到设备 / Sync to device</button>
+          <div class="card-split">
+            <div class="card-pane">
+              <p class="state" id="books-device" data-state="unknown">正在读取… / reading…</p>
+              <label class="photo-pick" for="book-file">
+                <span>选一本 TXT / EPUB，最多 64 MiB<br /><span class="en">Pick one TXT or EPUB, up to 64 MiB</span></span>
+                <input id="book-file" type="file" accept=".txt,.epub,text/plain,application/epub+zip" />
+              </label>
+              <div class="buttons">
+                <button type="button" id="book-upload">上传<span class="btn-en">Upload</span></button>
+                <button type="button" id="book-sync" class="secondary">同步到设备<span class="btn-en">Sync to device</span></button>
+              </div>
+              <p class="result" id="books-result" role="status" aria-live="polite"></p>
+            </div>
+            <div class="card-pane">
+              <div class="book-list" id="book-list"></div>
+            </div>
           </div>
-          <div class="book-list" id="book-list"></div>
-          <p class="result" id="books-result" role="status" aria-live="polite"></p>
         </section>
       </div>
 
-      <div class="pane" data-pane="device" id="pane-device">
+      <div class="pane" data-pane="device" role="tabpanel" id="pane-device">
         <section class="card card-status" aria-labelledby="status-heading">
           <h2 id="status-heading">设备 / Device</h2>
           <p class="hint" id="device-hint" hidden>设备是否在画布页？是否同一网络？ / Is the device on the Canvas page, on the same network?</p>
@@ -140,7 +152,7 @@
             <dd id="push-source">—</dd>
           </dl>
           <div class="buttons">
-            <button type="button" id="refresh" class="secondary">刷新预览 / Refresh preview</button>
+            <button type="button" id="refresh" class="secondary">刷新预览<span class="btn-en">Refresh preview</span></button>
           </div>
         </section>
 
@@ -159,7 +171,7 @@
         <form id="auth-form">
           <label for="password">口令 / Password</label>
           <input id="password" name="password" type="password" autocomplete="current-password" />
-          <button type="submit">确定 / Sign in</button>
+          <button type="submit">确定<span class="btn-en">Sign in</span></button>
         </form>
         <p class="hint">口令只存在本标签页的 sessionStorage 里，关掉即失效。/ The password lives in this tab's sessionStorage and is gone when the tab closes.</p>
       </section>

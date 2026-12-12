@@ -432,3 +432,25 @@ test("GET /style.css 有书库卡的位置与书行样式", async () => {
     assert.match(response.body, /\.book-status/);
   });
 });
+
+/* ---- 两栏 / Two columns ---- */
+
+test("GET / 照片与书库卡带两栏容器，按钮英文是小字", async () => {
+  await withApp(async (app) => {
+    const page = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(page.statusCode, 200);
+    // 照片与书库两张卡内部各有一个两栏容器与两个 pane。
+    // Both the photo and the book card hold one two-column container with two panes in it.
+    assert.match(page.body, /class="card-split"/);
+    assert.match(page.body, /class="card-pane"/);
+    // 按钮里的英文是单独的小字行，不再折成两三行。
+    // The English inside a button is its own small second line instead of wrapping onto two or three.
+    assert.match(page.body, /class="btn-en"/);
+
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(css.statusCode, 200);
+    assert.match(css.body, /\.btn-en/);
+  });
+});
