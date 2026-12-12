@@ -1148,3 +1148,115 @@ test("POST /api/books/sync：一次最多 10 本，剩下的报 remaining，下�
     await device.close();
   }
 });
+
+/* ---- 横版时钟看板的预览 / Clock-board preview ---- */
+
+// 内容源换成 clock 的一份配置：其余段与 configBody 相同，clock 段走缺省（保定·徐水、按日轮换）。
+// A config whose content source is clock: the other sections match configBody and the clock section
+// keeps its defaults (保定·徐水, the rotating quote).
+function clockConfigBody(source: "dashboard" | "clock"): Record<string, unknown> {
+  return {
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source },
+    dashboard: dashboardBody(),
+  };
+}
+
+// PNG 的 IHDR 宽高：签名 8 字节 + 长度 4 + 类型 4，随后就是宽与高，大端 32 位。
+// The PNG's IHDR size: 8 signature bytes + 4 length + 4 type, then width and height as big-endian 32-bit.
+function pngSize(png: Buffer): { width: number; height: number } {
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
+
+// 测试不联网：注入的取数一律回 null，看板画「—」。
+// Tests stay offline: every injected fetch answers null, so the board paints「—」.
+const NO_WEATHER = async (): Promise<null> => null;
+
+test("push.source=clock：预览是横版 1216×684 的 PNG，page/mode 不参与", async () => {
+  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody("clock")),
+    });
+    assert.equal(saved.statusCode, 200);
+
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 200);
+    assert.match(String(preview.headers["content-type"]), /image\/png/);
+    assert.deepEqual([...preview.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
+
+    // 横版只有一页：多余的参数直接忽略，不报 400。
+    // There is one landscape page, so extra parameters are ignored instead of answering 400.
+    const extra = await app.inject({ method: "GET", url: "/api/preview.png?page=2&mono=1" });
+    assert.equal(extra.statusCode, 200);
+    assert.deepEqual(pngSize(extra.rawPayload), { width: 1216, height: 684 });
+  });
+});
+
+test("push.source=dashboard：预览仍是竖版 684×1216", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 200);
+    assert.deepEqual(pngSize(preview.rawPayload), { width: 684, height: 1216 });
+  });
+});
+
+test("PUT 把 source 从 dashboard 改成 clock：预览立刻变横版，能读回 clock 段，切回又是竖版", async () => {
+  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
+    const before = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.deepEqual(pngSize(before.rawPayload), { width: 684, height: 1216 });
+
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody("clock")),
+    });
+    assert.equal(saved.statusCode, 200);
+
+    // 不重启、不建新 app：同一实例上立刻换成本横版。
+    // No restart and no second app: the same instance switches to landscape at once.
+    const after = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(after.statusCode, 200);
+    assert.deepEqual(pngSize(after.rawPayload), { width: 1216, height: 684 });
+
+    const config = await app.inject({ method: "GET", url: "/api/config" });
+    const body = config.json() as { push: { source: string }; clock: { city: { name: string } } };
+    assert.equal(body.push.source, "clock");
+    assert.equal(typeof body.clock.city.name, "string");
+
+    const restored = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody("dashboard")),
+    });
+    assert.equal(restored.statusCode, 200);
+    const back = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(back.statusCode, 200);
+    assert.deepEqual(pngSize(back.rawPayload), { width: 684, height: 1216 });
+  });
+});
+
+test("push.source=clock 但天气取数抛错：预览仍 200，画「—」", async () => {
+  // 注入一个必抛的取数，等价于上游网络挂了：预览不能因此 500。
+  // A fetch that always throws stands in for a dead upstream: the preview must not answer 500.
+  const broken = async (): Promise<null> => {
+    throw new Error("weather is down");
+  };
+  await withApp({ auth: NO_PASSWORD, weather: broken }, async ({ app }) => {
+    await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody("clock")),
+    });
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 200);
+    assert.match(String(preview.headers["content-type"]), /image\/png/);
+    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
+  });
+});

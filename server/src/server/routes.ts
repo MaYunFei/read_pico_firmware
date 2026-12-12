@@ -44,11 +44,16 @@ import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../render/bits.js";
+import { CLOCK_BOARD, paintClockBoard, todayPlan } from "../render/clock.js";
+import type { ClockWeather } from "../render/clock.js";
 import { PaintError, paintPages } from "../render/paint.js";
 import { PhotoError, photoToFrame, quantize16 } from "../render/photo.js";
 import type { PhotoFit } from "../render/photo.js";
 import { checkAuth, WWW_AUTHENTICATE } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
+import { quoteOfDay } from "../render/quotes.js";
+import { makeWeatherCache } from "../weather.js";
+import type { WeatherCity } from "../weather.js";
 import { frameToPng } from "./preview.js";
 import type { PreviewMode } from "./preview.js";
 
@@ -65,6 +70,10 @@ const HEALTH_PATH = "/api/health";
 /// 带数据的路由前缀；只有前缀之下的路由过口令。
 /// The prefix that carries data; only paths under it pass the password check.
 const API_PREFIX = "/api";
+
+/// 时钟看板的时区，与 scheduler.ts / weather.ts 一致。
+/// The clock board's time zone, the same as scheduler.ts and weather.ts.
+const CLOCK_TZ = "Asia/Shanghai";
 
 /// 预览图路由：唯一的非 JSON 应答，`onSend` 要为它让路。
 /// The preview route: the one non-JSON answer, which `onSend` must let through.
@@ -136,6 +145,9 @@ export interface ServerDeps {
   deviceHost?: string;
   /// 时钟注入点，调度器与推送限频共用。/ Clock injection point shared by scheduler and rate limit.
   now?: () => number;
+  /// 覆盖天气取数（默认走跨拍复用的缓存），测试用它避开网络。
+  /// Overrides the weather fetch (the default is the shared cache); tests use it to stay offline.
+  weather?: (city: WeatherCity) => Promise<ClockWeather | null>;
 }
 
 /// 进程入口要用的两个动作：起停调度器。/ The two actions the process entry needs: start and stop.
@@ -211,6 +223,23 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     limits: { fileSize: IMAGE_MAX_BYTES, files: 8, fields: 16, parts: 32 },
   });
 
+  // 天气一小时一次；失败保留上次值。缓存必须活在 buildApp 作用域，不能每拍新建。
+  // Weather once an hour, keeping the last good value. The cache lives in buildApp's scope:
+  // building one per tick would refetch every time.
+  const weatherCache = makeWeatherCache();
+
+  // 取天气：注入的优先，没注入就走缓存；两者都不上抛，失败只是这一次没有。
+  // Takes the weather: an injected fetch wins over the cache, and neither raises — a failure only
+  // means nothing this time.
+  async function getWeather(city: WeatherCity): Promise<ClockWeather | null> {
+    if (deps.weather === undefined) return weatherCache.get(city);
+    try {
+      return await deps.weather(city);
+    } catch {
+      return null;
+    }
+  }
+
   let config = await loadOrSeedConfig(deps.configPath);
   let lastOutcome: RunOutcome | null = null;
   let started = false;
@@ -235,6 +264,10 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // With source image the scheduler reads, converts and encodes; the injected step only takes
       // the bytes off the disk.
       loadImage: (name) => readImageBytes(deps.configPath, name),
+      // 天气走建服务时那一份缓存，一小时内不重复取；失败保留旧值。
+      // Weather goes through the cache built once here, so an hour passes between fetches and a
+      // failure keeps the last good reading.
+      weather: (city) => getWeather(city),
       now: deps.now,
       onOutcome: (outcome) => {
         lastOutcome = outcome;
@@ -430,6 +463,33 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
         return reply.code(500).send({ code: "image", message: describe(error) });
       }
       const png = await frameToPng(gray, mode);
+      return reply.header("cache-control", "no-store").type("image/png").send(png);
+    }
+
+    // 内容源是横版时钟看板时：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG。横版只有一个
+    // 页面，`page` 与 `mode` 都不参与，多余参数直接忽略；天气取不到只画「—」，不让预览 500。
+    // 与调度的区别只在 paintClock：预览把时间画上（人看到的是完整一块），推给设备的帧留白。
+    // With source clock: optional weather, then the quote, today's plan, the landscape frame and its
+    // PNG. There is exactly one landscape page, so `page` and `mode` play no part and extra query
+    // parameters are ignored; a missing weather paints「—」instead of failing the preview. The only
+    // difference from the scheduler is paintClock: the preview draws the time, the pushed frame does not.
+    if (config.push.source === "clock") {
+      const now = (deps.now ?? Date.now)();
+      const weather = await getWeather(config.clock.city);
+      const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
+      const plan = todayPlan(config.dashboard.blocks, now, CLOCK_TZ);
+      // 预览把时间画上（paintClock: true），推给设备的帧留白交给设备走时。
+      // The preview paints the clock; the pushed frame leaves it blank for the device.
+      const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: true };
+      let gray: Uint8Array;
+      try {
+        gray = paintClockBoard(input);
+      } catch (error) {
+        return reply.code(500).send({ code: "paint", message: describe(error) });
+      }
+      // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高不写就只会编出一张花屏。
+      // Landscape and portrait share the same pixel count, so the size has to be passed explicitly.
+      const png = await frameToPng(gray, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
       return reply.header("cache-control", "no-store").type("image/png").send(png);
     }
 
