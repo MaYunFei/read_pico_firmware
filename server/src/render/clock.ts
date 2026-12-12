@@ -1,0 +1,486 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：把「时间 / 日期 / 天气」画成横版 1216×684 灰度帧（每字节 0=黑、255=白）的**左栏**，
+ * 并给出设备端时钟矩形与字号。只算左栏几何、只画左栏；右栏（名言 / 今日任务）留白，
+ * 交给下一张卡。不联网、不读文档、不改文字。
+ *
+ * English: Paints the **left column** of the landscape 1216x684 grayscale frame (0 = black,
+ * 255 = white per byte) with the time, the date and the weather, and reports the device clock
+ * rectangle and sizes. Left column only; the right column (quote / today's tasks) stays blank
+ * for the next task. No network, no document reading, no text edits.
+ *
+ * 冻结：几何、字号与配色照
+ * companion/ReadPicoKit/Sources/ReadPicoKit/DashboardRenderer.swift 的 `ClockBoardLandscape`、
+ * `spaceAround` 与 `deviceClock`；不重新设计版式，不画右栏，不改 `paint.ts`。
+ * Frozen: Geometry, type sizes and colours follow `ClockBoardLandscape`, `spaceAround` and
+ * `deviceClock` in DashboardRenderer.swift; the layout is never redesigned, the right column is
+ * never painted and `paint.ts` is not touched.
+ */
+
+import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
+
+import { resolveFontFamily } from "./fonts.js";
+
+/// 看板要画的天气：温度、当日区间、中文短句、符号与地名。
+/// The weather the board paints: temperature, daily range, Chinese summary, symbol and place.
+export interface ClockWeather {
+  /// 当前温度（°C，整数）。/ Current temperature in whole °C.
+  temperature: number;
+  /// 当日最高（°C，整数）。/ Daily high in whole °C.
+  high: number;
+  /// 当日最低（°C，整数）。/ Daily low in whole °C.
+  low: number;
+  /// 中文短句，如「小雨」。/ Chinese summary such as 小雨.
+  code: string;
+  /// 符号字符，BMP 段（U+2600–U+26C8）。/ The symbol character, in the BMP.
+  symbol: string;
+  /// 地名 / place name.
+  place: string;
+}
+
+/// 画一帧横版时钟看板所需的输入。/ Everything one landscape clock-board frame needs.
+export interface ClockBoardInput {
+  /// 毫秒时间戳 / milliseconds since the epoch.
+  now: number;
+  /// 时区，固定传 "Asia/Shanghai" / the time zone, always "Asia/Shanghai".
+  timezone: string;
+  /// 天气；缺失时画「—」与「未知」，不抛错。/ Weather; null paints「—」and「未知」instead of raising.
+  weather: ClockWeather | null;
+  /// 本卡接收但不绘制（右栏下一张卡才画）。/ Received but not painted yet.
+  quote: { text: string; author?: string } | null;
+  /// 本卡接收但不绘制。/ Received but not painted yet.
+  tasks: string[];
+  /// true = 把时间与日期画进矩形（预览用）；false = 该矩形留白，交给设备自走时。
+  /// True paints the time and date into the rect (preview); false leaves it blank for the device.
+  paintClock: boolean;
+}
+
+/// 定稿常量，数值照 `ClockBoardLandscape`。/ Finished constants, values from `ClockBoardLandscape`.
+export const CLOCK_BOARD: Readonly<{
+  width: 1216;
+  height: 684;
+  margin: 44;
+  leftWidth: 530;
+  rightLeft: 618;
+  timeSize: 206;
+  dateSize: 31;
+  iconBox: 84;
+  temperatureSize: 84;
+  weatherSize: 30;
+  rangeSize: 24;
+  placeSize: 24;
+  quoteSize: 40;
+  authorSize: 20;
+  taskHeadingSize: 20;
+  taskSize: 31;
+  taskBox: 26;
+  dueSize: 20;
+  minimumSize: 20;
+  weatherRowGap: 18;
+  weatherStackGap: 6;
+}> = {
+  width: 1216,
+  height: 684,
+  margin: 44,
+  leftWidth: 530,
+  rightLeft: 618,
+  timeSize: 206,
+  dateSize: 31,
+  iconBox: 84,
+  temperatureSize: 84,
+  weatherSize: 30,
+  rangeSize: 24,
+  placeSize: 24,
+  quoteSize: 40,
+  authorSize: 20,
+  taskHeadingSize: 20,
+  taskSize: 31,
+  taskBox: 26,
+  dueSize: 20,
+  minimumSize: 20,
+  weatherRowGap: 18,
+  weatherStackGap: 6,
+};
+
+/// 设备端时钟矩形与字号（横版逻辑坐标，左上原点）。/ Device clock rect and sizes.
+export interface ClockRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  timePx: number;
+  datePx: number;
+  dateGap: number;
+}
+
+// 天气右侧三行文字的左边界最多贴到这条线：左栏右边留 120 给它们。
+// The weather stack's left edge never passes this line: the column keeps 120 for the three lines.
+const STACK_RESERVE = 120;
+// 三行文字的最小宽度，太窄时不再压缩。/ The stack never gets narrower than this.
+const STACK_MIN_WIDTH = 90;
+
+const WHITE = "rgb(255, 255, 255)";
+
+// 星期表，索引就是 getUTCDay() 的值。/ The weekday table, indexed by getUTCDay().
+const WEEKDAYS: readonly string[] = ["日", "一", "二", "三", "四", "五", "六"];
+
+// 0..1 的灰度转等值三通道颜色，与 paint.ts 的 shade() 同义：值越大越白。
+// A 0..1 gray becomes an equal-channel colour, the same meaning as paint.ts's shade(): larger is whiter.
+function shade(value: number): string {
+  const level = Math.round(Math.min(1, Math.max(0, value)) * 255);
+  return `rgb(${level}, ${level}, ${level})`;
+}
+
+/* ---- 字体与绘制原语 / Fonts and painting ---- */
+
+// 一份字体家族的字体、度量与绘制；本帧只有一个档位，所以没有 scale 参数。
+// Fonts, metrics and painting for one family; this frame has one type scale, so there is no scale.
+class Painter {
+  constructor(
+    private readonly ctx: SKRSContext2D,
+    private readonly family: string,
+  ) {}
+
+  // 拼一份 font 简写；家族名可能带空格，用引号包住。
+  // Build a font shorthand; the family may contain spaces, so it is quoted.
+  font(base: number, bold: boolean): string {
+    return `${bold ? "700" : "400"} ${base.toFixed(2)}px "${this.family}"`;
+  }
+
+  // 行高取字体自身上下沿向上取整，与 Swift 的 lineHeight 同义。
+  // The line height is the font's own extent, rounded up, as in Swift's lineHeight.
+  lineHeight(base: number, bold: boolean): number {
+    const { ascent, descent } = this.extent(base, bold);
+    return Math.ceil(ascent + descent);
+  }
+
+  // 基线到行顶的距离；行内落字用。/ Distance from the line top to the baseline.
+  ascent(base: number, bold: boolean): number {
+    return this.extent(base, bold).ascent;
+  }
+
+  // 单行宽度；单行不做折行。/ Width of one line; single lines never wrap.
+  width(base: number, bold: boolean, text: string): number {
+    this.ctx.font = this.font(base, bold);
+    return this.ctx.measureText(text).width;
+  }
+
+  // 单行落字并返回行高；放不下就截断加省略号，与 paint.ts 的 lineText 同义。
+  // Paints one line and returns its height; text that does not fit is truncated with an ellipsis,
+  // the same rule as paint.ts's lineText.
+  lineText(
+    text: string,
+    base: number,
+    bold: boolean,
+    color: string,
+    left: number,
+    top: number,
+    width: number,
+    align: "left" | "right",
+  ): number {
+    const ctx = this.ctx;
+    const font = this.font(base, bold);
+    ctx.font = font;
+    let shown = text;
+    let used = ctx.measureText(shown).width;
+    if (used > width) {
+      const chars = Array.from(text);
+      while (chars.length > 0) {
+        chars.pop();
+        shown = `${chars.join("")}…`;
+        used = ctx.measureText(shown).width;
+        if (used <= width) break;
+      }
+    }
+    const x = align === "right" ? left + width - Math.min(used, width) : left;
+    ctx.save();
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(shown, x, top + this.ascent(base, bold));
+    ctx.restore();
+    return this.lineHeight(base, bold);
+  }
+
+  // 实心矩形；留白时钟矩形用它。/ A filled rectangle, used to blank the clock rectangle.
+  box(left: number, top: number, width: number, height: number, color: string): void {
+    this.ctx.fillStyle = color;
+    this.ctx.fillRect(left, top, width, height);
+  }
+
+  // 字体自身上下沿；量不到时按 0.8 / 0.2 的比例回退，排版不会因缺失度量而塌掉。
+  // The font's own ascent and descent; a missing measurement falls back to 0.8 / 0.2 so the
+  // layout never collapses.
+  private extent(base: number, bold: boolean): { ascent: number; descent: number } {
+    this.ctx.font = this.font(base, bold);
+    const metrics = this.ctx.measureText("Hg中");
+    const ascent = Number.isFinite(metrics.fontBoundingBoxAscent)
+      ? metrics.fontBoundingBoxAscent
+      : base * 0.8;
+    const descent = Number.isFinite(metrics.fontBoundingBoxDescent)
+      ? metrics.fontBoundingBoxDescent
+      : base * 0.2;
+    return { ascent, descent };
+  }
+}
+
+/* ---- 时间与日期文案 / Time and date text ---- */
+
+// 按给定时区把毫秒拆成字段；Intl 只供数字，文案在下面自己拼。
+// Splits milliseconds into fields in the given zone; Intl supplies the numbers, the wording is
+// assembled below.
+function zoneFields(
+  now: number,
+  timezone: string,
+): { year: number; month: number; day: number; hour: number; minute: number } {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const fields: Record<string, number> = {};
+  for (const part of formatter.formatToParts(new Date(now))) {
+    if (part.type === "literal") continue;
+    fields[part.type] = Number(part.value);
+  }
+  return {
+    year: fields.year ?? 0,
+    month: fields.month ?? 0,
+    day: fields.day ?? 0,
+    hour: fields.hour ?? 0,
+    minute: fields.minute ?? 0,
+  };
+}
+
+// 两位数，缺位补零。/ Two digits, zero-padded.
+function two(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/// `HH:MM`：24 小时、两位数，按 `timezone` 取，不看本机时区。
+/// `HH:MM`: 24-hour and two digits, read in `timezone` rather than the host's zone.
+export function clockTimeText(now: number, timezone: string): string {
+  const fields = zoneFields(now, timezone);
+  return `${two(fields.hour)}:${two(fields.minute)}`;
+}
+
+/// `2026 年 12 月 13 日 · 周日`，按 `timezone` 取。/ The date line, read in `timezone`.
+export function clockDateText(now: number, timezone: string): string {
+  const fields = zoneFields(now, timezone);
+  // 星期由当地年月日推出：把它当成 UTC 日期，取 UTCDay 就与当地星期对齐。
+  // The weekday comes from the local date: treat it as a UTC date, and getUTCDay matches it.
+  const weekday = WEEKDAYS[new Date(Date.UTC(fields.year, fields.month - 1, fields.day)).getUTCDay()] ?? "";
+  return `${fields.year} 年 ${fields.month} 月 ${fields.day} 日 · 周${weekday}`;
+}
+
+/* ---- 左栏几何 / Left column geometry ---- */
+
+// 天气段里右侧三行的高度：30 粗、24、24，行间各 6。
+// The height of the weather stack: 30 bold, 24 and 24, with 6 between them.
+function weatherStackHeight(painter: Painter): number {
+  return (
+    painter.lineHeight(CLOCK_BOARD.weatherSize, true) +
+    CLOCK_BOARD.weatherStackGap +
+    painter.lineHeight(CLOCK_BOARD.rangeSize, false) +
+    CLOCK_BOARD.weatherStackGap +
+    painter.lineHeight(CLOCK_BOARD.placeSize, false)
+  );
+}
+
+// 天气段高度：图标方框、温度行与右侧三行里最高的一个。
+// The weather segment height: the tallest of the icon box, the temperature line and the stack.
+function weatherHeight(painter: Painter): number {
+  return Math.max(
+    CLOCK_BOARD.iconBox,
+    painter.lineHeight(CLOCK_BOARD.temperatureSize, true),
+    weatherStackHeight(painter),
+  );
+}
+
+// 时间字号：宽度超出左栏就按 2 px 步进收到 minimumSize 为止，与 Swift 的 clockBoardSizes 同义。
+// The time size: step 2 px down to minimumSize until it fits the left column, as clockBoardSizes does.
+function fitTimeSize(painter: Painter, time: string): number {
+  let size: number = CLOCK_BOARD.timeSize;
+  while (size > CLOCK_BOARD.minimumSize && painter.width(size, true, time) > CLOCK_BOARD.leftWidth) {
+    size -= 2;
+  }
+  return size;
+}
+
+// space-around：每段上下各半份空隙，段与段之间一整份。
+// space-around: half a gap above and below each segment, a full gap between them.
+function spaceAround(heights: readonly number[]): number[] {
+  const available = CLOCK_BOARD.height - CLOCK_BOARD.margin * 2;
+  const total = heights.reduce((sum, height) => sum + height, 0);
+  const gap = Math.max((available - total) / Math.max(heights.length, 1), 0);
+  let y = CLOCK_BOARD.margin + gap / 2;
+  const tops: number[] = [];
+  for (const height of heights) {
+    tops.push(y);
+    y += height + gap;
+  }
+  return tops;
+}
+
+// 一帧的排版结果：矩形、文案与三段落点；绘制只读这一份。
+// The layout of one frame: the rectangle, the texts and the three segment tops; painting reads
+// only this.
+interface ClockLayout {
+  rect: ClockRect;
+  time: string;
+  date: string;
+  timeSize: number;
+  timeTop: number;
+  dateTop: number;
+  weatherTop: number;
+}
+
+// 排版：矩形与三段落点同源，绘制时不再另算一套。
+// Layout: the rectangle and the segment tops come from the same pass, so painting never recomputes.
+function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
+  const time = clockTimeText(input.now, input.timezone);
+  const date = clockDateText(input.now, input.timezone);
+  const timeSize = fitTimeSize(painter, time);
+  const timeHeight = painter.lineHeight(timeSize, true);
+  const dateHeight = painter.lineHeight(CLOCK_BOARD.dateSize, true);
+  const tops = spaceAround([timeHeight, dateHeight, weatherHeight(painter)]);
+  const top = Math.floor(tops[0]!);
+  const bottom = Math.ceil(tops[1]! + dateHeight);
+  const dateGap = Math.round(tops[1]! - tops[0]! - timeHeight);
+  return {
+    rect: {
+      x: CLOCK_BOARD.margin,
+      y: top,
+      width: CLOCK_BOARD.leftWidth,
+      height: Math.max(bottom - top, 1),
+      timePx: Math.round(timeSize),
+      datePx: CLOCK_BOARD.dateSize,
+      dateGap,
+    },
+    time,
+    date,
+    timeSize,
+    timeTop: tops[0]!,
+    dateTop: tops[1]!,
+    weatherTop: tops[2]!,
+  };
+}
+
+/// 只算版式，不画。/ Layout only, no painting.
+export function clockBoardRect(input: ClockBoardInput, fontFamily?: string): ClockRect {
+  return layout(measurePainter(fontFamily), input).rect;
+}
+
+// 量布：只取字体度量，不落一笔。/ A measuring canvas: metrics only, nothing painted.
+function measurePainter(fontFamily?: string): Painter {
+  const ctx = createCanvas(CLOCK_BOARD.width, CLOCK_BOARD.height).getContext("2d");
+  return new Painter(ctx, fontFamily ?? resolveFontFamily());
+}
+
+/* ---- 天气段 / Weather segment ---- */
+
+// 天气段：图标、大字温度，右侧自上而下天气 / 区间 / 地名。
+// The weather segment: icon, large temperature, then summary / range / place on its right.
+function drawWeather(painter: Painter, weather: ClockWeather | null, top: number): void {
+  const rowHeight = weatherHeight(painter);
+  const symbol = weather === null ? "—" : weather.symbol;
+  const temperatureText = weather === null ? "—" : `${weather.temperature}°`;
+  const code = weather === null ? "未知" : weather.code;
+  const range = weather === null ? "—" : `${weather.low}°–${weather.high}°`;
+  const place = weather === null ? "" : weather.place;
+
+  // 图标：字号取方框边长，字形在方框里垂直居中。
+  // The icon uses the box side as its size and is centred vertically inside the box.
+  const iconTop = top + (rowHeight - CLOCK_BOARD.iconBox) / 2;
+  const iconLine = painter.lineHeight(CLOCK_BOARD.iconBox, false);
+  painter.lineText(
+    symbol,
+    CLOCK_BOARD.iconBox,
+    false,
+    shade(0),
+    CLOCK_BOARD.margin,
+    iconTop + (CLOCK_BOARD.iconBox - iconLine) / 2,
+    CLOCK_BOARD.iconBox,
+    "left",
+  );
+
+  const temperatureLeft = CLOCK_BOARD.margin + CLOCK_BOARD.iconBox + CLOCK_BOARD.weatherRowGap;
+  const temperatureWidth = painter.width(CLOCK_BOARD.temperatureSize, true, temperatureText);
+  painter.lineText(
+    temperatureText,
+    CLOCK_BOARD.temperatureSize,
+    true,
+    shade(0),
+    temperatureLeft,
+    top + (rowHeight - painter.lineHeight(CLOCK_BOARD.temperatureSize, true)) / 2,
+    CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth - temperatureLeft,
+    "left",
+  );
+
+  const stackLeft = Math.min(
+    temperatureLeft + temperatureWidth + CLOCK_BOARD.weatherRowGap,
+    CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth - STACK_RESERVE,
+  );
+  const stackWidth = Math.max(CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth - stackLeft, STACK_MIN_WIDTH);
+  let y = top + (rowHeight - weatherStackHeight(painter)) / 2;
+  y += painter.lineText(code, CLOCK_BOARD.weatherSize, true, shade(0.08), stackLeft, y, stackWidth, "left");
+  y += CLOCK_BOARD.weatherStackGap;
+  y += painter.lineText(range, CLOCK_BOARD.rangeSize, false, shade(0.32), stackLeft, y, stackWidth, "left");
+  y += CLOCK_BOARD.weatherStackGap;
+  painter.lineText(place, CLOCK_BOARD.placeSize, false, shade(0.48), stackLeft, y, stackWidth, "left");
+}
+
+/* ---- 一帧 / One frame ---- */
+
+// 把画布读成灰度帧：绘制只用等值三通道，红通道就是灰度。
+// Read the canvas back as a gray frame: painting uses equal channels, so red is the gray level.
+function readGray(ctx: SKRSContext2D): Uint8Array {
+  const { data } = ctx.getImageData(0, 0, CLOCK_BOARD.width, CLOCK_BOARD.height);
+  const gray = new Uint8Array(CLOCK_BOARD.width * CLOCK_BOARD.height);
+  for (let index = 0; index < gray.length; index += 1) {
+    gray[index] = data[index * 4]!;
+  }
+  return gray;
+}
+
+/// 画一帧 1216×684 灰度（0=黑，255=白）。/ Paint one 1216x684 gray frame.
+export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Uint8Array {
+  const family = fontFamily ?? resolveFontFamily();
+  const ctx = createCanvas(CLOCK_BOARD.width, CLOCK_BOARD.height).getContext("2d");
+  // 白底：与 paint.ts 的整屏填充同值。/ White ground, the same fill paint.ts uses.
+  ctx.fillStyle = WHITE;
+  ctx.fillRect(0, 0, CLOCK_BOARD.width, CLOCK_BOARD.height);
+
+  const painter = new Painter(ctx, family);
+  const laid = layout(painter, input);
+
+  if (input.paintClock) {
+    painter.lineText(laid.time, laid.timeSize, true, shade(0), CLOCK_BOARD.margin, laid.timeTop, CLOCK_BOARD.leftWidth, "left");
+    painter.lineText(
+      laid.date,
+      CLOCK_BOARD.dateSize,
+      true,
+      shade(0.38),
+      CLOCK_BOARD.margin,
+      laid.dateTop,
+      CLOCK_BOARD.leftWidth,
+      "left",
+    );
+  } else {
+    // 有设备端时钟时整块留白：时间与日期由设备自己画，矩形就是 clockBoardRect() 那一块。
+    // With a device clock the block stays blank: the device paints the time and date itself, and
+    // the rectangle is exactly the one clockBoardRect() reports.
+    painter.box(laid.rect.x, laid.rect.y, laid.rect.width, laid.rect.height, shade(1));
+  }
+
+  drawWeather(painter, input.weather, laid.weatherTop);
+
+  return readGray(ctx);
+}

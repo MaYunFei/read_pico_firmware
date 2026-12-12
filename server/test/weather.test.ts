@@ -60,7 +60,7 @@ test("fetchWeather：解析当前温度、当日区间与符号", async () => {
     high: 18,
     low: 6,
     code: "小雨",
-    symbol: "🌧",
+    symbol: "☂",
     fetchedAt: 1_700_000_000_000,
   });
 });
@@ -135,8 +135,8 @@ test("wmoSummary：映射表抽样", () => {
   assert.deepEqual(wmoSummary(0), { text: "晴", symbol: "☀" });
   assert.deepEqual(wmoSummary(1), { text: "晴间多云", symbol: "⛅" });
   assert.deepEqual(wmoSummary(3), { text: "阴", symbol: "☁" });
-  assert.deepEqual(wmoSummary(45), { text: "雾", symbol: "🌫" });
-  assert.deepEqual(wmoSummary(61), { text: "小雨", symbol: "🌧" });
+  assert.deepEqual(wmoSummary(45), { text: "雾", symbol: "≡" });
+  assert.deepEqual(wmoSummary(61), { text: "小雨", symbol: "☂" });
   assert.deepEqual(wmoSummary(77), { text: "米雪", symbol: "❄" });
   assert.deepEqual(wmoSummary(95), { text: "雷阵雨", symbol: "⛈" });
   assert.deepEqual(wmoSummary(99), { text: "雷暴冰雹", symbol: "⛈" });

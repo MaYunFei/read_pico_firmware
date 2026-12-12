@@ -88,14 +88,18 @@ function weatherUrl(city: WeatherCity): string {
 
 /* ---- WMO 码映射 / WMO code mapping ---- */
 
-// 符号族与 Swift 的 `WeatherSymbol` 一一对应，渲染器据此画矢量图标。
-// The symbol families mirror Swift's `WeatherSymbol`, so the renderer can draw vector icons.
+// 符号族与 Swift 的 `WeatherSymbol` 一一对应，但只取 BMP 段：clear U+2600、partlyCloudy
+// U+26C5、cloudy U+2601、fog U+2261、rain U+2602、snow U+2744、thunder U+26C8。
+// 渲染容器只装了 fonts-noto-cjk，非 BMP 的 emoji 没有字形，会画成豆腐。
+// The symbol families mirror Swift's `WeatherSymbol` but stay in the BMP: clear U+2600,
+// partlyCloudy U+26C5, cloudy U+2601, fog U+2261, rain U+2602, snow U+2744, thunder U+26C8. The
+// render container only ships fonts-noto-cjk, so a non-BMP emoji has no glyph and draws tofu.
 const SYMBOL = {
   clear: "☀",
   partlyCloudy: "⛅",
   cloudy: "☁",
-  fog: "🌫",
-  rain: "🌧",
+  fog: "≡",
+  rain: "☂",
   snow: "❄",
   thunder: "⛈",
 } as const;
