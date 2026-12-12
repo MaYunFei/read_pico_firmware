@@ -36,6 +36,14 @@ services:
       # sudo chown -R 1000:1000 data. The container's node is uid 1000, and a wrong owner turns
       # config, photo and book writes into 500s.
       - ./data:/app/data
+      # 只挂 socket，不挂整个 /run：容器内的 libnss-mdns 借宿主的 avahi-daemon 解析 .local，
+      # 否则 nsswitch 会落到 DNS，被 fake-ip 网关答成一个假地址。宿主没跑 avahi-daemon 时这条
+      # 挂载拿不到可用的 socket，解析就退回 DNS 那条路，所以先 `systemctl enable --now avahi-daemon`。
+      # Only the socket, never all of /run: the container's libnss-mdns borrows the host's
+      # avahi-daemon for .local, otherwise nsswitch falls through to DNS and a fake-ip gateway
+      # answers with a bogus address. With no host avahi-daemon the mount carries no usable socket
+      # and resolution falls back to DNS, so run `systemctl enable --now avahi-daemon` first.
+      - /run/avahi-daemon/socket:/run/avahi-daemon/socket:ro
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

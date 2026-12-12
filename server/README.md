@@ -185,6 +185,20 @@ curl -u readpico:<口令> http://127.0.0.1:8080/api/health
 局域网请求的 `remoteAddress` 仍是真实 LAN IP，「没口令只信本机直连」的判定照旧成立。代价是没有端口
 映射，`READPICO_PORT` 直接占宿主端口。
 
+容器里要解析 `readpico.local`，还得借宿主的 avahi：宿主**必须**跑 `avahi-daemon`
+（`systemctl enable --now avahi-daemon`），`docker-compose.yml` 已把它的 socket 只读挂进容器。
+宿主没跑这个 daemon 时容器里只能解析 IP——配置里写设备 IP，并在路由器上给设备做 DHCP 静态
+租约。若宿主的 DNS 是 fake-ip 模式的代理网关（clash/mihomo 一类），**还要**在网关上把 `.local`
+放进 `dns.fake-ip-filter`，否则所有依赖 DNS 的客户端都会拿到假地址（这一段是运维提示，不是本仓配置，
+设备本机 DHCP 地址变化仍以路由器静态租约为准）。挂上之后验证：
+
+```bash
+docker exec readpico-server getent hosts readpico.local
+```
+
+应打印设备的真实 LAN IP（例如 `192.168.66.124  readpico.local`），而不是 `198.18.x.x` 那种
+fake-ip 段。
+
 升级与回滚：
 
 ```bash
@@ -337,6 +351,21 @@ name `readpico.local` at whatever address DHCP handed it out: a bridge network f
 and the container's NSS does not consult the host's resolver. Sharing the host network namespace also
 keeps `remoteAddress` a real LAN IP, so "no password means loopback only" still holds. The price is no
 port mapping: `READPICO_PORT` takes the port on the host directly.
+
+Resolving `readpico.local` inside the container also needs the host's avahi: the host **must** run
+`avahi-daemon` (`systemctl enable --now avahi-daemon`), whose socket `docker-compose.yml` mounts into
+the container read-only. Without that daemon the container resolves IPs only — put the device IP in
+the config and bind the device's MAC to a static DHCP lease on the router. If the host's DNS is a
+fake-ip proxy gateway (clash/mihomo and friends), **also** add `.local` to its `dns.fake-ip-filter`,
+otherwise every DNS-dependent client gets a bogus address (that part is an ops note, not this repo's
+config, and the router's static lease stays the source of truth for the device address). Verify:
+
+```bash
+docker exec readpico-server getent hosts readpico.local
+```
+
+It should print the device's real LAN IP (for example `192.168.66.124  readpico.local`), not a
+`198.18.x.x` fake-ip address.
 
 Upgrade and roll back:
 

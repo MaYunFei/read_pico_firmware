@@ -74,7 +74,18 @@ ssh yf-server 'curl -su readpico:<口令> http://127.0.0.1:8080/api/health'
 `/etc/resolv.conf` 指向局域网 DNS，`.local` 的组播在 TUN（mihomo/clash 一类）环境里没被应答，
 于是落到 DNS 拿到 fake-ip，推送必失败。
 
-处置：**配置里写设备 IP，并在路由器给设备做 DHCP 静态租约**（MAC 绑定），换租约也不会变。
-若一定要用名字，两条路：
-1. compose 里加 `extra_hosts: ["readpico.local:192.168.66.124"]`（pin IP，等于宽带静态）；
-2. 在代理上给 `*.local` 关闭 fake-ip，并让容器走 LAN 接口的组播。
+**已修（T-022，容器侧）**：compose 里把宿主的 `/run/avahi-daemon/socket` 只读挂进容器，容器内的
+`libnss-mdns` 就能借宿主的 `avahi-daemon` 解析 `.local`。实测：
+
+```text
+docker run --network host ... getent hosts readpico.local                                  → 198.18.1.180 ❌
+docker run --network host -v /run/avahi-daemon/socket:/run/avahi-daemon/socket:ro ...      → 192.168.66.124 ✅
+```
+
+部署后 `docker exec readpico-server getent hosts readpico.local` → `192.168.66.124`，
+配置里 `device.host = readpico.local`，`POST /api/push` → `{"status":"pushed","pages":1}`（已验，设备帧数递增）。
+
+**仍建议（网关侧）**：局域网 DNS 若是 fake-ip 模式（clash/mihomo 一类），把 `.local` 放进
+`dns.fake-ip-filter`，否则任何依赖 DNS 的客户端会把 `.local` 解析成 `198.18.x.x` 的假地址，
+表现是"连得上但超时"而不是干脆的 NXDOMAIN。改完用 `dig +short readpico.local @<DNS>` 期望为空。
+另外建议给设备做 MAC 绑定静态租约，双保险。
