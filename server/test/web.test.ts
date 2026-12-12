@@ -114,6 +114,28 @@ test("GET /style.css 免鉴权，内容类型是 CSS 不是 JSON", async () => {
   });
 });
 
+test("GET /style.css 清单行是三列、按钮独占第二行，看板栏两栏在 1024", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({
+      method: "GET",
+      url: "/style.css",
+      remoteAddress: REMOTE_ADDRESS,
+    });
+
+    assert.equal(response.statusCode, 200);
+    const css = response.body;
+
+    // 按钮独占第二行（`grid-column: 1 / -1`），行内操作不再和白底按钮抢列。
+    // The buttons take the whole second row (`grid-column: 1 / -1`), so the in-row actions no
+    // longer compete with the white button for a column.
+    assert.match(css, /\.item-actions\s*\{[^}]*grid-column/);
+
+    // 看板栏两列从 1024 px 起，768–1023 的编辑器拿满宽。
+    // The Dashboard's two columns start at 1024 px; the editor takes the full width at 768–1023.
+    assert.match(css, /@media \(min-width: 1024px\)/);
+  });
+});
+
 test("GET /app.js 免鉴权，内容类型是 JS 不是 JSON", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });

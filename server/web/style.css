@@ -646,23 +646,15 @@ button.small {
   font-size: 13px;
 }
 
-/* 768 px 以上：看板栏两列（预览在左并贴住滚动、编辑器在右），照片卡与书库卡内部也拆左右两栏。窄屏回落单列。
-   From 768 px: the Dashboard pane opens two columns (the preview stays on the left and sticks while
-   the editor scrolls on the right), and the photo and book cards split into their own left and right
-   columns. A narrow screen falls back to one column. */
+/* 768 px 以上：照片卡与书库卡内部拆左右两栏，编辑器里的字段与清单行横排。窄屏回落单列。
+   看板栏两列从 1024 px 才开始（见文件末尾），768–1023 之间编辑器拿满宽。
+   From 768 px: the photo and book cards split into their own left and right columns, and the
+   editor's fields and list rows run side by side. A narrow screen falls back to one column. The
+   Dashboard's two columns only start at 1024 px (see the end of this file); between 768 and 1023
+   the editor takes the full width. */
 @media (min-width: 768px) {
   .shell {
     padding: 24px;
-  }
-
-  .pane[data-pane="dashboard"] {
-    grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .pane[data-pane="dashboard"] .card-preview {
-    position: sticky;
-    top: 72px;
   }
 
   .card-split {
@@ -685,8 +677,39 @@ button.small {
     grid-template-columns: minmax(0, 140px) minmax(0, 1fr) auto;
   }
 
+  /* 清单行三列：窄标签（完成 / 状态）吃 auto，文字与说明各占一列输入，按钮独占第二行右对齐。
+     四列时两个 auto 列会把输入挤到十几 px。
+     Three columns per row: the narrow label (done / status) takes `auto`, text and detail get one
+     input column each, and the buttons own a second row, flush right. With four columns the two
+     `auto` columns squeezed the inputs down to a dozen pixels. */
   .item {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
     align-items: end;
+  }
+
+  .item .field-label {
+    white-space: nowrap;
+  }
+
+  .item-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+  }
+}
+
+/* 1024 px 以上：看板栏两列（预览在左并贴住滚动、编辑器在右）。768–1023 的编辑器只剩 288 px，
+   区块小标题输入会被压成 0，所以这条断点从 768 抬到 1024。
+   From 1024 px: the Dashboard pane opens two columns (the preview on the left sticks while the
+   editor scrolls on the right). Between 768 and 1023 the editor was down to 288 px and the block
+   heading input collapsed to 0, so this breakpoint moved up from 768. */
+@media (min-width: 1024px) {
+  .pane[data-pane="dashboard"] {
+    grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .pane[data-pane="dashboard"] .card-preview {
+    position: sticky;
+    top: 72px;
   }
 }
