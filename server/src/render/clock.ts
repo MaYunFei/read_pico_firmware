@@ -2,26 +2,32 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：把「时间 / 日期 / 天气」画成横版 1216×684 灰度帧（每字节 0=黑、255=白）的**左栏**，
- * 并给出设备端时钟矩形与字号。只算左栏几何、只画左栏；右栏（名言 / 今日任务）留白，
- * 交给下一张卡。不联网、不读文档、不改文字。
+ * 中文：把横版 1216×684 灰度帧（每字节 0=黑、255=白）画成两栏：左栏「时间 / 日期 / 天气」，
+ * 右栏「名言 / 今日任务」，并给出设备端时钟矩形与字号。左栏几何不动；不联网、不改文字。
  *
- * English: Paints the **left column** of the landscape 1216x684 grayscale frame (0 = black,
- * 255 = white per byte) with the time, the date and the weather, and reports the device clock
- * rectangle and sizes. Left column only; the right column (quote / today's tasks) stays blank
- * for the next task. No network, no document reading, no text edits.
+ * English: Paints the landscape 1216x684 grayscale frame (0 = black, 255 = white per byte) in
+ * two columns: time / date / weather on the left, the quote and today's tasks on the right. It
+ * also reports the device clock rectangle and sizes. The left column's geometry never moves; no
+ * network, no text edits.
  *
  * 冻结：几何、字号与配色照
  * companion/ReadPicoKit/Sources/ReadPicoKit/DashboardRenderer.swift 的 `ClockBoardLandscape`、
- * `spaceAround` 与 `deviceClock`；不重新设计版式，不画右栏，不改 `paint.ts`。
- * Frozen: Geometry, type sizes and colours follow `ClockBoardLandscape`, `spaceAround` and
- * `deviceClock` in DashboardRenderer.swift; the layout is never redesigned, the right column is
- * never painted and `paint.ts` is not touched.
+ * `spaceAround`、`deviceClock`、`drawClockBoardQuote` 与 `drawClockBoardTasks`；取舍见
+ * docs/adr/0005-clock-board-landscape.md。上一版冻结的是「不画右栏」，本卡按该 ADR 把右栏补上，
+ * 所以那一条按卡去掉；其余照旧：不重新设计版式，左栏几何不动，不改 `paint.ts`。
+ * Frozen: Geometry, type sizes and colours follow `ClockBoardLandscape`, `spaceAround`,
+ * `deviceClock`, `drawClockBoardQuote` and `drawClockBoardTasks` in DashboardRenderer.swift, with
+ * the trade-offs recorded in docs/adr/0005-clock-board-landscape.md. The previous banner froze
+ * "the right column is never painted"; this task paints it as that ADR decided, so that clause is
+ * gone. Everything else stands: the layout is never redesigned, the left column's geometry never
+ * moves and `paint.ts` is never touched.
  */
 
 import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 
+import type { DashboardBlock } from "./document.js";
 import { resolveFontFamily } from "./fonts.js";
+import type { Quote } from "./quotes.js";
 
 /// 看板要画的天气：温度、当日区间、中文短句、符号与地名。
 /// The weather the board paints: temperature, daily range, Chinese summary, symbol and place.
@@ -48,10 +54,10 @@ export interface ClockBoardInput {
   timezone: string;
   /// 天气；缺失时画「—」与「未知」，不抛错。/ Weather; null paints「—」and「未知」instead of raising.
   weather: ClockWeather | null;
-  /// 本卡接收但不绘制（右栏下一张卡才画）。/ Received but not painted yet.
-  quote: { text: string; author?: string } | null;
-  /// 本卡接收但不绘制。/ Received but not painted yet.
-  tasks: string[];
+  /// 名言；null 时整段按一行高度占位，不画字。/ The quote; null keeps one line's height, blank.
+  quote: Quote | null;
+  /// 今日任务计划；空计划画一行「今天没有到期的事」。/ Today's plan; an empty one still says so.
+  plan: ClockTaskPlan;
   /// true = 把时间与日期画进矩形（预览用）；false = 该矩形留白，交给设备自走时。
   /// True paints the time and date into the rect (preview); false leaves it blank for the device.
   paintClock: boolean;
@@ -80,6 +86,12 @@ export const CLOCK_BOARD: Readonly<{
   minimumSize: 20;
   weatherRowGap: 18;
   weatherStackGap: 6;
+  quoteLineSpacing: 10;
+  quoteAuthorGap: 12;
+  taskRowGap: 10;
+  ruleGap: 14;
+  headingGap: 12;
+  dueWidth: 118;
 }> = {
   width: 1216,
   height: 684,
@@ -102,6 +114,12 @@ export const CLOCK_BOARD: Readonly<{
   minimumSize: 20,
   weatherRowGap: 18,
   weatherStackGap: 6,
+  quoteLineSpacing: 10,
+  quoteAuthorGap: 12,
+  taskRowGap: 10,
+  ruleGap: 14,
+  headingGap: 12,
+  dueWidth: 118,
 };
 
 /// 设备端时钟矩形与字号（横版逻辑坐标，左上原点）。/ Device clock rect and sizes.
@@ -120,6 +138,10 @@ export interface ClockRect {
 const STACK_RESERVE = 120;
 // 三行文字的最小宽度，太窄时不再压缩。/ The stack never gets narrower than this.
 const STACK_MIN_WIDTH = 90;
+// 今日任务最多显示三条，其余只报数字。/ At most three tasks are shown; the rest are counted.
+const TASK_LIMIT = 3;
+// 一天的毫秒数；日序号按它换算。/ Milliseconds in a day, the unit of the day number.
+const DAY_MS = 86_400_000;
 
 const WHITE = "rgb(255, 255, 255)";
 
@@ -211,6 +233,101 @@ class Painter {
     this.ctx.fillRect(left, top, width, height);
   }
 
+  // 空心方框；描边向内收，方框外沿仍落在 left..left+side 之间。
+  // An outlined box; the stroke is inset so its outer edge stays within left..left+side.
+  strokeBox(left: number, top: number, side: number, color: string, lineWidth: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    const inset = lineWidth / 2;
+    ctx.strokeRect(left + inset, top + inset, side - lineWidth, side - lineWidth);
+    ctx.restore();
+  }
+
+  // 勾：沿方框内侧的对角线画两道短划。/ The tick: two short strokes along the box's diagonal.
+  checkMark(left: number, top: number, side: number, color: string, lineWidth: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(left + side * 0.22, top + side * 0.52);
+    ctx.lineTo(left + side * 0.42, top + side * 0.76);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(left + side * 0.42, top + side * 0.76);
+    ctx.lineTo(left + side * 0.8, top + side * 0.24);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 按可用宽度累加字符折行：只在字符边界断，有空格时优先断在空格，与 paint.ts 的 lines 同义。
+  // Wrap by accumulating character widths, breaking only between characters and preferring the
+  // last space, the same rule as paint.ts's lines.
+  lines(base: number, bold: boolean, text: string, maxWidth: number): string[] {
+    if (text === "") return [];
+    const ctx = this.ctx;
+    const result: string[] = [];
+    ctx.font = this.font(base, bold);
+    for (const paragraph of text.split("\n")) {
+      const chars = Array.from(paragraph);
+      const widths = chars.map((ch) => ctx.measureText(ch).width);
+      let start = 0;
+      let used = 0;
+      let lastSpace = -1;
+      for (let index = 0; index < chars.length; index += 1) {
+        if (used + widths[index]! > maxWidth && index > start) {
+          const breakAt = lastSpace > start ? lastSpace : index;
+          result.push(chars.slice(start, breakAt).join("").trimEnd());
+          start = lastSpace > start ? breakAt + 1 : breakAt;
+          used = 0;
+          lastSpace = -1;
+          for (let replay = start; replay < index; replay += 1) used += widths[replay]!;
+        }
+        used += widths[index]!;
+        if (chars[index] === " ") lastSpace = index;
+      }
+      result.push(chars.slice(start).join(""));
+    }
+    return result;
+  }
+
+  // 若干行的总高度：行高 × 行数 + 行距 × (行数 - 1)。/ Total height of a line box stack.
+  blockHeight(base: number, bold: boolean, spacing: number, lines: readonly string[]): number {
+    if (lines.length === 0) return 0;
+    return lines.length * this.lineHeight(base, bold) + (lines.length - 1) * spacing;
+  }
+
+  // 把已经折好的行画出来，返回总高度。/ Paint pre-wrapped lines and return their height.
+  paragraph(
+    base: number,
+    bold: boolean,
+    spacing: number,
+    left: number,
+    top: number,
+    color: string,
+    lines: readonly string[],
+  ): number {
+    const ctx = this.ctx;
+    const lineHeight = this.lineHeight(base, bold);
+    const ascent = this.ascent(base, bold);
+    const step = lineHeight + spacing;
+    ctx.save();
+    ctx.font = this.font(base, bold);
+    ctx.fillStyle = color;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    lines.forEach((line, index) => {
+      if (line === "") return;
+      ctx.fillText(line, left, top + index * step + ascent);
+    });
+    ctx.restore();
+    return this.blockHeight(base, bold, spacing, lines);
+  }
+
   // 字体自身上下沿；量不到时按 0.8 / 0.2 的比例回退，排版不会因缺失度量而塌掉。
   // The font's own ascent and descent; a missing measurement falls back to 0.8 / 0.2 so the
   // layout never collapses.
@@ -280,6 +397,101 @@ export function clockDateText(now: number, timezone: string): string {
   return `${fields.year} 年 ${fields.month} 月 ${fields.day} 日 · 周${weekday}`;
 }
 
+/* ---- 今日任务 / Today's tasks ---- */
+
+/// 某一条今日任务。/ One of today's tasks.
+export interface ClockTask {
+  text: string;
+  done: boolean;
+  /// 到期文案，已格式化（如「今天」「12-15」）；空串则不画。/ Already formatted; empty hides it.
+  due: string;
+}
+
+/// 今日任务计划：标题、最多三行、其余计数。/ Today's plan: heading, up to three rows, the rest.
+export interface ClockTaskPlan {
+  /// 小标题，如「今日 · 3 项」。/ The heading, for example「今日 · 3 项」.
+  heading: string;
+  /// 最多三条。/ At most three rows.
+  shown: ClockTask[];
+  /// 超出的条数；0 表示没有。/ How many rows are left; 0 means none.
+  remaining: number;
+}
+
+// 一个截止日：日序号与月、日（月与日直接进到期文案）。
+// A deadline: its day number plus the month and day the due label needs.
+interface DueDay {
+  dayNumber: number;
+  month: number;
+  day: number;
+}
+
+// 按给定时区把毫秒归到当天，返回自 1970-01-01 起的日序号。
+// Reduce milliseconds to the day in the given zone and return its day number since 1970-01-01.
+function localDayNumber(now: number, timezone: string): number {
+  const fields = zoneFields(now, timezone);
+  return Math.floor(Date.UTC(fields.year, fields.month - 1, fields.day) / DAY_MS);
+}
+
+// 只认字串开头的日期部分（`yyyy-MM-dd`，也可带时间）；解析不出或日历回卷则视为没有截止日。
+// Only the leading date part is read (`yyyy-MM-dd`, a time may follow); an unparseable or
+// rolling-over date counts as no deadline.
+function parseDueDay(raw: string | undefined): DueDay | null {
+  if (raw === undefined) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/u.exec(raw.trim());
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const midnight = Date.UTC(year, month - 1, day);
+  const rolled = new Date(midnight);
+  // 2 月 31 日这类写法会被日历推到下个月，当作解析失败。
+  // A date such as 31 February rolls into the next month, so it counts as unparseable.
+  if (rolled.getUTCFullYear() !== year || rolled.getUTCMonth() !== month - 1 || rolled.getUTCDate() !== day) {
+    return null;
+  }
+  return { dayNumber: Math.floor(midnight / DAY_MS), month, day };
+}
+
+/// 从看板文档挑今天的活：只看第一个清单区块，未完成且到期不晚于今天。
+/// Pick today's work from the first checklist block: not done and due on or before today.
+export function todayPlan(
+  blocks: readonly DashboardBlock[],
+  now: number,
+  timezone: string,
+): ClockTaskPlan {
+  const block = blocks.find(
+    (candidate): candidate is Extract<DashboardBlock, { type: "list" }> => candidate.type === "list",
+  );
+  if (block === undefined) {
+    return { heading: "今日", shown: [], remaining: 0 };
+  }
+  const today = localDayNumber(now, timezone);
+  const matched: Array<{ task: ClockTask; dayNumber: number; order: number }> = [];
+  block.items.forEach((item, order) => {
+    if (item.done === true) return;
+    const due = parseDueDay(item.due);
+    if (due === null || due.dayNumber > today) return;
+    matched.push({
+      task: {
+        text: item.text,
+        done: false,
+        due: due.dayNumber === today ? "今天" : `${due.month}-${due.day}`,
+      },
+      dayNumber: due.dayNumber,
+      order,
+    });
+  });
+  // 到期早的在前；同一天沿用清单自己的顺序（order 已保证稳定）。
+  // Earlier deadlines first; the same day keeps the checklist's own order (order keeps it stable).
+  matched.sort((left, right) => (left.dayNumber === right.dayNumber ? left.order - right.order : left.dayNumber - right.dayNumber));
+  const shown = matched.slice(0, TASK_LIMIT).map((row) => row.task);
+  return {
+    heading: `今日 · ${matched.length} 项`,
+    shown,
+    remaining: Math.max(matched.length - TASK_LIMIT, 0),
+  };
+}
+
 /* ---- 左栏几何 / Left column geometry ---- */
 
 // 天气段里右侧三行的高度：30 粗、24、24，行间各 6。
@@ -329,9 +541,9 @@ function spaceAround(heights: readonly number[]): number[] {
   return tops;
 }
 
-// 一帧的排版结果：矩形、文案与三段落点；绘制只读这一份。
-// The layout of one frame: the rectangle, the texts and the three segment tops; painting reads
-// only this.
+// 一帧的排版结果：矩形、文案与两栏各段落点；绘制只读这一份。
+// The layout of one frame: the rectangle, the texts and both columns' segment tops; painting
+// reads only this.
 interface ClockLayout {
   rect: ClockRect;
   time: string;
@@ -340,6 +552,10 @@ interface ClockLayout {
   timeTop: number;
   dateTop: number;
   weatherTop: number;
+  quoteSize: number;
+  quoteLines: string[];
+  quoteTop: number;
+  tasksTop: number;
 }
 
 // 排版：矩形与三段落点同源，绘制时不再另算一套。
@@ -354,6 +570,22 @@ function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
   const top = Math.floor(tops[0]!);
   const bottom = Math.ceil(tops[1]! + dateHeight);
   const dateGap = Math.round(tops[1]! - tops[0]! - timeHeight);
+
+  // 右栏：任务段不缩，名言放不下就按 4 px 步进收到 minimumSize。
+  // Right column: the task segment never shrinks; the quote steps 4 px down to minimumSize.
+  const taskHeight = tasksHeight(painter, input.plan);
+  const available = CLOCK_BOARD.height - CLOCK_BOARD.margin * 2;
+  let quoteSize: number = CLOCK_BOARD.quoteSize;
+  let quoteLines = wrapQuote(painter, input.quote, quoteSize);
+  while (
+    quoteSize > CLOCK_BOARD.minimumSize &&
+    quoteHeight(painter, input.quote, quoteLines, quoteSize) + taskHeight > available
+  ) {
+    quoteSize = Math.max(CLOCK_BOARD.minimumSize, quoteSize - 4);
+    quoteLines = wrapQuote(painter, input.quote, quoteSize);
+  }
+  const rightTops = spaceAround([quoteHeight(painter, input.quote, quoteLines, quoteSize), taskHeight]);
+
   return {
     rect: {
       x: CLOCK_BOARD.margin,
@@ -370,6 +602,10 @@ function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
     timeTop: tops[0]!,
     dateTop: tops[1]!,
     weatherTop: tops[2]!,
+    quoteSize,
+    quoteLines,
+    quoteTop: rightTops[0]!,
+    tasksTop: rightTops[1]!,
   };
 }
 
@@ -437,6 +673,164 @@ function drawWeather(painter: Painter, weather: ClockWeather | null, top: number
   painter.lineText(place, CLOCK_BOARD.placeSize, false, shade(0.48), stackLeft, y, stackWidth, "left");
 }
 
+/* ---- 右栏几何 / Right column geometry ---- */
+
+// 右栏宽度：618 到右边界 44。/ The right column, from 618 to the 44 margin.
+function rightWidth(): number {
+  return CLOCK_BOARD.width - CLOCK_BOARD.margin - CLOCK_BOARD.rightLeft;
+}
+
+// 任务行高：框与正文取高的那个。/ A task row is as tall as the taller of the box and the text.
+function taskRowHeight(painter: Painter): number {
+  return Math.max(CLOCK_BOARD.taskBox, painter.lineHeight(CLOCK_BOARD.taskSize, false));
+}
+
+// 名言段要画的行；quote 为 null 时没有行，整段按一行高度占位。
+// The quote's wrapped lines; a null quote has none and takes one line's height instead.
+function wrapQuote(painter: Painter, quote: Quote | null, size: number): string[] {
+  return quote === null ? [] : painter.lines(size, false, quote.text, rightWidth());
+}
+
+// 名言段高度：折行高度，有作者再加间隔与作者行。
+// Quote segment height: the wrapped block, plus the gap and the author line when there is one.
+function quoteHeight(painter: Painter, quote: Quote | null, lines: readonly string[], size: number): number {
+  if (quote === null) return painter.lineHeight(size, false);
+  let height = painter.blockHeight(size, false, CLOCK_BOARD.quoteLineSpacing, lines);
+  const author = quote.author;
+  if (author !== undefined && author !== "") {
+    height += CLOCK_BOARD.quoteAuthorGap + painter.lineHeight(CLOCK_BOARD.authorSize, false);
+  }
+  return height;
+}
+
+// 任务段高度：细线、小标题、最多三行任务与溢出计数行。
+// Task segment height: the hairline, the heading, at most three rows and the overflow count.
+function tasksHeight(painter: Painter, plan: ClockTaskPlan): number {
+  let height =
+    1 +
+    CLOCK_BOARD.ruleGap +
+    painter.lineHeight(CLOCK_BOARD.taskHeadingSize, true) +
+    CLOCK_BOARD.headingGap;
+  if (plan.shown.length === 0) {
+    height += painter.lineHeight(CLOCK_BOARD.taskHeadingSize, false);
+  } else {
+    height += plan.shown.length * (taskRowHeight(painter) + CLOCK_BOARD.taskRowGap);
+  }
+  if (plan.remaining > 0) {
+    height += painter.lineHeight(CLOCK_BOARD.taskHeadingSize, false) + CLOCK_BOARD.headingGap;
+  }
+  return height;
+}
+
+/* ---- 右栏绘制 / Right column painting ---- */
+
+// 名言段：引文折行，作者右对齐；quote 为 null 时一笔不画。
+// The quote segment: a wrapped quote with a right-aligned author; a null quote paints nothing.
+function drawQuote(painter: Painter, quote: Quote | null, size: number, lines: readonly string[], top: number): void {
+  if (quote === null) return;
+  const height = painter.paragraph(
+    size,
+    false,
+    CLOCK_BOARD.quoteLineSpacing,
+    CLOCK_BOARD.rightLeft,
+    top,
+    shade(0.08),
+    lines,
+  );
+  const author = quote.author;
+  if (author === undefined || author === "") return;
+  painter.lineText(
+    `—— ${author}`,
+    CLOCK_BOARD.authorSize,
+    false,
+    shade(0.4),
+    CLOCK_BOARD.rightLeft,
+    top + height + CLOCK_BOARD.quoteAuthorGap,
+    rightWidth(),
+    "right",
+  );
+}
+
+// 任务段：细线、`今日 · N 项`、最多三条到期任务，超出只报数字。
+// The task segment: a hairline, `今日 · N 项`, at most three due tasks and a count for the rest.
+function drawTasks(painter: Painter, plan: ClockTaskPlan, top: number): void {
+  painter.box(CLOCK_BOARD.rightLeft, top, rightWidth(), 1, shade(0.72));
+  let y = top + CLOCK_BOARD.ruleGap;
+  y += painter.lineText(
+    plan.heading,
+    CLOCK_BOARD.taskHeadingSize,
+    true,
+    shade(0.3),
+    CLOCK_BOARD.rightLeft,
+    y,
+    rightWidth(),
+    "left",
+  );
+  y += CLOCK_BOARD.headingGap;
+
+  const rowHeight = taskRowHeight(painter);
+  const taskLeft = CLOCK_BOARD.rightLeft + CLOCK_BOARD.taskBox + 14;
+  const taskWidth = rightWidth() - CLOCK_BOARD.taskBox - 14 - CLOCK_BOARD.dueWidth;
+
+  if (plan.shown.length === 0) {
+    painter.lineText(
+      "今天没有到期的事",
+      CLOCK_BOARD.taskHeadingSize,
+      false,
+      shade(0.45),
+      CLOCK_BOARD.rightLeft,
+      y,
+      rightWidth(),
+      "left",
+    );
+    y += painter.lineHeight(CLOCK_BOARD.taskHeadingSize, false);
+  } else {
+    for (const task of plan.shown) {
+      const boxTop = y + (rowHeight - CLOCK_BOARD.taskBox) / 2;
+      painter.strokeBox(CLOCK_BOARD.rightLeft, boxTop, CLOCK_BOARD.taskBox, shade(0.72), 2);
+      if (task.done) {
+        painter.checkMark(CLOCK_BOARD.rightLeft, boxTop, CLOCK_BOARD.taskBox, shade(0.08), 2);
+      }
+      painter.lineText(
+        task.text,
+        CLOCK_BOARD.taskSize,
+        false,
+        shade(0.08),
+        taskLeft,
+        y + (rowHeight - painter.lineHeight(CLOCK_BOARD.taskSize, false)) / 2,
+        taskWidth,
+        "left",
+      );
+      if (task.due !== "") {
+        painter.lineText(
+          task.due,
+          CLOCK_BOARD.dueSize,
+          false,
+          shade(0.36),
+          CLOCK_BOARD.rightLeft,
+          y + (rowHeight - painter.lineHeight(CLOCK_BOARD.dueSize, false)) / 2,
+          rightWidth(),
+          "right",
+        );
+      }
+      y += rowHeight + CLOCK_BOARD.taskRowGap;
+    }
+  }
+
+  if (plan.remaining > 0) {
+    painter.lineText(
+      `还有 ${plan.remaining} 项`,
+      CLOCK_BOARD.taskHeadingSize,
+      false,
+      shade(0.45),
+      CLOCK_BOARD.rightLeft,
+      y,
+      rightWidth(),
+      "right",
+    );
+  }
+}
+
 /* ---- 一帧 / One frame ---- */
 
 // 把画布读成灰度帧：绘制只用等值三通道，红通道就是灰度。
@@ -481,6 +875,9 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
   }
 
   drawWeather(painter, input.weather, laid.weatherTop);
+
+  drawQuote(painter, input.quote, laid.quoteSize, laid.quoteLines, laid.quoteTop);
+  drawTasks(painter, input.plan, laid.tasksTop);
 
   return readGray(ctx);
 }
