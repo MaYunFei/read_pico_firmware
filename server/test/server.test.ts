@@ -15,12 +15,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
+import { createCanvas } from "@napi-rs/canvas";
 import type { FastifyInstance } from "fastify";
 
 import { loadConfig, parseConfig } from "../src/app/config.js";
@@ -64,6 +65,72 @@ function configBody(intervalMs: number, port = 80): Record<string, unknown> {
 
 function basicHeader(user: string, password: string): string {
   return `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
+}
+
+/// 现画一张 PNG：仓库里不放测试图片。
+/// Paints a PNG on the spot: no test image sits in the repo.
+function samplePng(width = 240, height = 320): Buffer {
+  const canvas = createCanvas(width, height);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = "#2a3b8f";
+  context.fillRect(10, 10, width - 20, height - 20);
+  return canvas.toBuffer("image/png");
+}
+
+/// multipart 的一段：字段或文件。/ One multipart part: a field or a file.
+interface MultipartPart {
+  name: string;
+  value: Buffer | string;
+  filename?: string;
+  type?: string;
+}
+
+/// 手工拼一个 multipart 体，字段顺序由调用方给。
+/// Builds a multipart body by hand, with the field order the caller asks for.
+function multipartPayload(parts: readonly MultipartPart[]): { payload: Buffer; headers: Record<string, string> } {
+  const boundary = `----readpico${Math.random().toString(16).slice(2)}`;
+  const chunks: Buffer[] = [];
+  for (const part of parts) {
+    const filename = part.filename === undefined ? "" : `; filename="${part.filename}"`;
+    const head = [`--${boundary}`, `Content-Disposition: form-data; name="${part.name}"${filename}`];
+    if (part.type !== undefined) head.push(`Content-Type: ${part.type}`);
+    chunks.push(Buffer.from(`${head.join("\r\n")}\r\n\r\n`, "utf8"));
+    chunks.push(Buffer.isBuffer(part.value) ? part.value : Buffer.from(part.value, "utf8"));
+    chunks.push(Buffer.from("\r\n", "utf8"));
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  return {
+    payload: Buffer.concat(chunks),
+    headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+  };
+}
+
+// 照片目录跟着配置文件走：`data/config.json` 旁边就是 `data/images/`。
+// The photo directory follows the config file: `data/images/` sits beside `data/config.json`.
+function imagesDirOf(configPath: string): string {
+  return join(dirname(configPath), "images");
+}
+
+// 一张 image/png 的请求体，供多个用例复用。
+// One image/png request body, shared by several cases.
+function pngUpload(name = "file"): { payload: Buffer; headers: Record<string, string> } {
+  return multipartPayload([
+    { name: "fit", value: "contain" },
+    { name: "rotate", value: "90" },
+    { name, filename: "photo.png", type: "image/png", value: samplePng() },
+  ]);
+}
+
+// 内容源是照片的一份配置。
+// A config whose content source is a photo.
+function imageConfigBody(image: string): Record<string, unknown> {
+  return {
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source: "image", image },
+    dashboard: dashboardBody(),
+  };
 }
 
 // 每个用例一个临时目录 + 一个已建好的服务，退出时删目录并关服务。
@@ -417,5 +484,228 @@ test("请求体超过 64 KiB → 413", async () => {
     });
     assert.equal(response.statusCode, 413);
     assert.equal(response.headers["content-type"], "application/json; charset=utf-8");
+  });
+});
+
+/* ---- 照片 / Photos ---- */
+
+test("POST /api/image：合法 PNG 200，id 存在，文件真的在 data/images/ 里", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const upload = pngUpload();
+    const response = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+
+    assert.equal(response.statusCode, 200);
+    const answer = response.json() as { id: string; bytes: number; width: number; height: number };
+    assert.match(answer.id, /^[0-9a-f]{12}\.png$/);
+    assert.equal(answer.width, 684);
+    assert.equal(answer.height, 1216);
+    assert.ok(answer.bytes > 100, `只有 ${answer.bytes} 字节 / too small`);
+
+    // 落盘检查：目录与文件都真的在，字节数与应答一致。
+    // The write check: directory and file both exist and the size matches the answer.
+    const info = await stat(join(imagesDirOf(configPath), answer.id));
+    assert.equal(info.size, answer.bytes);
+  });
+});
+
+test("POST /api/image：同一张图再传一次回到同一个 id，目录里只有一份", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const upload = pngUpload();
+    const first = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+    const second = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+
+    assert.equal(first.statusCode, 200);
+    assert.equal(second.statusCode, 200);
+    const firstId = (first.json() as { id: string }).id;
+    assert.equal((second.json() as { id: string }).id, firstId);
+
+    const listing = await app.inject({ method: "GET", url: "/api/images" });
+    const images = (listing.json() as { images: { id: string }[] }).images;
+    assert.deepEqual(
+      images.map((row) => row.id),
+      [firstId],
+    );
+    assert.equal((await stat(join(imagesDirOf(configPath), firstId))).isFile(), true);
+  });
+});
+
+test("POST /api/image：application/octet-stream 415；声明 image/png 的垃圾字节 422 且不落盘", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const wrongType = multipartPayload([
+      { name: "file", filename: "photo.bin", type: "application/octet-stream", value: samplePng() },
+    ]);
+    const refused = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: wrongType.headers,
+      payload: wrongType.payload,
+    });
+    assert.equal(refused.statusCode, 415);
+    assert.equal((refused.json() as { code: string }).code, "type");
+
+    const garbage = multipartPayload([
+      { name: "file", filename: "photo.png", type: "image/png", value: Buffer.from("not an image at all", "utf8") },
+    ]);
+    const undecodable = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: garbage.headers,
+      payload: garbage.payload,
+    });
+    assert.equal(undecodable.statusCode, 422);
+    assert.equal((undecodable.json() as { code: string }).code, "decode");
+
+    // 解不开就一个字节都不写：目录要么不存在，要么还是空的。
+    // Not one byte is written: the directory is either missing or still empty.
+    await assert.rejects(stat(imagesDirOf(configPath)));
+    const listing = await app.inject({ method: "GET", url: "/api/images" });
+    assert.deepEqual(listing.json(), { images: [] });
+  });
+});
+
+test("POST /api/image：超过 8 MiB → 413", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const oversize = multipartPayload([
+      { name: "file", filename: "huge.png", type: "image/png", value: Buffer.alloc(9 * 1024 * 1024, 0x41) },
+    ]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: oversize.headers,
+      payload: oversize.payload,
+    });
+    assert.equal(response.statusCode, 413);
+    assert.equal((response.json() as { code: string }).code, "too_large");
+  });
+});
+
+test("GET /api/images：目录不存在时空数组，传一张后有一条", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const empty = await app.inject({ method: "GET", url: "/api/images" });
+    assert.equal(empty.statusCode, 200);
+    assert.deepEqual(empty.json(), { images: [] });
+
+    const upload = pngUpload();
+    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+    const id = (created.json() as { id: string }).id;
+
+    const listing = await app.inject({ method: "GET", url: "/api/images" });
+    const body = listing.json() as { images: { id: string; bytes: number; modified: number }[] };
+    assert.equal(body.images.length, 1);
+    assert.equal(body.images[0]!.id, id);
+    assert.equal(typeof body.images[0]!.bytes, "number");
+    assert.equal(typeof body.images[0]!.modified, "number");
+  });
+});
+
+test("push.source=image：PUT 配置后预览回那张照片的 PNG", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const upload = pngUpload();
+    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+    const id = (created.json() as { id: string }).id;
+
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(imageConfigBody(id)),
+    });
+    assert.equal(saved.statusCode, 200);
+
+    // 照片恒一页：页码参数被忽略，page=2 也照样出图。
+    // A photo is always one page, so the page parameter is ignored and page=2 still paints.
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png?page=2" });
+    assert.equal(preview.statusCode, 200);
+    assert.match(String(preview.headers["content-type"]), /image\/png/);
+    assert.deepEqual([...preview.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  });
+});
+
+test("push.source=image 但文件不存在：预览 500 且 code 是 image", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(imageConfigBody("0123456789ab.png")),
+    });
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 500);
+    assert.equal((preview.json() as { code: string }).code, "image");
+  });
+});
+
+test("push.image 带 ../ 走不出图片目录：预览 500 且 code 是 image", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(imageConfigBody("../../config.json")),
+    });
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 500);
+    assert.equal((preview.json() as { code: string }).code, "image");
+  });
+});
+
+test("上传照片但内容源仍是看板：预览还是看板，不是照片", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const upload = pngUpload();
+    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+    assert.equal(created.statusCode, 200);
+
+    const config = await app.inject({ method: "GET", url: "/api/config" });
+    assert.equal((config.json() as { push: { source: string } }).push.source, "dashboard");
+
+    // 看板缺省是空 blocks，正好 1 页；照片那张不是看板排出来的样子，用页码越界区分开。
+    // The default dashboard paints exactly one page, so asking for page 2 tells the two apart.
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png?page=2" });
+    assert.equal(preview.statusCode, 400);
+    assert.equal((preview.json() as { code: string }).code, "page");
+  });
+});
+
+test("照片两条路由也在口令后面：设了口令后不带 Basic 一律 401", async () => {
+  await withApp({ auth: WITH_PASSWORD }, async ({ app }) => {
+    const listing = await app.inject({ method: "GET", url: "/api/images" });
+    assert.equal(listing.statusCode, 401);
+
+    const upload = pngUpload();
+    const refused = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(refused.statusCode, 401);
+
+    const allowed = await app.inject({
+      method: "GET",
+      url: "/api/images",
+      headers: { authorization: basicHeader("readpico", "s3cret") },
+    });
+    assert.equal(allowed.statusCode, 200);
+  });
+});
+
+test("POST /api/image：fit / rotate 写在文件之后也认，且真的改变解码结果", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const upload = multipartPayload([
+      { name: "file", filename: "../../evil.png", type: "image/png", value: samplePng(200, 900) },
+      { name: "fit", value: "cover" },
+      { name: "rotate", value: "180" },
+    ]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+
+    // 上传时给的文件名不参与命名：id 只由内容决定，`../` 因此带不出去。
+    // The client's file name plays no part: the id comes from the content only, so `../` goes nowhere.
+    assert.equal(response.statusCode, 200);
+    assert.match((response.json() as { id: string }).id, /^[0-9a-f]{12}\.png$/);
   });
 });

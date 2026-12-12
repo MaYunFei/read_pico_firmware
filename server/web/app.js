@@ -1,16 +1,17 @@
 /*
- * 中文：网页壳的脚本，原生 JS、无构建。只做五件事：读设备状态、拉服务端预览图、手动推一拍、
- * 编辑并保存看板、只读显示定时间隔。看板的页面模型、收发转换与校验在 model.js（同目录的 ES module，
- * 纯函数），这里只负责画表单并把它接上 DOM。所有请求都走相对路径的 /api；口令存在本标签页的
- * sessionStorage 里，只以 Basic 头带出，关掉即失效，不进 URL、不写持久存储。
+ * 中文：网页壳的脚本，原生 JS、无构建。只做六件事：读设备状态、拉服务端预览图、手动推一拍、
+ * 上传照片并把它设为定时内容、编辑并保存看板、只读显示定时间隔与内容源。看板的页面模型、
+ * 收发转换与校验在 model.js（同目录的 ES module，纯函数），这里只负责画表单并把它接上 DOM。
+ * 所有请求都走相对路径的 /api；口令存在本标签页的 sessionStorage 里，只以 Basic 头带出，
+ * 关掉即失效，不进 URL、不写持久存储。
  *
- * English: The page shell's script: plain JS, no build step. It does five things only — read the
- * device state, fetch the server-rendered preview, push once by hand, edit and save the dashboard,
- * and show the cadence read-only. The board's page model, its two JSON edges and the checks live in
- * model.js (a pure ES module next door); this file only paints the form and wires it to the DOM.
- * Every request goes to a relative /api path; the password lives in this tab's sessionStorage and
- * leaves only as a Basic header — gone when the tab closes, never in a URL, never in a persistent
- * store.
+ * English: The page shell's script: plain JS, no build step. It does six things only — read the
+ * device state, fetch the server-rendered preview, push once by hand, upload a photo and make it
+ * the timer's source, edit and save the dashboard, and show the cadence and the content source
+ * read-only. The board's page model, its two JSON edges and the checks live in model.js (a pure ES
+ * module next door); this file only paints the form and wires it to the DOM. Every request goes to
+ * a relative /api path; the password lives in this tab's sessionStorage and leaves only as a Basic
+ * header — gone when the tab closes, never in a URL, never in a persistent store.
  */
 
 import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./model.js";
@@ -25,8 +26,16 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // The status strip polls once every 10 s.
   var POLL_INTERVAL_MS = 10000;
 
+  // 照片列表只列前 5 张：挑得出来就够，再多在手机上是噪声。
+  // Only the first five photos are listed: enough to pick from, and more is noise on a phone.
+  var PHOTO_LIST_LIMIT = 5;
+
   var password = "";
   var previewUrl = null;
+
+  // 当前选中的照片 id（服务端给的文件名）；null 表示还没选。
+  // The selected photo's id (the file name the backend gave it); null means nothing is selected.
+  var selectedImage = null;
 
   var els = {};
 
@@ -170,11 +179,22 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     try {
       var response = await api("/api/config");
       var config = await response.json();
-      var ms = config && config.push ? config.push.intervalMs : undefined;
+      var push = config && config.push ? config.push : {};
+      var ms = push.intervalMs;
       els.interval.textContent = typeof ms === "number" ? ms + " ms" : "—";
+      // 内容源放在设备卡片里：看板与照片是两种完全不同的画面，得一眼看出在推哪一个。
+      // The content source sits in the device card: a dashboard and a photo look nothing alike, so
+      // which one is being pushed must read at a glance.
+      els.source.textContent =
+        push.source === "image" ? "照片 / photo" : push.source === "dashboard" ? "看板 / dashboard" : "—";
+      // 定时内容已经是那张照片时，页面载入后先选中它；用户在列表里改选则是另一回事。
+      // When a photo is already the timer's source it starts out selected; picking another row in
+      // the list is a separate act.
+      if (typeof push.image === "string" && selectedImage === null) setSelectedImage(push.image);
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.interval.textContent = "—";
+      els.source.textContent = "—";
     }
   }
 
@@ -222,6 +242,144 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       else setResult("推送请求失败 / the push request failed: " + error.message, "bad");
     } finally {
       els.push.disabled = false;
+    }
+  }
+
+  /* ---- 照片 / Photo ---- */
+
+  // 选中一张照片：列表行、提示行与那两个按钮一起变，状态只有一个来源。
+  // Selecting a photo moves the list row, the note and the two buttons together; the state has one
+  // source only.
+  function setSelectedImage(id) {
+    selectedImage = id;
+    els.photoActions.hidden = id === null;
+    els.photoSelected.hidden = id === null;
+    els.photoSelected.textContent = id === null ? "" : "选中 / selected: " + id;
+    for (var index = 0; index < els.photoList.children.length; index += 1) {
+      var row = els.photoList.children[index];
+      if (row.dataset && row.dataset.id === id) row.setAttribute("data-selected", "");
+      else row.removeAttribute("data-selected");
+    }
+  }
+
+  // 盘上那几张照片：文件名（id）加保存时间，点一行即选中。
+  // The photos on disk: the id plus the save time; clicking a row selects it.
+  function renderImages(images) {
+    els.photoList.textContent = "";
+    if (images.length === 0) {
+      els.photoList.appendChild(element("p", "photo-empty", "还没有照片 / no photos yet"));
+      return;
+    }
+    images.slice(0, PHOTO_LIST_LIMIT).forEach(function (image) {
+      var row = element("button", "photo-row");
+      row.type = "button";
+      row.dataset.id = image.id;
+      row.appendChild(element("span", "photo-id", image.id));
+      row.appendChild(element("span", "photo-time", formatTime(image.modified)));
+      row.addEventListener("click", function () {
+        setSelectedImage(image.id);
+        setResult("已选中 " + image.id + " / selected", "");
+      });
+      els.photoList.appendChild(row);
+    });
+    // 列表重画后行都是新的，选中态得重新标上去。
+    // The rows are new after a repaint, so the selection is marked again.
+    if (selectedImage !== null) setSelectedImage(selectedImage);
+  }
+
+  async function loadImages() {
+    try {
+      var response = await api("/api/images");
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      var payload = await response.json();
+      renderImages(payload && Array.isArray(payload.images) ? payload.images : []);
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+      els.photoList.textContent = "";
+      els.photoList.appendChild(element("p", "photo-empty", "读不到照片列表 / the photo list could not be read"));
+    }
+  }
+
+  // 上传：失败原因直接用后端口径写进状态行，不弹窗、不猜。
+  // Upload: a failure is written into the status line in the backend's own words — no dialog, no
+  // guessing.
+  async function uploadPhoto() {
+    var file = els.photoFile.files && els.photoFile.files[0];
+    if (!file) {
+      setResult("先选一张照片 / choose an image first", "warn");
+      return;
+    }
+    els.photoUpload.disabled = true;
+    setResult("上传中… / uploading…", "");
+    try {
+      var body = new FormData();
+      body.append("file", file, file.name);
+      var response = await api("/api/image", { method: "POST", body: body });
+      var payload = null;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        payload = null;
+      }
+      if (!response.ok) {
+        var reason =
+          payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
+        setResult("上传失败 / upload failed: " + reason, "bad");
+        return;
+      }
+      setSelectedImage(payload.id);
+      setResult("已上传，" + Math.max(1, Math.round(payload.bytes / 1024)) + " KB / uploaded", "good");
+      els.photoFile.value = "";
+      await loadImages();
+      await loadPreview();
+    } catch (error) {
+      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
+      else setResult("上传请求失败 / the upload request failed: " + error.message, "bad");
+    } finally {
+      els.photoUpload.disabled = false;
+    }
+  }
+
+  // 设为定时内容：先读盘上那份完整配置再只改 push 里两格，device 与 dashboard 原样带回去。
+  // Use for the timer: the whole config is read off the disk and only two cells of `push` change, so
+  // device and dashboard ride along untouched.
+  async function usePhotoForTimer() {
+    if (selectedImage === null) {
+      setResult("先选一张照片 / pick a photo first", "warn");
+      return;
+    }
+    els.photoSet.disabled = true;
+    setResult("设置中… / saving…", "");
+    try {
+      var read = await api("/api/config");
+      if (!read.ok) throw new Error("HTTP " + read.status);
+      var config = await read.json();
+      var push = Object.assign({}, config.push, { source: "image", image: selectedImage });
+      var response = await api("/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(Object.assign({}, config, { push: push })),
+      });
+      var payload = null;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        payload = null;
+      }
+      if (!response.ok) {
+        var reason =
+          payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
+        setResult("设置失败 / failed: " + reason, "bad");
+        return;
+      }
+      setResult("已设为定时内容 / the timer now pushes this photo", "good");
+      await loadInterval();
+      await loadPreview();
+    } catch (error) {
+      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
+      else setResult("设置请求失败 / the request failed: " + error.message, "bad");
+    } finally {
+      els.photoSet.disabled = false;
     }
   }
 
@@ -723,6 +881,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     loadDevice();
     loadInterval();
     loadPreview();
+    loadImages();
     loadDashboard();
   }
 
@@ -740,6 +899,14 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.refresh = document.getElementById("refresh");
     els.result = document.getElementById("result");
     els.interval = document.getElementById("interval");
+    els.source = document.getElementById("push-source");
+    els.photoFile = document.getElementById("photo-file");
+    els.photoUpload = document.getElementById("photo-upload");
+    els.photoActions = document.getElementById("photo-actions");
+    els.photoSet = document.getElementById("photo-set");
+    els.photoPush = document.getElementById("photo-push");
+    els.photoSelected = document.getElementById("photo-selected");
+    els.photoList = document.getElementById("photo-list");
     els.auth = document.getElementById("auth");
     els.authForm = document.getElementById("auth-form");
     els.password = document.getElementById("password");
@@ -762,6 +929,9 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
     els.push.addEventListener("click", pushNow);
     els.refresh.addEventListener("click", loadPreview);
+    els.photoUpload.addEventListener("click", uploadPhoto);
+    els.photoSet.addEventListener("click", usePhotoForTimer);
+    els.photoPush.addEventListener("click", pushNow);
     // 图片取不到（401 之外的原因：路由缺失、渲染 500）也要说出来，不让空格子沉默。
     // A preview that fails for any reason other than 401 (route missing, render 500) is reported
     // rather than left as a silent empty box.

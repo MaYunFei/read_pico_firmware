@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <!--
-  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、看板编辑器、定时间隔说明。
+  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、照片上传、看板编辑器、定时间隔说明。
   所有数据都从 /api 拿；页面本身是静态的，没有秘密。
 
   English: The page shell. One mobile-first page: the status strip, the server-rendered preview,
-  the push button, the dashboard editor and the cadence note. Every datum comes from /api; the page
-  itself is static and holds no secrets.
+  the push button, the photo upload, the dashboard editor and the cadence note. Every datum comes
+  from /api; the page itself is static and holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -31,6 +31,8 @@
             <dd id="device-frames">—</dd>
             <dt>上次推送 / Last push</dt>
             <dd id="last-push">—</dd>
+            <dt>内容源 / Source</dt>
+            <dd id="push-source">—</dd>
           </dl>
         </section>
 
@@ -49,6 +51,23 @@
             <button type="button" id="refresh" class="secondary">刷新预览 / Refresh preview</button>
           </div>
           <p class="result" id="result" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card card-photo" aria-labelledby="photo-heading">
+          <h2 id="photo-heading">照片 / Photo</h2>
+          <label class="photo-pick" for="photo-file">
+            <span>选一张 PNG / JPEG / WebP，最多 8 MiB<br /><span class="en">Pick one PNG, JPEG or WebP, up to 8 MiB</span></span>
+            <input id="photo-file" type="file" accept="image/png,image/jpeg,image/webp" />
+          </label>
+          <div class="buttons">
+            <button type="button" id="photo-upload">上传 / Upload</button>
+          </div>
+          <div class="buttons" id="photo-actions" hidden>
+            <button type="button" id="photo-set">设为定时内容 / Use for the timer</button>
+            <button type="button" id="photo-push" class="secondary">立即推送 / Push now</button>
+          </div>
+          <p class="photo-selected" id="photo-selected" hidden></p>
+          <div class="photo-list" id="photo-list"></div>
         </section>
 
         <section class="card card-editor" id="editor" aria-labelledby="editor-heading">

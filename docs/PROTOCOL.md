@@ -89,7 +89,7 @@ X-Canvas-Client: <可选 / optional, 客户端标识 / client id>
 
 | 项 / Item | 要求 / Requirement |
 | --- | --- |
-| `image/png` | 8 位 PNG（灰度、RGB、调色板均可）；正好等于当前画布（684 × 1216 或 1216 × 684）时全分辨率解码，其它尺寸 ≤ 1M 像素时设备端缩放 / 8-bit PNG (gray, RGB or palette); an exact canvas match (684 × 1216 or 1216 × 684) uses full-resolution decoding, other sizes are scaled on-device when ≤ 1M pixels |
+| `image/png` | **8 位灰度（`colortype 0`）或 RGB（`colortype 2`）**；正好等于当前画布（684 × 1216 或 1216 × 684）时全分辨率解码，其它尺寸 ≤ 1M 像素时设备端缩放。**带 alpha（`colortype 6`）与调色板（`colortype 3`）会被 422 拒收** —— 真机实测：灰度 200 / 776 ms，RGB 200 / 2712 ms，RGBA 与调色板均 422。照片请发灰度 PNG，文字用 1bpp。 / **8-bit gray (`colortype 0`) or RGB (`colortype 2`)**; an exact canvas match is decoded at full resolution, other sizes up to 1M pixels are scaled on-device. **Alpha (`colortype 6`) and palette (`colortype 3`) are rejected with 422** — measured: gray 200 / 776 ms, RGB 200 / 2712 ms, both RGBA and palette 422. Send gray PNG for photos and 1bpp for text. |
 | `image/x-readpico-1bpp` | 预抖动直传；长度决定朝向：竖版 `ceil(684/8) × 1216 = 104576` 字节，横版 `ceil(1216/8) × 684 = 103968` 字节 / pre-dithered direct payload; the length picks the orientation: portrait `ceil(684/8) × 1216 = 104576` bytes, landscape `ceil(1216/8) × 684 = 103968` bytes |
 | 1bpp 布局 / 1bpp layout | 竖版 684 × 1216 或横版 1216 × 684，逐行从上到下、从左到右，每字节 MSB 先，`1` 为白、`0` 为黑；每行末尾补零 / portrait 684 × 1216 or landscape 1216 × 684, rows top to bottom, MSB first, `1` = white and `0` = black; rows are padded with zero bits |
 | 体积 / Body size | ≤ 2 MiB |

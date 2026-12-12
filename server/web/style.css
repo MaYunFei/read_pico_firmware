@@ -74,6 +74,7 @@ body {
     "status"
     "preview"
     "actions"
+    "photo"
     "editor"
     "note";
 }
@@ -105,6 +106,10 @@ body {
 
 .card-actions {
   grid-area: actions;
+}
+
+.card-photo {
+  grid-area: photo;
 }
 
 .card-note {
@@ -243,6 +248,86 @@ code {
   padding: 1px 4px;
   background: var(--paper);
   border-radius: 4px;
+}
+
+/* 照片卡：选文件、上传、选中态与已存照片列表，全部沿用卡片的 token，不新造一套视觉。
+   名字列用等宽字，12 位哈希在手机上也能对齐着看。
+   The photo card: file picker, upload, the selection and the stored list, all on the card tokens
+   rather than a second look. The ids use a monospace face so 12 hex characters line up on a phone. */
+.photo-pick {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.photo-pick .en {
+  font-size: 12px;
+}
+
+.photo-pick input {
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.photo-selected {
+  margin: 10px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.photo-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.photo-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+/* 一行已存照片：整行可点，选中态靠边框与内描边标出，不靠颜色深浅。
+   One stored photo: the whole row is the target, and the selection shows as a border plus an inner
+   line rather than a shade. */
+.photo-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.photo-row[data-selected] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.photo-id {
+  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+
+.photo-time {
+  color: var(--ink-soft);
 }
 
 .card-auth {
@@ -412,6 +497,7 @@ button.small {
     grid-template-areas:
       "preview status"
       "preview actions"
+      "preview photo"
       "preview note"
       "editor editor";
     align-items: start;

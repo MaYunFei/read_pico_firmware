@@ -74,19 +74,25 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 
 也可以直接编辑 `data/config.json` 后重启。`push.intervalMs` 最小 60000，与设备插电时的整屏限频一致。
 `push.source` 选内容源（`dashboard` 看板 / `image` 照片）；照片走 **16 级灰 PNG**，看板继续走 1bpp。
+照片存在配置文件旁边的 `data/images/`，文件名是内容的 sha1 前 12 位加后缀，页面或 `POST /api/image`
+传进来都会落在这里；`push.image` 写的就是这个文件名。
 
 ### 5. 网页怎么用
 
 `npm start` 之后，浏览器打开 `http://<服务器>:8080/` 就是全部操作，不用装 App、没有构建步骤。
 
-页面上五块：
+页面上六块：
 
-1. **设备状态**：在线（画布页）/ 不在画布页 / 离线，加充电态与已收帧数，以及服务端上一次推送的结果和时间。
+1. **设备状态**：在线（画布页）/ 不在画布页 / 离线，加充电态与已收帧数，以及服务端上一次推送的结果和时间，
+   还有当前**内容源**（看板 / 照片）。
    离线时按提示核对：设备是不是停在画布页？是不是同一网络？
-2. **预览图**：服务端渲染出来的那一帧，就是会被推上去的内容。灰阶，`?mono=1` 可以看设备黑白阈值后的样子。
+2. **预览图**：服务端渲染出来的那一帧，就是会被推上去的内容。灰阶，`?mono=1` 可以看设备黑白阈值后的样子；
+   内容源是照片时显示的就是那张照片（恒一页，`page` 不参与）。
 3. **立即推送**：等于 `POST /api/push`，跑的时候按钮禁用，按结果说「已推送 N 页」或不可达/失败原因。
-4. **看板编辑**：标题/副标题/页脚/字号/区块与条目，保存即 `PUT /api/dashboard`，见下面「怎么编辑看板」。
-5. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
+4. **照片**：选一张 PNG / JPEG / WebP（≤ 8 MiB）按「上传」，成功后显示「已上传，<KB>」并刷新预览；
+   此时出现「设为定时内容」与「立即推送」两个按钮。载入页面时列出盘上前 5 张，点一行即选中。
+5. **看板编辑**：标题/副标题/页脚/字号/区块与条目，保存即 `PUT /api/dashboard`，见下面「怎么编辑看板」。
+6. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
 
 宽屏是两栏（左预览右状态），手机上单栏，360 px 宽不横向滚动。
 
@@ -120,7 +126,9 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 | GET / PUT | `/api/dashboard` | 只读写看板那一段 |
 | POST | `/api/push` | 立刻推一拍，返回 `pushed` / `skipped` / `render_failed` / `push_failed` |
 | GET | `/api/device` | 设备当前页、USB 与充电态、最近一拍结果 |
-| GET | `/api/preview.png` | 服务端渲染的那一帧，PNG；`?page=N` 选页，`?mono=1` 取黑白 |
+| POST | `/api/image` | 上传一张照片（`multipart/form-data`，字段 `file`，可选 `fit=contain\|cover`、`rotate=0\|90\|180\|270`），回 `{ id, bytes, width, height }` |
+| GET | `/api/images` | 已存照片清单 `{ images: [{ id, bytes, modified }] }`，按修改时间倒序，最多 100 条 |
+| GET | `/api/preview.png` | 服务端渲染的那一帧，PNG；`?page=N` 选页，`?mono=1` 取黑白；内容源是照片时回那张照片 |
 | GET | `/`、`/style.css`、`/app.js`、`/model.js` | 网页壳与编辑器的页面模型，免鉴权（数据都在 `/api` 后面） |
 
 ### 7. 开机自启
@@ -203,16 +211,20 @@ the CJK font file.
 `/api/config` (the web page shows it read-only; editing the board arrives with the next card), or
 edit `data/config.json` and restart. `push.intervalMs` is at least 60000, matching the device's
 plugged-in screen rate limit. `push.source` picks what to push (`dashboard` or `image`): a photo
-rides as a **16-level gray PNG**, the dashboard stays 1bpp.
+rides as a **16-level gray PNG**, the dashboard stays 1bpp. Photos live in `data/images/` beside the
+config file, named by the content's sha1 prefix plus an extension, and `push.image` names that file.
 
 ### The web page
 
 After `npm start`, open `http://<server>:8080/` — that is the whole UI: no app to install, no build
-step. It has five panels: the device state (online on the Canvas page / elsewhere / offline, plus
-USB and charge state, accepted frames and the last push outcome with its time), the server-rendered
-preview (`/api/preview.png`, gray; `?mono=1` for the device's black-and-white threshold), a
-**Push now** button (the same as `POST /api/push`, disabled while it runs), the dashboard editor and
-the cadence read-only from `push.intervalMs` in `/api/config`.
+step. It has six panels: the device state (online on the Canvas page / elsewhere / offline, plus
+USB and charge state, accepted frames, the last push outcome with its time and the current content
+source), the server-rendered preview (`/api/preview.png`, gray; `?mono=1` for the device's
+black-and-white threshold, and the photo itself when the source is `image`), a **Push now** button
+(the same as `POST /api/push`, disabled while it runs), the **photo** panel (pick a PNG / JPEG / WebP
+up to 8 MiB, **Upload**; on success it reports the size and refreshes the preview and offers
+**Use for the timer** and **Push now**, and the five newest stored photos are listed to pick from),
+the dashboard editor and the cadence read-only from `push.intervalMs` in `/api/config`.
 
 Wide screens get two columns (preview left, status right); phones get one column with no horizontal
 scroll at 360 px. With a password set the page asks for it once and keeps it in this tab's

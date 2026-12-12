@@ -317,3 +317,40 @@ test("model.toJson 出 snake_case，device_clock 原样带回", () => {
   assert.deepEqual(json.device_clock, { rect: [1, 2, 3, 4], time_px: 40 });
   assert.equal(json.fontSize, undefined);
 });
+
+test("GET / 带照片上传块：文件选择、accept 与「设为定时内容」都在", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /id="photo-file"/);
+    assert.match(response.body, /accept="image\/png,image\/jpeg,image\/webp"/);
+    assert.match(response.body, /设为定时内容/);
+    assert.match(response.body, /id="result"/);
+  });
+});
+
+test("GET /app.js 上传走 /api/image，设内容源走 /api/config，列表走 /api/images", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /\/api\/image/);
+    assert.match(response.body, /\/api\/images/);
+    assert.match(response.body, /FormData/);
+    // 设内容源时只改 push 里两格，配置其余部分从盘上取回原样带回去。
+    // Setting the source changes two cells of `push`; the rest of the config comes off the disk.
+    assert.match(response.body, /source: "image"/);
+    assert.doesNotMatch(response.body, /alert\(/);
+  });
+});
+
+test("GET /style.css 带照片卡的样式，且网格里有 photo 区", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.body, /\.card-photo\s*\{/);
+    assert.match(response.body, /"photo"/);
+  });
+});
