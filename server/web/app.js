@@ -60,8 +60,10 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     return "Basic " + btoa(binary);
   }
 
+  // 0 与负数不是时间，是「没有」；返回破折号，避免容器重启后出现 1970 年。
+  // 0 and negatives are not a time but an absence, so they answer a dash instead of 1970.
   function formatTime(at) {
-    if (typeof at !== "number" || !isFinite(at)) return "—";
+    if (typeof at !== "number" || !isFinite(at) || at <= 0) return "—";
     var date = new Date(at);
     return date.toLocaleTimeString() + " · " + date.toLocaleDateString();
   }
@@ -77,7 +79,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // Turns the backend's push outcome into one line plus the last attempt's time when there is one;
   // an unknown status is shown verbatim instead of being swallowed.
   function outcomeText(outcome, at) {
-    var suffix = typeof at === "number" && isFinite(at) ? " · " + formatTime(at) : "";
+    var suffix = typeof at === "number" && isFinite(at) && at > 0 ? " · " + formatTime(at) : "";
     if (outcome === null || typeof outcome !== "object") return "还没有推送记录 / no push yet" + suffix;
     switch (outcome.status) {
       case "pushed":

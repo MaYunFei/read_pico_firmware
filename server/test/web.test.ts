@@ -90,6 +90,34 @@ function basicAuth(password: string): string {
   return `Basic ${Buffer.from(`readpico:${password}`, "utf8").toString("base64")}`;
 }
 
+/// 页面脚本的两段取值文案函数：整段包在 IIFE 里、不导出，测试只能取源码跑。
+/// The page script's two value-text helpers: the file is one IIFE with no exports, so the tests
+/// lift their source text and run it.
+type Formatting = {
+  formatTime(at: unknown): string;
+  outcomeText(outcome: unknown, at: unknown): string;
+};
+
+/// 按名字截出一个完整函数声明，从 `function` 到它自己的缩进闭合符。
+/// Cut one whole function declaration out by name, from `function` to its own indented brace.
+function liftFunction(source: string, name: string): string {
+  const pattern = new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}`);
+  const found = pattern.exec(source);
+  assert.ok(found, `${name}() 不在 app.js 里 / ${name}() is missing from app.js`);
+  return found[0];
+}
+
+/// 把两段函数放进沙箱，返回可直接调用的对象。
+/// Put the two helpers in a sandbox and hand back something callable.
+function loadFormatting(source: string): Formatting {
+  const code = [
+    liftFunction(source, "formatTime"),
+    liftFunction(source, "outcomeText"),
+    "return { formatTime: formatTime, outcomeText: outcomeText };",
+  ].join("\n");
+  return new Function(code)() as Formatting;
+}
+
 test("GET / 免鉴权，回来的是 HTML", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
@@ -497,5 +525,39 @@ test("GET /style.css 里 [hidden] 压过布局类；GET /app.js 带 tab 方向�
     // selected section in the Tab order.
     assert.match(js.body, /ArrowRight/);
     assert.match(js.body, /tabIndex/);
+  });
+});
+
+test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不再出现 1970", async () => {
+  await withApp(async (app) => {
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(js.statusCode, 200);
+    const formatting = loadFormatting(js.body);
+
+    // 三种「没有」都答破折号：容器刚重启时 `lastAttemptAt` 就是 0。
+    // All three absences answer a dash; `lastAttemptAt` is 0 right after a container restart.
+    assert.equal(formatting.formatTime(0), "—");
+    assert.equal(formatting.formatTime(-1), "—");
+    assert.equal(formatting.formatTime(null), "—");
+
+    // 没有推送记录时不拼时间后缀，既不出 1970，也不出「还没有推送记录 · —」。
+    // With no push recorded no time suffix is appended: neither 1970 nor a dangling dash.
+    assert.equal(formatting.outcomeText(null, 0), "还没有推送记录 / no push yet");
+    assert.equal(formatting.outcomeText(null, null), "还没有推送记录 / no push yet");
+    assert.doesNotMatch(formatting.outcomeText(null, 0), /1970/);
+
+    // 有真时间时照旧带上：只验形状，具体串随运行环境的 locale 变。
+    // A real timestamp still rides along; only the shape is checked, since the exact wording
+    // follows the runtime's locale.
+    const at = Date.UTC(2026, 0, 2, 3, 4, 5);
+    const time = formatting.formatTime(at);
+    assert.notEqual(time, "—");
+    assert.match(time, / · /);
+
+    const pushed = formatting.outcomeText({ status: "pushed", pages: 3 }, at);
+    assert.match(pushed, /已推送 3 页/);
+    assert.match(pushed, / · /);
+    assert.doesNotMatch(pushed, / —/);
   });
 });
