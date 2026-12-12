@@ -6,6 +6,12 @@ Agent entry for this tree. Humans can read it too. Product overview, hardware, p
 
 新人（人或 agent）上手看 [docs/ONBOARDING.md](docs/ONBOARDING.md)；接手进行中的任务先看 [docs/HANDOFF.md](docs/HANDOFF.md)。
 
+**当前项目状态（分支、部署位置、待办、已知坑）在 `docs/HANDOFF.local.md` 顶部的「当前状态（…收尾）」一节**，该文件不入库、只在本机工作区；进项目先读那一段，再决定做什么。
+
+Newcomers (human or agent): read [docs/ONBOARDING.md](docs/ONBOARDING.md). Taking over an in-flight task: read [docs/HANDOFF.md](docs/HANDOFF.md) first.
+
+**The live project state — branch, where it is deployed, open items and known traps — sits at the top of `docs/HANDOFF.local.md`** (untracked, local worktree only). Read that section first, then decide what to do.
+
 Newcomers (human or agent): read [docs/ONBOARDING.md](docs/ONBOARDING.md). Taking over an in-flight task: read [docs/HANDOFF.md](docs/HANDOFF.md) first.
 
 ## 构建 / Build
