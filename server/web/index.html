@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!--
+  中文：网页壳。手机先行的单页：状态条、服务端预览图、立即推送、定时间隔说明。
+  所有数据都从 /api 拿；页面本身是静态的，没有秘密。
+
+  English: The page shell. One mobile-first page: the status strip, the server-rendered preview,
+  the push button and the cadence note. Every datum comes from /api; the page itself is static and
+  holds no secrets.
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>小纸 Pico 看板 / Read Pico dashboard</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <h1 class="title">小纸 Pico 看板 <span class="title-en">Read Pico dashboard</span></h1>
+
+      <div class="grid">
+        <section class="card card-status" aria-labelledby="status-heading">
+          <h2 id="status-heading">设备 / Device</h2>
+          <p class="state" id="device-state" data-state="unknown">正在读取… / reading…</p>
+          <p class="hint" id="device-hint" hidden>设备是否在画布页？是否同一网络？ / Is the device on the Canvas page, on the same network?</p>
+          <dl class="facts">
+            <dt>电源 / Power</dt>
+            <dd id="device-power">—</dd>
+            <dt>已收帧 / Frames</dt>
+            <dd id="device-frames">—</dd>
+            <dt>上次推送 / Last push</dt>
+            <dd id="last-push">—</dd>
+          </dl>
+        </section>
+
+        <section class="card card-preview" aria-labelledby="preview-heading">
+          <h2 id="preview-heading">预览 / Preview</h2>
+          <div class="preview-frame">
+            <img id="preview" class="preview" alt="服务端渲染的看板预览 / server-rendered dashboard preview" />
+          </div>
+          <p class="preview-note" id="preview-note" hidden>预览暂时取不到 / the preview is unavailable</p>
+        </section>
+
+        <section class="card card-actions" aria-labelledby="actions-heading">
+          <h2 id="actions-heading">操作 / Actions</h2>
+          <div class="buttons">
+            <button type="button" id="push">立即推送 / Push now</button>
+            <button type="button" id="refresh" class="secondary">刷新预览 / Refresh preview</button>
+          </div>
+          <p class="result" id="result" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card card-note" aria-labelledby="note-heading">
+          <h2 id="note-heading">定时推送 / Cadence</h2>
+          <p class="note">
+            定时推送间隔以 <code>/api/config</code> 的 <code>push.intervalMs</code> 为准，当前为
+            <span id="interval">—</span>。<br />
+            <span class="en">The interval comes from <code>push.intervalMs</code> in <code>/api/config</code>; this page is read-only.</span>
+          </p>
+        </section>
+      </div>
+
+      <section class="card card-auth" id="auth" hidden aria-labelledby="auth-heading">
+        <h2 id="auth-heading">需要口令 / Password required</h2>
+        <form id="auth-form">
+          <label for="password">口令 / Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" />
+          <button type="submit">确定 / Sign in</button>
+        </form>
+        <p class="hint">口令只存在本标签页的 sessionStorage 里，关掉即失效。/ The password lives in this tab's sessionStorage and is gone when the tab closes.</p>
+      </section>
+    </main>
+  </body>
+</html>

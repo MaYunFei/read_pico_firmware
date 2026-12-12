@@ -62,7 +62,7 @@ npm start
 启动日志只有一行：监听地址、设备地址、推送间隔、鉴权方式。
 
 先确认进程活着：浏览器打开 `http://<服务器>:8080/api/health`，应返回 `{"ok":true,"version":"0.0.0"}`。
-再把设备地址写进去（命令行演示，网页编辑器在下一轮）：
+把设备地址写进去（命令行演示，网页上只能看，改看板要等下一轮的编辑器）：
 
 ```bash
 curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
@@ -74,7 +74,24 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 
 也可以直接编辑 `data/config.json` 后重启。`push.intervalMs` 最小 60000，与设备插电时的整屏限频一致。
 
-### 5. 常用接口
+### 5. 网页怎么用
+
+`npm start` 之后，浏览器打开 `http://<服务器>:8080/` 就是全部操作，不用装 App、没有构建步骤。
+
+页面上四块：
+
+1. **设备状态**：在线（画布页）/ 不在画布页 / 离线，加充电态与已收帧数，以及服务端上一次推送的结果和时间。
+   离线时按提示核对：设备是不是停在画布页？是不是同一网络？
+2. **预览图**：服务端渲染出来的那一帧，就是会被推上去的内容。灰阶，`?mono=1` 可以看设备黑白阈值后的样子。
+3. **立即推送**：等于 `POST /api/push`，跑的时候按钮禁用，按结果说「已推送 N 页」或不可达/失败原因。
+4. **定时间隔**：只读显示 `/api/config` 的 `push.intervalMs`；改它要按上面第 4 节走接口或改配置文件。
+
+宽屏是两栏（左预览右状态），手机上单栏，360 px 宽不横向滚动。
+
+设了口令时页面会弹一次口令输入，只存在当前标签页的 `sessionStorage`，关掉标签页就没了；
+不写 `localStorage`，也不把口令拼进 URL。没设口令（只允许本机直连）时页面不拦。
+
+### 6. 常用接口
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -83,8 +100,10 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 | GET / PUT | `/api/dashboard` | 只读写看板那一段 |
 | POST | `/api/push` | 立刻推一拍，返回 `pushed` / `skipped` / `render_failed` / `push_failed` |
 | GET | `/api/device` | 设备当前页、USB 与充电态、最近一拍结果 |
+| GET | `/api/preview.png` | 服务端渲染的那一帧，PNG；`?page=N` 选页，`?mono=1` 取黑白 |
+| GET | `/`、`/style.css`、`/app.js` | 网页壳，免鉴权（数据都在 `/api` 后面） |
 
-### 6. 开机自启
+### 7. 开机自启
 
 ```bash
 sudo useradd --system --home /opt/readpico-server --shell /usr/sbin/nologin readpico
@@ -103,7 +122,7 @@ READPICO_PORT=8080
 READPICO_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
 ```
 
-### 7. 安全边界
+### 8. 安全边界
 
 服务是**明文 HTTP + Basic**，只适合内网：Basic 只是把 `口令` 做了一次 base64，网线上抓得到。
 
@@ -161,8 +180,23 @@ the CJK font file.
 ### First run
 
 `npm start`, then open `http://<server>:8080/api/health`. Set the device address with a `PUT` to
-`/api/config` (a web editor arrives in the next card), or edit `data/config.json` and restart.
-`push.intervalMs` is at least 60000, matching the device's plugged-in screen rate limit.
+`/api/config` (the web page shows it read-only; editing the board arrives with the next card), or
+edit `data/config.json` and restart. `push.intervalMs` is at least 60000, matching the device's
+plugged-in screen rate limit.
+
+### The web page
+
+After `npm start`, open `http://<server>:8080/` — that is the whole UI: no app to install, no build
+step. It has four panels: the device state (online on the Canvas page / elsewhere / offline, plus
+USB and charge state, accepted frames and the last push outcome with its time), the server-rendered
+preview (`/api/preview.png`, gray; `?mono=1` for the device's black-and-white threshold), a
+**Push now** button (the same as `POST /api/push`, disabled while it runs) and the cadence
+read-only from `push.intervalMs` in `/api/config`.
+
+Wide screens get two columns (preview left, status right); phones get one column with no horizontal
+scroll at 360 px. With a password set the page asks for it once and keeps it in this tab's
+`sessionStorage` only — never in `localStorage`, never in a URL. With no password (loopback only)
+the page does not ask.
 
 ### Autostart
 
