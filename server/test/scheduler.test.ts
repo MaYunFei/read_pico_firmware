@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
- * 定时器的注册与停止，以及按内容源分支（看板 → 1bpp，照片 → PNG）。
- * 渲染、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
+ * 定时器的注册与停止，以及按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → 横版 PNG + `X-Canvas-Clock`）。
+ * 渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
  * only when due, the reentry guard, no run after stop, the timer's registration and stop, and the
- * branch by content source (dashboard to 1bpp, photo to PNG). Rendering, image loading and pushing
- * are fakes; nothing touches the network, the device or a real timer.
+ * branch by content source (dashboard to 1bpp, photo to PNG, clock to a landscape PNG plus
+ * `X-Canvas-Clock`). Rendering, weather, image loading and pushing are fakes; nothing touches the
+ * network, the device or a real timer.
  */
 
 import test from "node:test";
@@ -22,7 +23,9 @@ import { defaultConfig } from "../src/app/config.js";
 import type { RunDeps, RunOutcome } from "../src/app/scheduler.js";
 import { createScheduler, isDue, runOnce } from "../src/app/scheduler.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../src/device/client.js";
+import type { ClockWeather } from "../src/render/clock.js";
 import { PaintError } from "../src/render/paint.js";
+import { DEFAULT_CITY, type WeatherCity } from "../src/weather.js";
 
 // 一次推送的入参，测试用它数调用次数并核对传下去的 persist / minIntervalMs。
 // One push call's arguments; tests count calls through it and check the forwarded persist and
@@ -53,7 +56,13 @@ function pushWith(result: () => Promise<PushResult>): { push: RunDeps["push"]; c
 // 配置：缺省值之上只改需要的字段。
 // Config: the defaults with only the fields a case needs changed.
 function testConfig(
-  overrides: { host?: string; intervalMs?: number; persist?: boolean; source?: "dashboard" | "image"; image?: string | null } = {},
+  overrides: {
+    host?: string;
+    intervalMs?: number;
+    persist?: boolean;
+    source?: "dashboard" | "image" | "clock";
+    image?: string | null;
+  } = {},
 ): AppConfig {
   const config = defaultConfig();
   config.device.host = overrides.host ?? config.device.host;
@@ -276,4 +285,122 @@ test("createScheduler：start 注册 15 s 定时器，回调推一次，stop 调
 
   scheduler.stop();
   assert.equal(stops, 1);
+});
+
+/* ---- 横版时钟 / Landscape clock ---- */
+
+// 固定时刻：东八区 2026-01-15 11:04:05，所以头里末段 utc 可以算出来。
+// A fixed moment, 2026-01-15 11:04:05 in UTC+8, so the header's last field is arithmetic.
+const CLOCK_NOW = Date.UTC(2026, 0, 15, 3, 4, 5);
+
+const FAKE_WEATHER: ClockWeather = {
+  temperature: 3,
+  high: 7,
+  low: -4,
+  code: "晴",
+  symbol: "☀",
+  place: DEFAULT_CITY.name,
+};
+
+// 时钟头的 8 段：拆成数字并逐段校验范围。
+// The header's eight fields, parsed and range-checked one by one.
+function clockFields(raw: string): number[] {
+  const parts = raw.split(",");
+  assert.equal(parts.length, 8, `时钟头应有 8 段 / the clock header should have 8 fields: ${raw}`);
+  return parts.map(Number);
+}
+
+test("source=clock：取一次天气、推一页 1216×684 的 PNG，并带 8 段 X-Canvas-Clock", async () => {
+  const config = testConfig({ source: "clock" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const cities: WeatherCity[] = [];
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => CLOCK_NOW,
+    weather: async (city) => {
+      cities.push(city);
+      return FAKE_WEATHER;
+    },
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.deepEqual(cities, [DEFAULT_CITY]);
+  assert.equal(calls.length, 1);
+  const frame = calls[0]!.pages[0] as PushFrame;
+  assert.equal(frame.contentType, "image/png");
+  // IHDR 的宽高就在 16..23 字节：横版写错成 684×1216 不抛错，只能在这里看出来。
+  // The IHDR width and height sit at bytes 16..23: a portrait frame in a landscape slot never throws.
+  const view = new DataView(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.byteLength);
+  assert.equal(view.getUint32(16), 1216);
+  assert.equal(view.getUint32(20), 684);
+  const fields = clockFields(calls[0]!.opts?.clock ?? "");
+  const [x, y, width, height, timePx, datePx, dateGap, utc] = fields as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  // 设备只会在矩形里画字，矩形必须整块落在横版帧内。
+  // The device paints inside the rect only, so it has to lie inside the landscape frame.
+  assert.ok(x >= 0 && y >= 0 && width > 0 && height > 0, `rect ${x},${y},${width},${height}`);
+  assert.ok(x + width <= 1216 && y + height <= 684, `rect ${x},${y},${width},${height}`);
+  assert.ok(timePx >= 8 && timePx <= 255, `timePx ${timePx}`);
+  assert.ok(datePx >= 8 && datePx <= 255, `datePx ${datePx}`);
+  assert.ok(dateGap >= 0 && dateGap <= 255, `dateGap ${dateGap}`);
+  assert.equal(utc, Math.floor(CLOCK_NOW / 1000));
+});
+
+test("source=clock：天气抛错 → 仍 pushed，时钟头照常", async () => {
+  const config = testConfig({ source: "clock" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => CLOCK_NOW,
+    weather: async () => {
+      throw new Error("EAI_AGAIN: 断网 / offline");
+    },
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
+  const fields = clockFields(calls[0]!.opts?.clock ?? "");
+  assert.equal(fields[7], Math.floor(CLOCK_NOW / 1000));
+});
+
+test("source=clock：没接 weather → 仍推送，时钟头照常", async () => {
+  const config = testConfig({ source: "clock" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => CLOCK_NOW,
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
+  const fields = clockFields(calls[0]!.opts?.clock ?? "");
+  assert.equal(fields[7], Math.floor(CLOCK_NOW / 1000));
+});
+
+test("source=dashboard / image 不发时钟头（回归）", async () => {
+  for (const source of ["dashboard", "image"] as const) {
+    const config = testConfig({ source, image: source === "image" ? "sunset.png" : null });
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce({
+      config,
+      render: renderPages(1),
+      push,
+      loadImage: async () => whitePng(),
+      now: () => CLOCK_NOW,
+    });
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.opts?.clock, undefined, `source ${source} 不该带时钟头 / must not send the clock header`);
+  }
 });

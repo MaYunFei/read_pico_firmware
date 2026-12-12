@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：推送服务的持久配置：一个 JSON 文件，读时校验、写时原子替换。只管 device / push /
- * dashboard 三段；不联网、不读环境变量、不读时钟。
+ * dashboard / clock 四段；不联网、不读环境变量、不读时钟。
  *
  * English: The push service's persisted config: one JSON file, validated on read and replaced
- * atomically on write. It owns the device / push / dashboard sections only; no network, no
- * environment, no clock.
+ * atomically on write. It owns the device / push / dashboard / clock sections only; no network,
+ * no environment, no clock.
  *
  * 冻结：dashboard 段沿用 dashboard.json 的键名（snake_case），与 parseDashboard 的输入同形，
  * 所以存盘时要把模型里的 fontSize / deviceClock 转回 font_size / device_clock。
@@ -25,6 +25,8 @@ import type {
   DashboardItem,
 } from "../render/document.js";
 import { DashboardError, parseDashboard } from "../render/document.js";
+import type { Quote } from "../render/quotes.js";
+import { DEFAULT_CITY, type WeatherCity } from "../weather.js";
 
 /// 配置里缺省不写的设备端口。/ The device port written when the config leaves it out.
 const DEFAULT_PORT = 80;
@@ -48,14 +50,21 @@ export interface AppConfig {
     intervalMs: number;
     /// 是否要求掉电保留。/ Whether a flash write is wanted.
     persist: boolean;
-    /// 内容源：看板或照片。/ What to push: the dashboard or a photo.
-    source: "dashboard" | "image";
+    /// 内容源：看板、照片或横版时钟看板。/ What to push: the dashboard, a photo or the clock board.
+    source: "dashboard" | "image" | "clock";
     /// `source` 为 image 时要读的文件名，相对 `data/images/`；否则 null。
     /// The file to read when `source` is image, relative to `data/images/`; null otherwise.
     image: string | null;
   };
   /// 看板文档，直接用渲染层的模型。/ The dashboard document, straight from the render model.
   dashboard: DashboardDocument;
+  /// 横版时钟看板的设置。/ Landscape clock board settings.
+  clock: {
+    /// 取天气的城市。/ The city weather is fetched for.
+    city: WeatherCity;
+    /// 固定名言；null 表示按日轮换内置池。/ A fixed quote; null rotates the built-in pool.
+    quote: Quote | null;
+  };
 }
 
 /// 配置不合法；`code` 指出哪一段出的问题（`device.host`、`push.intervalMs`、`title` …）。
@@ -92,12 +101,14 @@ function isNotFound(error: unknown): boolean {
 const DEFAULT_PUSH_SOURCE = "dashboard";
 
 /// 缺省配置：device 127.0.0.1:80、intervalMs 300000（5 分钟）、persist false、
-/// source dashboard、image null、dashboard 用 `{ title: "小纸 Pico", blocks: [] }`。
+/// source dashboard、image null、dashboard 用 `{ title: "小纸 Pico", blocks: [] }`、
+/// clock 用保定·徐水与按日轮换的名言。
 export function defaultConfig(): AppConfig {
   return {
     device: { host: DEFAULT_HOST, port: DEFAULT_PORT },
     push: { intervalMs: DEFAULT_INTERVAL_MS, persist: false, source: DEFAULT_PUSH_SOURCE, image: null },
     dashboard: parseDashboard({ title: DEFAULT_TITLE, blocks: [] }),
+    clock: { city: DEFAULT_CITY, quote: null },
   };
 }
 
@@ -139,8 +150,8 @@ function parsePush(raw: unknown): AppConfig["push"] {
     throw new ConfigError("push.persist", "push.persist must be a boolean");
   }
   const source = raw.source === undefined ? DEFAULT_PUSH_SOURCE : raw.source;
-  if (source !== "dashboard" && source !== "image") {
-    throw new ConfigError("push.source", 'push.source must be "dashboard" or "image"');
+  if (source !== "dashboard" && source !== "image" && source !== "clock") {
+    throw new ConfigError("push.source", 'push.source must be "dashboard", "image" or "clock"');
   }
   const image = raw.image === undefined ? null : raw.image;
   if (image !== null && typeof image !== "string") {
@@ -152,6 +163,50 @@ function parsePush(raw: unknown): AppConfig["push"] {
   return { intervalMs, persist, source, image };
 }
 
+// clock 段：city 缺省保定·徐水，quote 缺省 null；给了就必须是形状正确的对象。
+// The clock section: city defaults to 保定·徐水 and quote to null; when given they must be
+// well-shaped objects.
+function parseClock(raw: unknown): AppConfig["clock"] {
+  if (raw === undefined) return { city: DEFAULT_CITY, quote: null };
+  if (!isRecord(raw)) throw new ConfigError("clock", "clock must be an object");
+  return { city: parseClockCity(raw.city), quote: parseClockQuote(raw.quote) };
+}
+// city 缺省 DEFAULT_CITY；给了就要求名字非空、经纬度落在合法区间且都是有限数字。
+// City defaults to DEFAULT_CITY; when given, the name must be non-empty and both coordinates
+// finite and inside their ranges.
+function parseClockCity(raw: unknown): WeatherCity {
+  if (raw === undefined) return DEFAULT_CITY;
+  if (!isRecord(raw)) throw new ConfigError("clock.city", "clock.city must be an object");
+  const name = raw.name;
+  if (typeof name !== "string" || name.trim() === "") {
+    throw new ConfigError("clock.city", "clock.city.name must be a non-empty string");
+  }
+  const latitude = raw.latitude;
+  if (typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+    throw new ConfigError("clock.city", "clock.city.latitude must be a number in -90..90");
+  }
+  const longitude = raw.longitude;
+  if (typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new ConfigError("clock.city", "clock.city.longitude must be a number in -180..180");
+  }
+  return { name, latitude, longitude };
+}
+// quote 缺省 null；给了就要求正文非空，作者若有必须是字符串。
+// The quote defaults to null; when given its text must be non-empty and an author, if present,
+// must be a string.
+function parseClockQuote(raw: unknown): Quote | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isRecord(raw)) throw new ConfigError("clock.quote", "clock.quote must be an object or null");
+  const text = raw.text;
+  if (typeof text !== "string" || text.trim() === "") {
+    throw new ConfigError("clock.quote", "clock.quote.text must be a non-empty string");
+  }
+  const author = raw.author;
+  if (author !== undefined && typeof author !== "string") {
+    throw new ConfigError("clock.quote", "clock.quote.author must be a string");
+  }
+  return author === undefined ? { text } : { text, author };
+}
 // dashboard 段交给渲染层解析；调用方只需要认 ConfigError 一种错误。
 // The dashboard section is handed to the render layer; callers only handle ConfigError.
 function parseDashboardSection(raw: unknown): DashboardDocument {
@@ -172,6 +227,7 @@ export function parseConfig(input: unknown): AppConfig {
     device: parseDevice(input.device),
     push: parsePush(input.push),
     dashboard: parseDashboardSection(input.dashboard),
+    clock: parseClock(input.clock),
   };
 }
 
@@ -232,6 +288,14 @@ function itemToJson(item: DashboardItem): Record<string, unknown> {
   return { text: item.text, detail: item.detail, status: item.status, done: item.done, due: item.due };
 }
 
+// clock 段回写键名与 parseClock 对称：city 的三个字段都写，quote 原样写。
+// The clock section mirrors parseClock: city writes all three fields and quote goes out as is.
+function clockSectionToJson(clock: AppConfig["clock"]): Record<string, unknown> {
+  return {
+    city: { name: clock.city.name, latitude: clock.city.latitude, longitude: clock.city.longitude },
+    quote: clock.quote === null ? null : { text: clock.quote.text, author: clock.quote.author },
+  };
+}
 function clockToJson(clock: DashboardDeviceClock): Record<string, unknown> {
   return {
     rect: [clock.rect.x, clock.rect.y, clock.rect.width, clock.rect.height],
@@ -252,5 +316,6 @@ function toJson(config: AppConfig): Record<string, unknown> {
       image: config.push.image,
     },
     dashboard: dashboardToJson(config.dashboard),
+    clock: clockSectionToJson(config.clock),
   };
 }

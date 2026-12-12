@@ -16,12 +16,23 @@
 
 import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../device/client.js";
 import type { DashboardDocument } from "../render/document.js";
+import {
+  CLOCK_BOARD,
+  clockBoardRect,
+  paintClockBoard,
+  todayPlan,
+  type ClockWeather,
+} from "../render/clock.js";
 import { photoToFrame, quantize16 } from "../render/photo.js";
+import { quoteOfDay } from "../render/quotes.js";
 import { frameToPng } from "../server/preview.js";
+import type { WeatherCity } from "../weather.js";
 import type { AppConfig } from "./config.js";
 
 /// 定时器缺省 15 s 看一次表。/ The timer looks at the clock every 15 s by default.
 const DEFAULT_TICK_MS = 15000;
+/// 时钟看板的时区，与 weather.ts 一致。/ The clock board's time zone, the same as weather.ts.
+const CLOCK_TZ = "Asia/Shanghai";
 
 /// 到点没有：首次（lastAttemptAt === 0）也算到点。
 export function isDue(now: number, lastAttemptAt: number, intervalMs: number): boolean {
@@ -43,6 +54,11 @@ export interface RunDeps {
   ) => Promise<PushResult>;
   /// source === "image" 时用来读图；测试注入假的。/ Reads the image when source is image; a fake in tests.
   loadImage?: (name: string) => Promise<Uint8Array>;
+  /// 取天气；返回 null 表示这次没有。抛错由调度器吞掉当 null。
+  /// Fetches weather; null means nothing this time. Throws are swallowed into null.
+  weather?: (city: WeatherCity) => Promise<ClockWeather | null>;
+  /// 当前时间，默认 Date.now。/ Current time, Date.now by default.
+  now?: () => number;
 }
 
 /// 一拍的结果。`skipped` 不算失败，下一拍再来。/ One tick's outcome; `skipped` is not a failure.
@@ -86,12 +102,62 @@ async function imagePage(deps: RunDeps): Promise<PushFrame[]> {
   const png = await frameToPng(gray);
   return [{ bytes: new Uint8Array(png), contentType: "image/png" }];
 }
+// 把字号限进设备头能接的范围；小数一律截掉。
+// Clamp a size into what the device header accepts, dropping any fraction.
+function clamp(value: number, low: number, high: number): number {
+  return Math.min(high, Math.max(low, Math.trunc(value)));
+}
+// source 是 clock 时的一页：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG，
+// 并把设备自走时要的矩形、字号与对时秒缆成 X-Canvas-Clock。天气抛错当没有 weather，不算失败。
+// One page when source is clock: optional weather, then the quote, today's plan, the landscape
+// frame and its PNG, plus the rect, sizes and UTC second the device needs for its own clock.
+// A throwing weather fetch counts as no weather rather than a failure.
+async function clockPage(deps: RunDeps): Promise<{ pages: PushFrame[]; clock: string }> {
+  const now = (deps.now ?? Date.now)();
+  let weather: ClockWeather | null = null;
+  if (deps.weather !== undefined) {
+    try {
+      weather = await deps.weather(deps.config.clock.city);
+    } catch {
+      weather = null;
+    }
+  }
+  const quote = deps.config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
+  const plan = todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ);
+  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false };
+  const frame = paintClockBoard(input);
+  // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高写错不会抛错，只会编出一张花屏。
+  // Landscape and portrait share the same pixel count, so a wrong size here never throws.
+  const png = await frameToPng(frame, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
+  const rect = clockBoardRect(input);
+  const clock = [
+    rect.x,
+    rect.y,
+    rect.width,
+    rect.height,
+    clamp(rect.timePx, 8, 255),
+    clamp(rect.datePx, 8, 255),
+    clamp(rect.dateGap, 0, 255),
+    Math.floor(now / 1000),
+  ].join(",");
+  return { pages: [{ bytes: new Uint8Array(png), contentType: "image/png" }], clock };
+}
 
 /// 跑一次：按内容源出帧 → 推送，把三种失败都折成 outcome，绝不抛。
 export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
   let pages: readonly (Uint8Array | PushFrame)[];
+  let clock: string | undefined;
   try {
-    pages = deps.config.push.source === "image" ? await imagePage(deps) : deps.render(deps.config.dashboard);
+    const source = deps.config.push.source;
+    if (source === "image") {
+      pages = await imagePage(deps);
+    } else if (source === "clock") {
+      const made = await clockPage(deps);
+      pages = made.pages;
+      clock = made.clock;
+    } else {
+      pages = deps.render(deps.config.dashboard);
+    }
   } catch (error) {
     return { status: "render_failed", message: describe(error) };
   }
@@ -101,7 +167,7 @@ export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
     result = await deps.push(
       { host: deps.config.device.host, port: deps.config.device.port },
       pages,
-      { minIntervalMs: deps.config.push.intervalMs, persist: deps.config.push.persist },
+      { minIntervalMs: deps.config.push.intervalMs, persist: deps.config.push.persist, clock },
     );
   } catch (error) {
     // pushPages 本身不抛；注入的实现抛了也折成失败，不让异常漏给定时器。
@@ -119,10 +185,10 @@ export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
     : { status: "push_failed", reason, message: result.message };
 }
 
-/// 定时器的注入点：在 RunDeps 之上加时钟、定时器与结果回调。
-/// The timer's injection points: RunDeps plus the clock, the timer and the outcome callback.
+/// 定时器的注入点：在 RunDeps 之上加定时器与结果回调（`now` 在 RunDeps 上）。
+/// The timer's injection points: RunDeps plus the timer and the outcome callback; `now` lives on
+/// RunDeps.
 export interface SchedulerDeps extends RunDeps {
-  now?: () => number;
   /// 实际起定时器；返回停止函数。/ Really starts a timer; returns its stop function.
   setInterval?: (fn: () => void, ms: number) => () => void;
   onOutcome?: (outcome: RunOutcome) => void;

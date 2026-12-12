@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：配置读写的宿主测试：缺省值、往返相等与临时文件清理、区间与字段校验、文件不存在，
- * 以及 `push.source` / `push.image` 的缺省与校验。只碰临时目录，不联网、不读真机。
+ * 以及 `push.source` / `push.image` 与 `clock` 段的缺省与校验。只碰临时目录，不联网、不读真机。
  *
  * English: Host tests for config reading and writing: the defaults, a roundtrip with no temp
  * file left behind, the interval and field validation, a missing file, and the defaults and
- * validation of `push.source` / `push.image`. Temp directories only; nothing touches the network
- * or the device.
+ * validation of `push.source` / `push.image` and of the `clock` section. Temp directories only;
+ * nothing touches the network or the device.
  */
 
 import test from "node:test";
@@ -20,6 +20,7 @@ import { join } from "node:path";
 import type { AppConfig } from "../src/app/config.js";
 import { ConfigError, defaultConfig, loadConfig, parseConfig, saveConfig } from "../src/app/config.js";
 import type { DashboardDocument } from "../src/render/document.js";
+import { DEFAULT_CITY } from "../src/weather.js";
 
 // 一份把可选字段全填上的配置：往返测试要覆盖 font_size / device_clock 这些换名的键。
 // A config with every optional field filled in: the roundtrip covers the renamed keys such as
@@ -55,6 +56,7 @@ function fullConfig(): AppConfig {
     device: { host: "192.168.1.20", port: 8080 },
     push: { intervalMs: 600000, persist: true, source: "image", image: "sunset.png" },
     dashboard,
+    clock: { city: { name: "上海", latitude: 31.23, longitude: 121.47 }, quote: { text: "学而时习之。", author: "孔子" } },
   };
 }
 
@@ -64,6 +66,16 @@ async function tempDir(): Promise<string> {
   return mkdtemp(join(tmpdir(), "readpico-config-"));
 }
 
+// 一份时钟段齐全的原始配置：clock 用例在它上面只换要测的那一个字段。
+// A raw config with a whole clock section; the clock cases swap just the field under test.
+function rawWithClock(clock: unknown): unknown {
+  return {
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source: "clock" },
+    dashboard: { title: "钟", blocks: [] },
+    clock,
+  };
+}
 test("缺省配置：intervalMs 300000、port 80、persist false", () => {
   const config = defaultConfig();
   assert.equal(config.push.intervalMs, 300000);
@@ -73,6 +85,69 @@ test("缺省配置：intervalMs 300000、port 80、persist false", () => {
   assert.deepEqual(config.dashboard, { title: "小纸 Pico", fontSize: "standard", blocks: [] });
 });
 
+test("缺省配置带 clock：保定·徐水与按日轮换的名言", () => {
+  const config = defaultConfig();
+  assert.deepEqual(config.clock.city, DEFAULT_CITY);
+  assert.equal(config.clock.quote, null);
+});
+test("push.source 可以是 clock，但 clocks 报 push.source", () => {
+  const ok = parseConfig({
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source: "clock" },
+    dashboard: { title: "钟", blocks: [] },
+  });
+  assert.equal(ok.push.source, "clock");
+  assert.deepEqual(ok.clock.city, DEFAULT_CITY);
+  const raw = {
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source: "clocks" },
+    dashboard: { title: "钟", blocks: [] },
+  };
+  assert.throws(
+    () => parseConfig(raw),
+    (error: unknown) => error instanceof ConfigError && error.code === "push.source",
+  );
+});
+test("clock.city 纬度越界 / 经度越界 / 名字为空 / 不是数字 → ConfigError clock.city", () => {
+  const bad = [
+    { name: "徐水", latitude: 91, longitude: 115.66 },
+    { name: "徐水", latitude: 39.02, longitude: 181 },
+    { name: "  ", latitude: 39.02, longitude: 115.66 },
+    { name: "徐水", latitude: Number.NaN, longitude: 115.66 },
+    { name: "徐水", latitude: 39.02, longitude: Number.POSITIVE_INFINITY },
+  ];
+  for (const city of bad) {
+    assert.throws(
+      () => parseConfig(rawWithClock({ city })),
+      (error: unknown) => error instanceof ConfigError && error.code === "clock.city",
+      `city ${JSON.stringify(city)} should be rejected`,
+    );
+  }
+});
+test("clock.quote.text 空 / author 非字符串 → ConfigError clock.quote", () => {
+  for (const quote of [{ text: "   " }, { text: "学而时习之。", author: 1 }]) {
+    assert.throws(
+      () => parseConfig(rawWithClock({ quote })),
+      (error: unknown) => error instanceof ConfigError && error.code === "clock.quote",
+      `quote ${JSON.stringify(quote)} should be rejected`,
+    );
+  }
+});
+test("clock 段写回后不丢：城市三字段与固定名言原样往返", async () => {
+  const dir = await tempDir();
+  try {
+    const path = join(dir, "config.json");
+    const config = parseConfig(rawWithClock({ city: { name: "上海", latitude: 31.23, longitude: 121.47 } }));
+    config.clock.quote = { text: "温故而知新。", author: undefined };
+    await saveConfig(path, config);
+    assert.deepEqual((await loadConfig(path)).clock, {
+      city: { name: "上海", latitude: 31.23, longitude: 121.47 },
+      quote: { text: "温故而知新。" },
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 test("saveConfig → loadConfig 往返相等，且父目录被创建、没有 .tmp 残留", async () => {
   const dir = await tempDir();
   try {
