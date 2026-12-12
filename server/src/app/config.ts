@@ -42,8 +42,18 @@ const DEFAULT_TITLE = "小纸 Pico";
 export interface AppConfig {
   /// 设备地址与端口。/ Device address and port.
   device: { host: string; port: number };
-  /// 推送节奏与持久化开关。/ Push cadence and the persist switch.
-  push: { intervalMs: number; persist: boolean };
+  /// 推送节奏、持久化开关与内容源。/ Push cadence, the persist switch and what to push.
+  push: {
+    /// 两拍之间的间隔毫秒。/ Milliseconds between ticks.
+    intervalMs: number;
+    /// 是否要求掉电保留。/ Whether a flash write is wanted.
+    persist: boolean;
+    /// 内容源：看板或照片。/ What to push: the dashboard or a photo.
+    source: "dashboard" | "image";
+    /// `source` 为 image 时要读的文件名，相对 `data/images/`；否则 null。
+    /// The file to read when `source` is image, relative to `data/images/`; null otherwise.
+    image: string | null;
+  };
   /// 看板文档，直接用渲染层的模型。/ The dashboard document, straight from the render model.
   dashboard: DashboardDocument;
 }
@@ -78,12 +88,15 @@ function isNotFound(error: unknown): boolean {
 
 /* ---- 缺省与校验 / Defaults and validation ---- */
 
+/// 缺省内容源：看板。/ The default source: the dashboard.
+const DEFAULT_PUSH_SOURCE = "dashboard";
+
 /// 缺省配置：device 127.0.0.1:80、intervalMs 300000（5 分钟）、persist false、
-/// dashboard 用 `{ title: "小纸 Pico", blocks: [] }`。
+/// source dashboard、image null、dashboard 用 `{ title: "小纸 Pico", blocks: [] }`。
 export function defaultConfig(): AppConfig {
   return {
     device: { host: DEFAULT_HOST, port: DEFAULT_PORT },
-    push: { intervalMs: DEFAULT_INTERVAL_MS, persist: false },
+    push: { intervalMs: DEFAULT_INTERVAL_MS, persist: false, source: DEFAULT_PUSH_SOURCE, image: null },
     dashboard: parseDashboard({ title: DEFAULT_TITLE, blocks: [] }),
   };
 }
@@ -103,10 +116,19 @@ function parseDevice(raw: unknown): AppConfig["device"] {
   return { host, port };
 }
 
-// push 段：intervalMs 不足 60 s 或不是整数就报错，persist 缺省 false。
-// The push section: a non-integer or sub-60 s intervalMs is an error, persist defaults to false.
+// push 段：intervalMs 不足 60 s 或不是整数就报错，persist 缺省 false，
+// source 缺省 dashboard，image 缺省 null；source 为 image 时 image 必须是非空字符串。
+// The push section: a non-integer or sub-60 s intervalMs is an error, persist defaults to false,
+// source to dashboard and image to null; with source image the image must be a non-empty string.
 function parsePush(raw: unknown): AppConfig["push"] {
-  if (raw === undefined) return { intervalMs: DEFAULT_INTERVAL_MS, persist: false };
+  if (raw === undefined) {
+    return {
+      intervalMs: DEFAULT_INTERVAL_MS,
+      persist: false,
+      source: DEFAULT_PUSH_SOURCE,
+      image: null,
+    };
+  }
   if (!isRecord(raw)) throw new ConfigError("push", "push must be an object");
   const intervalMs = raw.intervalMs === undefined ? DEFAULT_INTERVAL_MS : raw.intervalMs;
   if (typeof intervalMs !== "number" || !Number.isInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS) {
@@ -116,7 +138,18 @@ function parsePush(raw: unknown): AppConfig["push"] {
   if (typeof persist !== "boolean") {
     throw new ConfigError("push.persist", "push.persist must be a boolean");
   }
-  return { intervalMs, persist };
+  const source = raw.source === undefined ? DEFAULT_PUSH_SOURCE : raw.source;
+  if (source !== "dashboard" && source !== "image") {
+    throw new ConfigError("push.source", 'push.source must be "dashboard" or "image"');
+  }
+  const image = raw.image === undefined ? null : raw.image;
+  if (image !== null && typeof image !== "string") {
+    throw new ConfigError("push.image", "push.image must be a string or null");
+  }
+  if (source === "image" && (image === null || image.trim() === "")) {
+    throw new ConfigError("push.image", "push.image must name a file when push.source is image");
+  }
+  return { intervalMs, persist, source, image };
 }
 
 // dashboard 段交给渲染层解析；调用方只需要认 ConfigError 一种错误。
@@ -212,7 +245,12 @@ function clockToJson(clock: DashboardDeviceClock): Record<string, unknown> {
 function toJson(config: AppConfig): Record<string, unknown> {
   return {
     device: { host: config.device.host, port: config.device.port },
-    push: { intervalMs: config.push.intervalMs, persist: config.push.persist },
+    push: {
+      intervalMs: config.push.intervalMs,
+      persist: config.push.persist,
+      source: config.push.source,
+      image: config.push.image,
+    },
     dashboard: dashboardToJson(config.dashboard),
   };
 }

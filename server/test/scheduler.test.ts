@@ -3,21 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
- * 定时器的注册与停止。渲染与推送都是假实现，不联网、不碰真机、不碰真定时器。
+ * 定时器的注册与停止，以及按内容源分支（看板 → 1bpp，照片 → PNG）。
+ * 渲染、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
- * only when due, the reentry guard, no run after stop, and the timer's registration and stop.
- * Rendering and pushing are fakes; nothing touches the network, the device or a real timer.
+ * only when due, the reentry guard, no run after stop, the timer's registration and stop, and the
+ * branch by content source (dashboard to 1bpp, photo to PNG). Rendering, image loading and pushing
+ * are fakes; nothing touches the network, the device or a real timer.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { createCanvas } from "@napi-rs/canvas";
+
 import type { AppConfig } from "../src/app/config.js";
 import { defaultConfig } from "../src/app/config.js";
 import type { RunDeps, RunOutcome } from "../src/app/scheduler.js";
 import { createScheduler, isDue, runOnce } from "../src/app/scheduler.js";
-import type { DeviceTarget, PushOptions, PushResult } from "../src/device/client.js";
+import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../src/device/client.js";
 import { PaintError } from "../src/render/paint.js";
 
 // 一次推送的入参，测试用它数调用次数并核对传下去的 persist / minIntervalMs。
@@ -25,7 +29,7 @@ import { PaintError } from "../src/render/paint.js";
 // minIntervalMs.
 interface PushCall {
   target: DeviceTarget;
-  pages: Uint8Array[];
+  pages: readonly (Uint8Array | PushFrame)[];
   opts?: PushOptions;
 }
 
@@ -48,12 +52,26 @@ function pushWith(result: () => Promise<PushResult>): { push: RunDeps["push"]; c
 
 // 配置：缺省值之上只改需要的字段。
 // Config: the defaults with only the fields a case needs changed.
-function testConfig(overrides: { host?: string; intervalMs?: number; persist?: boolean } = {}): AppConfig {
+function testConfig(
+  overrides: { host?: string; intervalMs?: number; persist?: boolean; source?: "dashboard" | "image"; image?: string | null } = {},
+): AppConfig {
   const config = defaultConfig();
   config.device.host = overrides.host ?? config.device.host;
   config.push.intervalMs = overrides.intervalMs ?? config.push.intervalMs;
   config.push.persist = overrides.persist ?? config.push.persist;
+  config.push.source = overrides.source ?? config.push.source;
+  config.push.image = overrides.image ?? config.push.image;
   return config;
+}
+
+// 现画一张 40×40 纯白图，编成 PNG 字节；photoToFrame 只认真图。
+// Paint a 40x40 white fixture and encode it; photoToFrame only takes a real image.
+function whitePng(): Uint8Array {
+  const canvas = createCanvas(40, 40);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 40, 40);
+  return canvas.toBuffer("image/png");
 }
 
 const OK_ONE_PAGE = { ok: true, pages: 1, elapsedMs: 5 } as const;
@@ -105,6 +123,61 @@ test("runOnce 遇到 http_error → push_failed", async () => {
   const { push } = pushWith(async () => ({ ok: false, reason: "http_error", status: 500, message: "HTTP 500" }));
   const outcome = await runOnce({ config: testConfig(), render: renderPages(1), push });
   assert.deepEqual(outcome, { status: "push_failed", reason: "http_error", message: "HTTP 500" });
+});
+
+test("source=image：读图、推的是一页 PNG", async () => {
+  const config = testConfig({ source: "image", image: "sunset.png" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const names: string[] = [];
+  const outcome = await runOnce({
+    config,
+    // 渲染不该被碰：source 是 image 时走的是 loadImage。
+    // Rendering must stay untouched: source image goes through loadImage.
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    loadImage: async (name) => {
+      names.push(name);
+      return whitePng();
+    },
+  });
+
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.deepEqual(names, ["sunset.png"]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.pages.length, 1);
+  const only = calls[0]!.pages[0]!;
+  assert.ok(!(only instanceof Uint8Array), "帧应带 contentType / the frame should carry a contentType");
+  const frame = only as PushFrame;
+  assert.equal(frame.contentType, "image/png");
+  const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  assert.deepEqual([...frame.bytes.subarray(0, 8)], magic);
+});
+
+test("source=image：loadImage 抛错 → render_failed 且不推", async () => {
+  const config = testConfig({ source: "image", image: "missing.png" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: renderPages(1),
+    push,
+    loadImage: async () => {
+      throw new Error("ENOENT: missing.png");
+    },
+  });
+
+  assert.equal(outcome.status, "render_failed");
+  assert.match(outcome.status === "render_failed" ? outcome.message : "", /ENOENT/);
+  assert.equal(calls.length, 0);
+});
+
+test("source=image 但没注入 loadImage → render_failed，不崩", async () => {
+  const config = testConfig({ source: "image", image: "sunset.png" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({ config, render: renderPages(1), push });
+
+  assert.equal(outcome.status, "render_failed");
+  assert.match(outcome.status === "render_failed" ? outcome.message : "", /loadImage/);
+  assert.equal(calls.length, 0);
 });
 
 test("createScheduler：到点才推，间隔前进后才推第三拍", async () => {

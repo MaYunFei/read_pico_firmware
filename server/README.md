@@ -73,6 +73,7 @@ curl -u readpico:<口令> -X PUT http://<服务器>:8080/api/config \
 ```
 
 也可以直接编辑 `data/config.json` 后重启。`push.intervalMs` 最小 60000，与设备插电时的整屏限频一致。
+`push.source` 选内容源（`dashboard` 看板 / `image` 照片）；照片走 **16 级灰 PNG**，看板继续走 1bpp。
 
 ### 5. 网页怎么用
 
@@ -201,7 +202,8 @@ the CJK font file.
 `npm start`, then open `http://<server>:8080/api/health`. Set the device address with a `PUT` to
 `/api/config` (the web page shows it read-only; editing the board arrives with the next card), or
 edit `data/config.json` and restart. `push.intervalMs` is at least 60000, matching the device's
-plugged-in screen rate limit.
+plugged-in screen rate limit. `push.source` picks what to push (`dashboard` or `image`): a photo
+rides as a **16-level gray PNG**, the dashboard stays 1bpp.
 
 ### The web page
 

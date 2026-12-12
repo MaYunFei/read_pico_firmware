@@ -2,12 +2,13 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：配置读写的宿主测试：缺省值、往返相等与临时文件清理、区间与字段校验、文件不存在。
- * 只碰临时目录，不联网、不读真机。
+ * 中文：配置读写的宿主测试：缺省值、往返相等与临时文件清理、区间与字段校验、文件不存在，
+ * 以及 `push.source` / `push.image` 的缺省与校验。只碰临时目录，不联网、不读真机。
  *
  * English: Host tests for config reading and writing: the defaults, a roundtrip with no temp
- * file left behind, the interval and field validation, and a missing file. Temp directories
- * only; nothing touches the network or the device.
+ * file left behind, the interval and field validation, a missing file, and the defaults and
+ * validation of `push.source` / `push.image`. Temp directories only; nothing touches the network
+ * or the device.
  */
 
 import test from "node:test";
@@ -50,7 +51,11 @@ function fullConfig(): AppConfig {
       font: "clock",
     },
   };
-  return { device: { host: "192.168.1.20", port: 8080 }, push: { intervalMs: 600000, persist: true }, dashboard };
+  return {
+    device: { host: "192.168.1.20", port: 8080 },
+    push: { intervalMs: 600000, persist: true, source: "image", image: "sunset.png" },
+    dashboard,
+  };
 }
 
 // 每个用例一个临时目录，用完整路径区分「配置不存在」与「目录不存在」。
@@ -137,4 +142,44 @@ test("dashboard.blocks 为空数组 → 通过，缺省的 push 段补齐", () =
   assert.equal(config.push.intervalMs, 300000);
   assert.equal(config.push.persist, false);
   assert.deepEqual(config.dashboard.blocks, []);
+});
+
+test("旧配置没有 source / image → dashboard / null", () => {
+  const config = parseConfig({
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false },
+    dashboard: { title: "旧板", blocks: [] },
+  });
+  assert.equal(config.push.source, "dashboard");
+  assert.equal(config.push.image, null);
+});
+
+test("push.source 不是 dashboard / image → ConfigError push.source", () => {
+  for (const source of ["video", "", null, 1]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, source },
+      dashboard: { title: "x", blocks: [] },
+    };
+    assert.throws(
+      () => parseConfig(raw),
+      (error: unknown) => error instanceof ConfigError && error.code === "push.source",
+      `source ${String(source)} should be rejected`,
+    );
+  }
+});
+
+test("source=image 但 image 空串或缺失 → ConfigError push.image", () => {
+  for (const image of ["", "   ", undefined]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, source: "image", image },
+      dashboard: { title: "x", blocks: [] },
+    };
+    assert.throws(
+      () => parseConfig(raw),
+      (error: unknown) => error instanceof ConfigError && error.code === "push.image",
+      `image ${String(image)} should be rejected`,
+    );
+  }
 });

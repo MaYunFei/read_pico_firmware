@@ -4,13 +4,15 @@
  *
  * 中文：设备客户端的宿主测试：用 `node:http` 起一个假设备，验证整组推送的请求头与顺序、
  * 持久化落点、页数/长度校验、页面不对与掉线的原因归类、单页、`/state` 缺字段、
- * 极短超时与限频。不联网、不碰真机，假设备只认 `/state` 与 `/image` 两个地址。
+ * 极短超时与限频，以及 PNG 帧的 Content-Type、混发与文件头／长度校验。
+ * 不联网、不碰真机，假设备只认 `/state` 与 `/image` 两个地址。
  *
  * English: Host tests for the device client: a fake device on `node:http` checks the header set
  * and order of a whole-set push, where persist lands, the page-count and length guards, the
  * reason classification for a wrong page and a dead device, a single page, a `/state` with
- * missing fields, a tiny timeout and the rate limit. Nothing touches the network or the device;
- * the fake serves only `/state` and `/image`.
+ * missing fields, a tiny timeout, the rate limit, and a PNG frame's Content-Type, mixed sets and
+ * its signature and length guards. Nothing touches the network or the device; the fake serves
+ * only `/state` and `/image`.
  */
 
 import test from "node:test";
@@ -63,6 +65,17 @@ interface FakeDevice {
 // A 1bpp frame: all white or all black, enough to check length and order.
 function frame(fill = 0xff): Uint8Array {
   return new Uint8Array(BITMAP_BYTES).fill(fill);
+}
+
+// 客户端只看 PNG 的 8 字节文件头，所以这里不必是一张能解码的图。
+// The client only reads a PNG's eight-byte signature, so this need not decode to a real image.
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+const PNG_LIMIT_BYTES = 2 * 1024 * 1024;
+
+function png(size = 256, magic: readonly number[] = PNG_MAGIC): Uint8Array {
+  const bytes = new Uint8Array(size).fill(0x11);
+  bytes.set(magic, 0);
+  return bytes;
 }
 
 // 读一个请求头；Node 把请求头名统一成小写，数组值拼成一行。
@@ -241,6 +254,90 @@ test("单页成功 / a single page succeeds", async () => {
     assert.equal(images.length, 1);
     assert.equal(header(images[0]!.headers, "x-canvas-pages"), "1");
     assert.equal(header(images[0]!.headers, "x-canvas-page"), "1");
+  } finally {
+    await device.close();
+  }
+});
+
+test("旧的 Uint8Array[] 调用仍是 1bpp（回归）/ a bare Uint8Array[] is still 1bpp", async () => {
+  const device = await startFakeDevice();
+  try {
+    expectSuccess(await pushPages({ host: "127.0.0.1", port: device.port }, [frame()], NO_LIMIT));
+    const images = device.imageRequests();
+    assert.equal(images.length, 1);
+    assert.equal(header(images[0]!.headers, "content-type"), "image/x-readpico-1bpp");
+    assert.equal(header(images[0]!.headers, "content-length"), String(BITMAP_BYTES));
+  } finally {
+    await device.close();
+  }
+});
+
+test("PNG 帧的 Content-Type 与 Content-Length / a PNG frame sends its own type and length", async () => {
+  const device = await startFakeDevice();
+  try {
+    const bytes = png(512);
+    const pushed = expectSuccess(
+      await pushPages({ host: "127.0.0.1", port: device.port }, [{ bytes, contentType: "image/png" }], NO_LIMIT),
+    );
+    assert.equal(pushed.pages, 1);
+    const images = device.imageRequests();
+    assert.equal(images.length, 1);
+    assert.equal(header(images[0]!.headers, "content-type"), "image/png");
+    assert.equal(header(images[0]!.headers, "content-length"), "512");
+    assert.equal(images[0]!.body.length, 512);
+    assert.deepEqual([...images[0]!.body.subarray(0, 8)], [...PNG_MAGIC]);
+  } finally {
+    await device.close();
+  }
+});
+
+test("混发：第 1 页 1bpp、第 2 页 PNG，每页头正确", async () => {
+  const device = await startFakeDevice();
+  try {
+    const bytes = png(300);
+    expectSuccess(
+      await pushPages(
+        { host: "127.0.0.1", port: device.port },
+        [frame(), { bytes, contentType: "image/png" }],
+        NO_LIMIT,
+      ),
+    );
+    const images = device.imageRequests();
+    assert.equal(images.length, 2);
+    assert.equal(header(images[0]!.headers, "content-type"), "image/x-readpico-1bpp");
+    assert.equal(header(images[0]!.headers, "content-length"), String(BITMAP_BYTES));
+    assert.equal(header(images[0]!.headers, "x-canvas-page"), "1");
+    assert.equal(header(images[1]!.headers, "content-type"), "image/png");
+    assert.equal(header(images[1]!.headers, "content-length"), "300");
+    assert.equal(header(images[1]!.headers, "x-canvas-page"), "2");
+  } finally {
+    await device.close();
+  }
+});
+
+test("PNG 超 2 MiB：bad_payload 且一个请求都不发 / an oversize PNG sends nothing", async () => {
+  const device = await startFakeDevice();
+  try {
+    const tooBig = png(PNG_LIMIT_BYTES + 1);
+    const failure = expectFailure(
+      await pushPages({ host: "127.0.0.1", port: device.port }, [{ bytes: tooBig, contentType: "image/png" }], NO_LIMIT),
+    );
+    assert.equal(failure.reason, "bad_payload");
+    assert.equal(device.requests.length, 0);
+  } finally {
+    await device.close();
+  }
+});
+
+test("假 PNG（文件头不对）：bad_payload 且一个请求都不发 / a bogus PNG sends nothing", async () => {
+  const device = await startFakeDevice();
+  try {
+    const bogus = png(256, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x00]);
+    const failure = expectFailure(
+      await pushPages({ host: "127.0.0.1", port: device.port }, [{ bytes: bogus, contentType: "image/png" }], NO_LIMIT),
+    );
+    assert.equal(failure.reason, "bad_payload");
+    assert.equal(device.requests.length, 0);
   } finally {
     await device.close();
   }

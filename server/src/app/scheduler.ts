@@ -3,19 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：推送调度：「到点没有」的纯判定、跑一次的编排、以及可 start/stop 的定时器。
- * 渲染与推送都由调用方注入，本文件不联网、不启动 HTTP 服务、除注入的 now 之外不读时钟。
+ * 渲染、读图与推送都由调用方注入，本文件不联网、不启动 HTTP 服务、除注入的 now 之外不读时钟。
  *
  * English: Push scheduling: the due check, the once-through orchestration and a start/stop
- * timer. Rendering and pushing are injected; this file does no networking, starts no HTTP
- * server, and reads no clock but the injected one.
+ * timer. Rendering, image loading and pushing are injected; this file does no networking, starts
+ * no HTTP server, and reads no clock but the injected one.
  *
  * 冻结：失败也更新 lastAttemptAt，弱网时不会每一拍都去打设备；改这个取舍就是改调度语义。
  * Frozen: A failed attempt still moves lastAttemptAt so a weak link is not hammered every tick;
  * changing that trade-off changes what the scheduler means.
  */
 
-import type { DeviceTarget, PushOptions, PushResult } from "../device/client.js";
+import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../device/client.js";
 import type { DashboardDocument } from "../render/document.js";
+import { photoToFrame, quantize16 } from "../render/photo.js";
+import { frameToPng } from "../server/preview.js";
 import type { AppConfig } from "./config.js";
 
 /// 定时器缺省 15 s 看一次表。/ The timer looks at the clock every 15 s by default.
@@ -34,7 +36,13 @@ export interface RunDeps {
   /// 注入 paintPages，测试里换成假的。/ Injected paintPages; a fake in tests.
   render: (doc: DashboardDocument, opts?: { fontFamily?: string }) => Uint8Array[];
   /// 注入 pushPages，测试里换成假的。/ Injected pushPages; a fake in tests.
-  push: (target: DeviceTarget, pages: Uint8Array[], opts?: PushOptions) => Promise<PushResult>;
+  push: (
+    target: DeviceTarget,
+    pages: readonly (Uint8Array | PushFrame)[],
+    opts?: PushOptions,
+  ) => Promise<PushResult>;
+  /// source === "image" 时用来读图；测试注入假的。/ Reads the image when source is image; a fake in tests.
+  loadImage?: (name: string) => Promise<Uint8Array>;
 }
 
 /// 一拍的结果。`skipped` 不算失败，下一拍再来。/ One tick's outcome; `skipped` is not a failure.
@@ -57,11 +65,33 @@ function skipped(): RunOutcome {
   return { status: "skipped", reason: "too_soon" };
 }
 
-/// 跑一次：渲染 → 推送，把三种失败都折成 outcome，绝不抛。
+// source 是 image 时的一页：读图 → 换算成帧 → 量化到 16 级 → 编成 PNG。
+// 任何一步失败都往上报，由 runOnce 折成 render_failed，一页都不推。
+// One page when source is image: read the file, convert it to a frame, quantise to 16 levels,
+// then encode a PNG. A failing step goes up and runOnce folds it into render_failed, pushing
+// nothing at all.
+async function imagePage(deps: RunDeps): Promise<PushFrame[]> {
+  const loadImage = deps.loadImage;
+  if (loadImage === undefined) {
+    throw new Error(
+      "push.source 是 image，但 loadImage 未接线 / push.source is image but loadImage is not wired",
+    );
+  }
+  const name = deps.config.push.image;
+  if (name === null || name === "") {
+    throw new Error("push.source 是 image，但 push.image 为空 / push.source is image but push.image is empty");
+  }
+  const bytes = await loadImage(name);
+  const gray = quantize16(await photoToFrame(bytes));
+  const png = await frameToPng(gray);
+  return [{ bytes: new Uint8Array(png), contentType: "image/png" }];
+}
+
+/// 跑一次：按内容源出帧 → 推送，把三种失败都折成 outcome，绝不抛。
 export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
-  let pages: Uint8Array[];
+  let pages: readonly (Uint8Array | PushFrame)[];
   try {
-    pages = deps.render(deps.config.dashboard);
+    pages = deps.config.push.source === "image" ? await imagePage(deps) : deps.render(deps.config.dashboard);
   } catch (error) {
     return { status: "render_failed", message: describe(error) };
   }

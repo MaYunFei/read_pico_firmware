@@ -2,12 +2,14 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：把一张用户上传的图片字节（PNG/JPEG）解成竖版 684×1216 灰度帧（每字节 0=黑、255=白）。
- * 只做大小校验、旋转、等比适配与取灰，是纯计算：不联网、不写盘、不改像素语义。
+ * 中文：把一张用户上传的图片字节（PNG/JPEG）解成竖版 684×1216 灰度帧（每字节 0=黑、255=白），
+ * 外加把灰度帧量化到设备支持的 16 级。只做大小校验、旋转、等比适配、取灰与量化，是纯计算：
+ * 不联网、不写盘、不改像素语义。
  *
  * English: Decodes uploaded image bytes (PNG/JPEG) into a portrait 684x1216 grayscale frame
- * (0 = black, 255 = white per byte). Size checks, rotation, aspect-preserving fitting and a gray
- * read-back only: no network, no disk writes, no change to the pixel meaning.
+ * (0 = black, 255 = white per byte), plus quantising a gray frame onto the device's 16 levels.
+ * Size checks, rotation, aspect-preserving fitting, a gray read-back and quantising only: no
+ * network, no disk writes, no change to the pixel meaning.
  *
  * 冻结：输出恒为逻辑画布尺寸；contain 的留白是白（255），cover 的超出部分居中裁掉；
  * 旋转在缩放之前应用。不自动反色、不智能裁剪、不做人脸检测。
@@ -110,6 +112,22 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
   ctx.drawImage(image, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
 
   return readGray(ctx);
+}
+
+// 设备只认 16 级灰；量化到 17 的倍数，让服务端预览与设备显示完全一致。
+// The device takes 16 levels only; quantising onto multiples of 17 makes the server preview and
+// the device show exactly the same image.
+/// 把灰度帧量化到设备支持的 16 级（0,17,…,255）帧。
+/// Quantises a gray frame onto the device's 16 levels (0, 17, …, 255).
+export function quantize16(gray: Uint8Array): Uint8Array {
+  const levels = new Uint8Array(gray.length);
+  for (let index = 0; index < gray.length; index += 1) {
+    // 0..255 除以 17 得 0..15，就近取整再乘回去；255 落回 255，0 落回 0。
+    // 0..255 over 17 gives 0..15; round to the nearest step and scale back, so 255 stays 255 and
+    // 0 stays 0.
+    levels[index] = Math.round(gray[index]! / 17) * 17;
+  }
+  return levels;
 }
 
 // 把画布读成灰度帧：绘制只用等值三通道，红通道就是灰度，与 paint.ts 的取法一致。

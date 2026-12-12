@@ -2,16 +2,16 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：photoToFrame 的宿主测试。测试图全部用 @napi-rs/canvas 现画，不读仓库外的图片文件。
+ * 中文：photoToFrame 与 quantize16 的宿主测试。测试图全部用 @napi-rs/canvas 现画，不读仓库外的图片文件。
  *
- * English: Host tests for photoToFrame. Every fixture is painted with @napi-rs/canvas in-process;
- * no image file outside the repo is read.
+ * English: Host tests for photoToFrame and quantize16. Every fixture is painted with
+ * @napi-rs/canvas in-process; no image file outside the repo is read.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../src/render/bits.js";
-import { PhotoError, photoToFrame, type PhotoOptions } from "../src/render/photo.js";
+import { PhotoError, photoToFrame, quantize16, type PhotoOptions } from "../src/render/photo.js";
 
 const PIXELS = CANVAS_WIDTH * CANVAS_HEIGHT;
 // 判黑白的分界；测试只关心纯黑/纯白，边缘抗锯齿不算在内。
@@ -141,4 +141,27 @@ test("端到端：photoToFrame → grayTo1bpp 恰 104576 字节", async () => {
   const bits = grayTo1bpp(gray);
   assert.equal(bits.length, Math.ceil(CANVAS_WIDTH / 8) * CANVAS_HEIGHT);
   assert.equal(bits.length, 104576);
+});
+
+test("quantize16：落 17 的倍数，0→0、255→255、128→136", () => {
+  const input = new Uint8Array(256);
+  for (let value = 0; value < 256; value += 1) input[value] = value;
+  const levels = quantize16(input);
+
+  assert.equal(levels.length, input.length);
+  for (let value = 0; value < 256; value += 1) {
+    assert.equal(levels[value]! % 17, 0, `${value} 量化成 ${levels[value]}，不是 17 的倍数`);
+  }
+  assert.equal(levels[0], 0);
+  assert.equal(levels[255], 255);
+  assert.equal(levels[128], 136);
+});
+
+test("quantize16 的帧与 photoToFrame 同尺寸，可直接交给 frameToPng", async () => {
+  const gray = await frame(solid(200, 200, "#808080"));
+  const levels = quantize16(gray);
+  assert.equal(levels.length, PIXELS);
+  for (let index = 0; index < levels.length; index += 1) {
+    assert.equal(levels[index]! % 17, 0, `第 ${index} 个像素不是 17 的倍数 / pixel ${index} is off the grid`);
+  }
 });
