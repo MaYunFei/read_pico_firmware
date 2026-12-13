@@ -144,6 +144,12 @@ typedef struct {
     /// Optional: called after a font lands on the card (in the HTTP task; `name` is the
     /// decoded file name), so the page can rescan fonts.
     void (*on_font_stored)(const char* name);
+    /// 可选：远程切朝向。`gear` 已去首尾空白并规整为 "portrait" / "landscape" / "auto"
+    /// 三者之一，只在此次调用期间有效。实现**不得**碰显示或写 NVS，只登记目标档。
+    /// Optional: remote orientation change. `gear` is already trimmed and normalised to one of
+    /// "portrait" / "landscape" / "auto" and is valid only during the call. The implementation
+    /// must not touch the display or write NVS; it only records the target gear.
+    void (*set_orientation)(const char* gear, void* ctx);
 } read_pico_canvas_cfg_t;
 
 typedef struct {

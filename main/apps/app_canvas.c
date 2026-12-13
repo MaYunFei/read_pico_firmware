@@ -315,6 +315,9 @@ static bool s_frame_land;
 // 页内三档：竖 / 横 / 自动，掉电保留。
 // The page's three gears: portrait, landscape, auto; kept across power loss.
 static app_canvas_orient_t s_gear = APP_CANVAS_ORIENT_PORTRAIT;
+// 远程切朝向导流：HTTP 任务只登记目标档（-1 为无请求），主循环下一轮 tick 应用。
+// Remote gear requests: the HTTP task only records the target (-1 for none); the next tick applies it.
+static volatile int s_gear_request = -1;
 static bool s_sensor_armed;
 static sc7a20h_orient_t s_auto_seen = SC7A20H_ORIENT_UNKNOWN;
 static int64_t s_auto_since_ms;
@@ -789,6 +792,16 @@ static void canvas_font_stored(const char* name) {
     ESP_LOGI(TAG, "font stored %s", name != NULL ? name : "");
 }
 
+// HTTP 任务里只登记档位：不碰显示、不写 NVS、不重排。应用留给 canvas_tick_impl。
+// The HTTP task only records the gear: no display, no NVS, no re-layout. canvas_tick_impl applies it.
+static void canvas_set_orientation(const char* gear, void* ctx) {
+    (void)ctx;
+    if (gear == NULL) return;
+    if (strcmp(gear, "portrait") == 0) s_gear_request = APP_CANVAS_ORIENT_PORTRAIT;
+    else if (strcmp(gear, "landscape") == 0) s_gear_request = APP_CANVAS_ORIENT_LANDSCAPE;
+    else if (strcmp(gear, "auto") == 0) s_gear_request = APP_CANVAS_ORIENT_AUTO;
+}
+
 static esp_err_t start_service(read_pico_net_mode_t mode) {
     read_pico_canvas_stop();
     read_pico_canvas_cfg_t cfg = {
@@ -802,6 +815,7 @@ static esp_err_t start_service(read_pico_net_mode_t mode) {
         .orientation = canvas_orientation,
         .screen = canvas_screen_buffer,
         .on_font_stored = canvas_font_stored,
+        .set_orientation = canvas_set_orientation,
     };
     esp_err_t err = read_pico_canvas_start(&cfg);
     s_mode = mode;
@@ -2390,10 +2404,9 @@ static app_redraw_t orientation_tick(app_ctx_t* ctx) {
     return present_orientation_change(ctx);
 }
 
-// 页内朝向三档循环：竖 → 横 → 自动，持久化后整屏 GC16 重画。
-// Cycle the three in-page gears: portrait, landscape, auto; persist, then repaint with a full GC16.
-static app_redraw_t cycle_orientation(app_ctx_t* ctx) {
-    const app_canvas_orient_t next = (app_canvas_orient_t)(((int)s_gear + 1) % 3);
+// 把档位写下去并整屏 GC16 重画；页内按钮与远程请求走同一条路。
+// Commit the gear and repaint with a full GC16; the in-page button and a remote request share it.
+static app_redraw_t apply_orientation(app_ctx_t* ctx, app_canvas_orient_t next) {
     s_gear = next;
     app_settings_set_canvas_orient(next);
     orient_arm(ctx, next == APP_CANVAS_ORIENT_AUTO);
@@ -2410,6 +2423,12 @@ static app_redraw_t cycle_orientation(app_ctx_t* ctx) {
     ESP_LOGI(TAG, "orientation gear -> %s", next == APP_CANVAS_ORIENT_AUTO ? "auto"
              : next == APP_CANVAS_ORIENT_LANDSCAPE ? "landscape" : "portrait");
     return present_orientation_change(ctx);
+}
+
+// 页内朝向三档循环：竖 → 横 → 自动，持久化后整屏 GC16 重画。
+// Cycle the three in-page gears: portrait, landscape, auto; persist, then repaint with a full GC16.
+static app_redraw_t cycle_orientation(app_ctx_t* ctx) {
+    return apply_orientation(ctx, (app_canvas_orient_t)(((int)s_gear + 1) % 3));
 }
 
 // 省电档判定：插电、超阈值、且停在画布模式时才降档；其它一切情况立即回落。
@@ -2430,6 +2449,15 @@ static void eco_tick(app_ctx_t* ctx) {
 }
 
 static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
+    // 远程请求的档位先应用；与页内按钮同档时什么都不做，避免白刷一次整屏。
+    // Apply a remotely requested gear first; the same gear as now does nothing, sparing a full repaint.
+    const int requested = s_gear_request;
+    if (requested >= 0) {
+        s_gear_request = -1;
+        if ((app_canvas_orient_t)requested == s_gear) return APP_REDRAW_NONE;
+        return apply_orientation(ctx, (app_canvas_orient_t)requested);
+    }
+
     // 自动档先看朝向；换向时它自己刷完并结束本轮。
     // Auto gear checks the orientation first; a turn presents itself and ends this tick.
     const app_redraw_t turned = orientation_tick(ctx);

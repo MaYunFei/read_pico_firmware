@@ -396,6 +396,52 @@ static esp_err_t screen_handler(httpd_req_t* req) {
     return err;
 }
 
+// 远程切朝向：只校验正文并登记目标档，应用留给画布页下一轮 tick，所以 200 仅表示受理。
+// Remote gear: validate the body and record the target only; the page's next tick applies it,
+// so a 200 means accepted and nothing more.
+static esp_err_t orientation_handler(httpd_req_t* req) {
+    if (!s_cfg.set_orientation) return send_error(req, "404 Not Found");
+    if (req->content_len == 0 || req->content_len >= 16) {
+        return send_error(req, "422 Unprocessable Content");
+    }
+
+    char body[16] = {0};
+    size_t got = 0;
+    while (got < req->content_len) {
+        int n = httpd_req_recv(req, body + got, req->content_len - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) return send_error(req, "408 Request Timeout");
+        got += (size_t)n;
+    }
+    body[got] = '\0';
+
+    // 去首尾空白：`echo landscape | curl --data-binary @-` 会带上那个换行。
+    // Trim both ends: `echo landscape | curl --data-binary @-` carries the trailing newline.
+    char* start = body;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n') ++start;
+    size_t end = strlen(start);
+    while (end > 0 && (start[end - 1] == ' ' || start[end - 1] == '\t' ||
+                       start[end - 1] == '\r' || start[end - 1] == '\n')) {
+        start[--end] = '\0';
+    }
+
+    const char* gear = NULL;
+    if (strcasecmp(start, "portrait") == 0) {
+        gear = "portrait";
+    } else if (strcasecmp(start, "landscape") == 0) {
+        gear = "landscape";
+    } else if (strcasecmp(start, "auto") == 0) {
+        gear = "auto";
+    }
+    if (gear == NULL) return send_error(req, "422 Unprocessable Content");
+
+    s_cfg.set_orientation(gear, s_cfg.sink_ctx);
+    char reply[32];
+    snprintf(reply, sizeof(reply), "ok %s\n", gear);
+    reason_text(req, "200 OK");
+    return httpd_resp_sendstr(req, reply);
+}
+
 // 字体入库：路由与校验都在 read_pico_font_store，这里只转交请求，落盘后通知页面。
 // Font intake: the route and its checks live in read_pico_font_store; this only forwards
 // the request and tells the page once a font has landed.
@@ -608,6 +654,7 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
         { .uri = "/image", .method = HTTP_POST, .handler = image_handler },
         { .uri = "/state", .method = HTTP_GET, .handler = state_handler },
         { .uri = "/screen", .method = HTTP_GET, .handler = screen_handler },
+        { .uri = "/orientation", .method = HTTP_PUT, .handler = orientation_handler },
         { .uri = "/fonts", .method = HTTP_PUT, .handler = font_handler },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {

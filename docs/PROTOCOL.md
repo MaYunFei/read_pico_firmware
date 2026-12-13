@@ -353,11 +353,56 @@ nothing on screen changes.
 传输量约 104 KB（152 × 684）。分块发送，客户端按 chunked 收齐即可。
 Roughly 104 KB (152 × 684), sent chunked; just read the body to the end.
 
+> 浏览器不要直接跨域取这个地址：取回的是裸 1bpp，浏览器不能当图片解码。网页走服务端
+> `GET /api/device/screen.png`，由它转成 8 位灰度 PNG。
+> A browser must not fetch this cross-origin: the body is bare 1bpp, which no browser decodes as an image.
+> The page goes through the server's `GET /api/device/screen.png`, which converts it to an 8-bit gray PNG.
+
 | 状态 / Status | 含义 / Meaning |
 | --- | --- |
 | `200` | 有帧 / a frame is available |
 | `404` | 本页不提供该接口 / this page offers no such endpoint |
 | `503` | 帧还拿不到（刚进页、或内存不足）/ the frame is not ready yet (just entered the page, or out of memory) |
+
+---
+
+## 4.6 远程切朝向 / Remote orientation gear
+
+```
+PUT /orientation
+```
+
+远程切画布页的朝向档，等价于在设备上按一次那个朝向按钮，只是直接指定档位而不是循环。写 NVS（掉电保留），
+但**实际应用发生在画布页下一轮 tick**——所以 `200` 只表示受理，要确认结果须重读 `/state` 的
+`orientation`（或直接取 `/screen`）。
+Changes the Canvas page's orientation gear remotely, exactly like pressing the in-page button once, except
+that the target gear is named outright. It is stored in NVS (kept across power loss) and applied on the
+page's **next tick**, so a `200` only means accepted: re-read `orientation` from `/state`, or fetch
+`/screen`, to confirm.
+
+| 项 / Item | 值 / Value |
+| --- | --- |
+| 正文 / Body | 纯文本；去首尾空白、忽略大小写后须是 `portrait` / `landscape` / `auto` 之一，不超过 15 字节 / plain text; trimmed and case-insensitive it must be exactly one of `portrait` / `landscape` / `auto`, at most 15 bytes |
+| 响应体 / Response | `ok <gear>\n`，例如 `ok landscape` / `ok <gear>\n`, e.g. `ok landscape` |
+| 生效范围 / Scope | 只画布页；菜单、锁屏与其他页永远竖屏 / the Canvas page only; menus, the lock face and other pages stay portrait |
+
+| 状态 / Status | 含义 / Meaning |
+| --- | --- |
+| `200` | 已受理（尚未应用）/ accepted, not applied yet |
+| `400` | 正文读不全 / the body could not be read |
+| `404` | 本页不提供该接口 / this page offers no such endpoint |
+| `408` | 正文没收满（socket 超时或对端断了）/ the body did not arrive in full (socket timeout or peer closed) |
+| `422` | 正文不是三档之一，或超过 15 字节 / the body is not one of the three gears, or longer than 15 bytes |
+
+`auto` 交给加速度计（与页内按钮一致），此后 `/state` 的 `orientation` 报当前实际朝向，设备可能自行换向。
+手动档（`portrait` / `landscape`）钉住朝向，另一种尺寸的 `POST /image` 仍按 `400` 拒绝（见第 3 节）。
+`auto` hands over to the accelerometer, as the in-page button does; after that `/state` reports the actual
+orientation and the device may turn by itself. A manual gear pins it, and a `POST /image` of the other size
+is still refused with `400` (section 3).
+
+> 安全：设备 HTTP 无鉴权、明文，本接口是设备第一个写自身设置的接口，只在内网用。
+> Security: device HTTP is unauthenticated and plaintext, and this is the device's first endpoint that
+> writes its own settings. Use it on the LAN only.
 
 ---
 
