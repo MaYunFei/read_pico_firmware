@@ -295,6 +295,11 @@ body {
 .preview[data-orientation="landscape"] {
   aspect-ratio: 1216 / 684;
 }
+/* 横版看板宽 1216，420 px 装不下细节：横版按容器放宽，竖版不动。 */
+/* The landscape board is 1216 wide and 420 px loses detail, so landscape grows with the column. */
+.preview[data-orientation="landscape"] {
+  max-width: min(100%, 760px);
+}
 
 /* 窄屏给预览封顶：按 684 × 1216 走宽度会把预览撑得太高，改成按高度封顶。
    Cap the preview on a narrow screen: following the 684 × 1216 width makes it far too tall, so it is

@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：clock.ts 的宿主测试：帧尺寸、左栏结构（含设备时钟矩形留白）、设备端时钟矩形、
- * 天气缺失、时区、天气图标的矢量落墨，以及本卡新增的今日任务筛选、名言按日轮换与右栏绘制。
- * 不联网，全部在进程内画。
+ * 天气缺失、时区、天气图标的矢量落墨，以及本卡新增的今日任务筛选、名言按日轮换、右栏绘制
+ * 与折行避头。不联网，全部在进程内画。
  *
  * English: Host tests for clock.ts: frame size, left-column structure (including the blanked
  * device clock rectangle), the device clock rect, missing weather, the time zone, the vector ink of
- * the weather icons, and this task's additions — today's task filter, the daily quote rotation and
- * the right column's painting. No network, everything is painted in-process.
+ * the weather icons, and this task's additions — today's task filter, the daily quote rotation,
+ * the right column's painting and the line-start prohibition when wrapping. No network, everything
+ * is painted in-process.
  */
 
 import test from "node:test";
@@ -21,6 +22,7 @@ import {
   clockDateText,
   clockTimeText,
   paintClockBoard,
+  shiftBreak,
   todayPlan,
   type ClockBoardInput,
   type ClockTask,
@@ -483,4 +485,34 @@ test("右栏：3 条任务 + 2 条溢出时多出「还有 2 项」那一行", (
   assert.ok(lastFive[0] > lastThree[0], "溢出那一行应画在任务行下面 / the overflow line sits below the rows");
   assert.ok(rowInk(five, lastFive[0], CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft) > 0);
   assertRightColumnInside(five);
+});
+
+/* ---- 折行避头 / Line-start prohibition ---- */
+
+test("避头：断点落在标点前时把它留在上一行", () => {
+  const chars = Array.from("学而不思则罔，思而不学则殆。");
+  const pause = chars.indexOf("，");
+  assert.equal(shiftBreak(chars, pause), pause + 1, "逗号不该落到下一行行首 / a comma never opens a line");
+  const full = chars.indexOf("。");
+  assert.equal(shiftBreak(chars, full), full + 1, "句号不该落到下一行行首 / a full stop never opens a line");
+});
+
+test("避头：连续两个禁则字符一起留在上一行", () => {
+  const chars = Array.from("所见即所得。）");
+  const at = chars.length - 2;
+  assert.equal(chars[at], "。");
+  assert.equal(shiftBreak(chars, at), at + 2, "。」要一起留在上一行 / both marks stay on the previous line");
+});
+
+test("避头：最多右移两次，三个连排标点不会整段搬走", () => {
+  const chars = Array.from("？！」后");
+  assert.equal(shiftBreak(chars, 0), 2, "最多右移两次 / at most two shifts");
+});
+
+test("避头：断点在行尾、普通字或英文空格前时原样返回", () => {
+  const chars = Array.from("今天没有到期的事");
+  assert.equal(shiftBreak(chars, chars.length), chars.length, "断点在行尾原样返回 / an end-of-line break stays put");
+  assert.equal(shiftBreak(chars, 2), 2, "普通字不打乱断点 / an ordinary character keeps the break");
+  const ascii = Array.from("Read Pico is here");
+  assert.equal(shiftBreak(ascii, 4), 4, "英文空格断行不回归 / a break at a space is unchanged");
 });

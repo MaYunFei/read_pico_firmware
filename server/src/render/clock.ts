@@ -159,6 +159,21 @@ function shade(value: number): string {
 
 /* ---- 字体与绘制原语 / Fonts and painting ---- */
 
+// 中文避头：标点不放行首。/ Chinese line-start prohibition: these never open a line.
+const NO_LINE_START = "。，、；：？！）》」』】·…—";
+
+// 断点后若紧跟禁则字符，右移一位把它留在上一行（最多两次）。
+// If the break lands right before a prohibited character, shift it one char right (twice at most).
+export function shiftBreak(chars: readonly string[], breakAt: number): number {
+  let at = breakAt;
+  for (let step = 0; step < 2; step += 1) {
+    const next = chars[at];
+    if (next === undefined || !NO_LINE_START.includes(next)) break;
+    at += 1;
+  }
+  return at;
+}
+
 // 一份字体家族的字体、度量与绘制；本帧只有一个档位，所以没有 scale 参数。
 // Fonts, metrics and painting for one family; this frame has one type scale, so there is no scale.
 class Painter {
@@ -288,10 +303,19 @@ class Painter {
       for (let index = 0; index < chars.length; index += 1) {
         if (used + widths[index]! > maxWidth && index > start) {
           const breakAt = lastSpace > start ? lastSpace : index;
-          result.push(chars.slice(start, breakAt).join("").trimEnd());
-          start = lastSpace > start ? breakAt + 1 : breakAt;
+          // 断点落在禁则字符前就右移，把这个标点留在上一行。
+          // A break landing before a prohibited mark shifts right, keeping the mark on the previous line.
+          const cut = shiftBreak(chars, breakAt);
+          result.push(chars.slice(start, cut).join("").trimEnd());
+          start = lastSpace > start ? breakAt + 1 : cut;
           used = 0;
           lastSpace = -1;
+          // 右移带走的字符已经落在上一行，下一轮从它之后继续，别再累加它们。
+          // The characters the shift took are already on the previous line; resume after them.
+          if (cut > index) {
+            index = cut - 1;
+            continue;
+          }
           for (let replay = start; replay < index; replay += 1) used += widths[replay]!;
         }
         used += widths[index]!;
