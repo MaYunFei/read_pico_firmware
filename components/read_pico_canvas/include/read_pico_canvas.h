@@ -134,6 +134,12 @@ typedef struct {
     /// Optional: return `"portrait"` or `"landscape"` and set *fixed when a manual gear pins it.
     /// GET /state reports it; while fixed, a frame of the other orientation is refused with 400.
     const char* (*orientation)(bool* fixed, void* ctx);
+    /// 可选：返回当前**物理** framebuffer（4bpp，面板宽 × 高，偶数 x 在低半字节）与尺寸。
+    /// 返回 NULL 表示这一帧还拿不到，`/screen` 回 503。为空表示本页不支持 `/screen`。
+    /// Optional: the physical framebuffer (4bpp, panel width x height, even x in the low nibble)
+    /// plus its size. NULL means the frame is not available yet and `/screen` answers 503; absent
+    /// means this page offers no `/screen`.
+    const uint8_t* (*screen)(int* width, int* height, void* ctx);
     /// 可选：字体写进卡后调用（HTTP 任务内，`name` 为已解码的文件名）。页面据此重扫字体。
     /// Optional: called after a font lands on the card (in the HTTP task; `name` is the
     /// decoded file name), so the page can rescan fonts.

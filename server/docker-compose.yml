@@ -6,11 +6,15 @@
 # English: `docker compose up -d --build` starts the push service. Only the host `./data` is
 #   mounted; the source tree is not.
 #
-# 冻结：必须是 host 网络（容器要解析设备 mDNS 名 readpico.local，bridge 不转多播），
-#   且 READPICO_PASSWORD 无值时启动必须失败，不许悄悄退化成「只允许本机」。
-# Frozen: it must use the host network (the container resolves the device mDNS name
-#   readpico.local, and bridge forwards no multicast), and a missing READPICO_PASSWORD must fail the
-#   start instead of silently degrading to loopback-only.
+# 冻结：必须是 host 网络（容器要解析设备 mDNS 名 readpico.local，bridge 不转多播）。
+#   口令可以为空（2026-12-13 起）：空口令时服务只放行回环地址；只有显式设了
+#   READPICO_TRUST_LAN=1 才额外放行私有网段，且任何带反代头的请求一律拒绝，公网地址一律拒绝。
+#   要恢复「必须带口令」：把这一行改回 ${READPICO_PASSWORD:?...}，并在 .env 里填回口令。
+# Frozen: the host network is required (the container resolves the device mDNS name readpico.local
+#   and bridge forwards no multicast). The password may be empty since 2026-12-13: with an empty one
+#   the service only lets loopback through; READPICO_TRUST_LAN=1 additionally allows private ranges,
+#   while anything carrying a proxy header or coming from a public address is refused. To require a
+#   password again, restore ${READPICO_PASSWORD:?...} and put the password back into .env.
 
 services:
   readpico:
@@ -25,9 +29,13 @@ services:
     environment:
       READPICO_PORT: "8080"
       READPICO_CONFIG: /app/data/config.json
-      # 没有值时 compose 直接拒启，避免悄悄退化成「只允许本机」。
-      # Without a value compose refuses to start, so it never silently degrades to loopback-only.
-      READPICO_PASSWORD: ${READPICO_PASSWORD:?set it in .env}
+      # 允许为空：空口令时服务只放行本机，只有 READPICO_TRUST_LAN=1 才额外放行私有网段。
+      # May be empty: an empty password only lets this machine through, and READPICO_TRUST_LAN=1
+      # additionally allows private ranges.
+      READPICO_PASSWORD: ${READPICO_PASSWORD:-}
+      # 空口令时放行私有网段的开关键，默认关闭。
+      # The switch for allowing private ranges while no password is set; off by default.
+      READPICO_TRUST_LAN: ${READPICO_TRUST_LAN:-}
       # READPICO_FONT: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
     volumes:
       # 宿主目录要先建好并交给 uid 1000：sudo mkdir -p data && sudo chown -R 1000:1000 data

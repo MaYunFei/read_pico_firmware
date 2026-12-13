@@ -18,6 +18,7 @@
 import type { FastifyInstance } from "fastify";
 
 import { loadConfig } from "../app/config.js";
+import type { AuthOptions } from "./auth.js";
 import { authFromEnv } from "./auth.js";
 import { buildApp } from "./routes.js";
 
@@ -40,10 +41,12 @@ function portFromEnv(env: NodeJS.ProcessEnv): number {
   return port;
 }
 
-// 明文 HTTP + Basic，只有口令一种门槛。
-// Plain HTTP with Basic, where the password is the only gate.
-function authLabel(password: string | null): string {
-  return password === null ? "localhost-only" : "basic";
+// 启动日志里的 auth 标签：有口令 = basic；没口令但放行了局域网 = lan；只放行本机 = localhost-only。
+// The auth label in the startup line: basic with a password, lan when the private range passes
+// without one, localhost-only when nothing else does.
+function authLabel(auth: AuthOptions): string {
+  if (auth.password !== null) return "basic";
+  return auth.trustLan ? "lan" : "localhost-only";
 }
 
 async function main(): Promise<void> {
@@ -64,7 +67,7 @@ async function main(): Promise<void> {
 
   console.log(
     `listen ${LISTEN_HOST}:${port}, device ${config.device.host}:${config.device.port}, ` +
-      `every ${config.push.intervalMs} ms, auth ${authLabel(auth.password)}`,
+      `every ${config.push.intervalMs} ms, auth ${authLabel(auth)}`,
   );
 
   process.once("SIGINT", () => void shutdown(app, "SIGINT"));

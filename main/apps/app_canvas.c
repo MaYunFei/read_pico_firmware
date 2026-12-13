@@ -147,6 +147,9 @@ static bool s_has_saved_frame;
 static read_pico_net_mode_t s_mode = READ_PICO_NET_MODE_STA;
 static esp_err_t s_start_error;
 static read_pico_canvas_status_t s_status;
+// 画布页拿到的 framebuffer 指针，供 GET /screen 读；进页第一次 render 时记下。
+// The framebuffer the page was handed, read by GET /screen; recorded on the first render.
+static uint8_t* s_screen_fb;
 static int64_t s_poll_ms;
 // 充电态的独立低频轮询时刻，与状态轮询分开。
 // Own low-rate poll stamp for the charge state, kept apart from the status poll.
@@ -739,6 +742,15 @@ static const char* canvas_orientation(bool* fixed, void* ctx) {
     return s_land ? "landscape" : "portrait";
 }
 
+// GET /screen 的取帧回调：不复制、不加锁，只把指针与面板尺寸交出去。
+// The frame callback for GET /screen: no copy and no lock, just the pointer and the panel size.
+static const uint8_t* canvas_screen_buffer(int* width, int* height, void* ctx) {
+    (void)ctx;
+    if (width) *width = epd_width();
+    if (height) *height = epd_height();
+    return s_screen_fb;
+}
+
 // 充电态用配套端可读的英文 token；与 docs/PROTOCOL.md 的 /state 表一致。
 // Charge states get tokens the companion can read; they match the /state table in docs/PROTOCOL.md.
 static const char* canvas_charge_token(uint8_t state) {
@@ -788,6 +800,7 @@ static esp_err_t start_service(read_pico_net_mode_t mode) {
         .clock_font = canvas_clock_font_state,
         .power_state = canvas_power_state,
         .orientation = canvas_orientation,
+        .screen = canvas_screen_buffer,
         .on_font_stored = canvas_font_stored,
     };
     esp_err_t err = read_pico_canvas_start(&cfg);
@@ -1250,6 +1263,7 @@ static void draw_password(uint8_t* fb) {
 
 static void canvas_render(app_ctx_t* ctx, uint8_t* fb) {
     (void)ctx;
+    s_screen_fb = fb;
     if (s_view == CANVAS_NETWORKS) {
         draw_networks(fb);
         return;

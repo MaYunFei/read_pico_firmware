@@ -339,6 +339,54 @@ static esp_err_t state_handler(httpd_req_t* req) {
     return err;
 }
 
+// 把物理 framebuffer（4bpp）压成 1bpp：MSB 先、1 = 白、每行末尾补零，与 POST /image 的 1bpp 同构。
+// Packs the physical framebuffer (4bpp) into 1bpp: MSB first, 1 = white, rows zero-padded, the same
+// layout POST /image takes.
+static esp_err_t screen_handler(httpd_req_t* req) {
+    if (!s_cfg.screen) return send_error(req, "404 Not Found");
+    int w = 0;
+    int h = 0;
+    const uint8_t* fb = s_cfg.screen(&w, &h, s_cfg.sink_ctx);
+    if (!fb || w <= 0 || h <= 0) return send_error(req, "503 Service Unavailable");
+
+    const size_t stride = ((size_t)w + 7) / 8;
+    const size_t bytes = stride * (size_t)h;
+    uint8_t* out = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) return send_error(req, "503 Service Unavailable");
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = out + (size_t)y * stride;
+        memset(row, 0, stride);
+        const uint8_t* src = fb + (size_t)y * (size_t)w / 2;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t packed = src[x / 2];
+            const uint8_t nibble = (x & 1) ? (uint8_t)(packed >> 4) : (uint8_t)(packed & 0x0F);
+            if (nibble >= 8) row[x / 8] |= (uint8_t)(0x80u >> (x & 7));
+        }
+    }
+
+    char value[16];
+    snprintf(value, sizeof(value), "%d", w);
+    httpd_resp_set_hdr(req, "X-Screen-Width", value);
+    snprintf(value, sizeof(value), "%d", h);
+    httpd_resp_set_hdr(req, "X-Screen-Height", value);
+    bool fixed = false;
+    const char* orient = s_cfg.orientation ? s_cfg.orientation(&fixed, s_cfg.sink_ctx) : NULL;
+    httpd_resp_set_hdr(req, "X-Screen-Orientation", orient ? orient : "portrait");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, "image/x-readpico-1bpp");
+
+    esp_err_t err = ESP_OK;
+    for (size_t sent = 0; sent < bytes && err == ESP_OK;) {
+        const size_t chunk = (bytes - sent) > 16384 ? 16384 : (bytes - sent);
+        err = httpd_resp_send_chunk(req, (const char*)out + sent, (ssize_t)chunk);
+        sent += chunk;
+    }
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    free(out);
+    return err;
+}
+
 // 字体入库：路由与校验都在 read_pico_font_store，这里只转交请求，落盘后通知页面。
 // Font intake: the route and its checks live in read_pico_font_store; this only forwards
 // the request and tells the page once a font has landed.
@@ -547,6 +595,7 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
     const httpd_uri_t routes[] = {
         { .uri = "/image", .method = HTTP_POST, .handler = image_handler },
         { .uri = "/state", .method = HTTP_GET, .handler = state_handler },
+        { .uri = "/screen", .method = HTTP_GET, .handler = screen_handler },
         { .uri = "/fonts", .method = HTTP_PUT, .handler = font_handler },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
