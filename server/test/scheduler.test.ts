@@ -17,18 +17,23 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 
 import type { AppConfig } from "../src/app/config.js";
-import { defaultConfig } from "../src/app/config.js";
+import { defaultConfig, saveConfig } from "../src/app/config.js";
 import type { PushGate, RunDeps, RunOutcome } from "../src/app/scheduler.js";
 import { createScheduler, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
 import type { ClockWeather } from "../src/render/clock.js";
 import { CLOCK_BOARD, clockBoardRect, paintClockBoard, todayPlan } from "../src/render/clock.js";
+import { almanacFor, almanacSegments } from "../src/render/lunar.js";
 import { PaintError } from "../src/render/paint.js";
 import { quoteOfDay } from "../src/render/quotes.js";
+import { buildApp } from "../src/server/routes.js";
 import { DEFAULT_CITY, type WeatherCity } from "../src/weather.js";
 
 // 一次推送的入参，测试用它数调用次数并核对传下去的 persist / minIntervalMs。
@@ -584,4 +589,208 @@ test("指纹门控：推失败不记账，下一拍再推同一份内容", async
   clock.value += 60_000;
   assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 1 });
   assert.equal(calls.length, 2);
+});
+
+/* ---- 农历行 / The almanac line ---- */
+
+// 一天。/ One day.
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// 农历带的高度：从时钟矩形底往下取这么高，足够罩住整行字。
+// The almanac band's height, measured down from the clock rectangle's bottom: enough for the line.
+const ALMANAC_BAND_HEIGHT = 60;
+
+// 跨日两拍用的固定名言：名言按天换，锁住它才能保证「其余不变」。
+// The fixed quote for the two-tick day-boundary case: quotes change per day, so pin it to keep
+// everything but the date equal.
+const FIXED_QUOTE = { text: "慢慢来，比较快", author: "手写" };
+
+// 解一帧 PNG 成 RGBA 像素，供截带与逐像素比对用。
+// Decode one frame PNG into RGBA pixels for band and per-pixel comparisons.
+async function pixelsOf(bytes: Uint8Array): Promise<Uint8ClampedArray> {
+  const image = await loadImage(Buffer.from(bytes));
+  const canvas = createCanvas(CLOCK_BOARD.width, CLOCK_BOARD.height);
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0);
+  return context.getImageData(0, 0, CLOCK_BOARD.width, CLOCK_BOARD.height).data;
+}
+
+// 一块矩形里最暗的通道值；255 表示整块全白。/ The darkest channel value in a rectangle; 255 is all white.
+function darkestIn(data: Uint8ClampedArray, x: number, y: number, width: number, height: number): number {
+  let darkest = 255;
+  for (let row = y; row < y + height; row += 1) {
+    for (let column = x; column < x + width; column += 1) {
+      const at = (row * CLOCK_BOARD.width + column) * 4;
+      darkest = Math.min(darkest, data[at]!, data[at + 1]!, data[at + 2]!, data[at + 3]!);
+    }
+  }
+  return darkest;
+}
+
+test("农历行：跨日帧变了，第二拍照推", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+  rig.config.clock.quote = FIXED_QUOTE;
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  const firstFingerprint = gate.fingerprint;
+  rig.clock.value += DAY_MS;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+
+  // 证明变化来自农历那一行：帧字节与指纹都变了，不是 6 h 兜底在顶。
+  // Prove the change comes from the lunar line: both the frame bytes and the fingerprint move,
+  // so it is not the six-hour backstop pushing.
+  const before = (rig.calls[0]!.pages[0] as PushFrame).bytes;
+  const after = (rig.calls[1]!.pages[0] as PushFrame).bytes;
+  assert.notDeepEqual([...after], [...before]);
+  assert.notEqual(gate.fingerprint, firstFingerprint);
+});
+
+test("农历行：同一天 60 s 后内容不变，不推", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+  rig.config.clock.quote = FIXED_QUOTE;
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
+  assert.equal(rig.calls.length, 1);
+  assert.equal(rig.probes(), 1);
+});
+
+test("农历行：帧里左栏那块真有农历，去掉 almanac 就全白", async () => {
+  const config = testConfig({ source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => CLOCK_NOW,
+    weather: async () => FAKE_WEATHER,
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+
+  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  const bandTop = rect.y + rect.height;
+
+  // 推送帧：矩形下方那条带里有墨。/ The pushed frame carries ink in the band under the rectangle.
+  const painted = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
+  const darkest = darkestIn(painted, rect.x, bandTop, CLOCK_BOARD.leftWidth, ALMANAC_BAND_HEIGHT);
+  assert.ok(
+    darkest < 255,
+    `农历带里应该有字 / the almanac band should carry glyphs: darkest ${darkest}`,
+  );
+
+  // 同一份输入不传 almanac：那块全白，证明墨确实来自农历行。
+  // The same input without almanac leaves the band white, which proves the ink is the lunar line.
+  const bare = paintClockBoard(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  let bareDarkest = 255;
+  for (let row = bandTop; row < bandTop + ALMANAC_BAND_HEIGHT; row += 1) {
+    for (let column = rect.x; column < rect.x + CLOCK_BOARD.leftWidth; column += 1) {
+      bareDarkest = Math.min(bareDarkest, bare[row * CLOCK_BOARD.width + column]!);
+    }
+  }
+  assert.equal(bareDarkest, 255, `不带农历时那块应全白 / the band should be white without it: ${bareDarkest}`);
+});
+
+test("农历行：预览与推送帧除时钟矩形外逐字节相同", async () => {
+  const config = defaultConfig();
+  config.push.source = "clock";
+  config.clock.quote = FIXED_QUOTE;
+  const dir = await mkdtemp(join(tmpdir(), "readpico-almanac-"));
+  const configPath = join(dir, "dashboard.json");
+  await saveConfig(configPath, config);
+
+  const app = await buildApp({
+    configPath,
+    auth: { password: null, trustLocalhost: true, trustLan: false },
+    now: () => CLOCK_NOW,
+    weather: async () => FAKE_WEATHER,
+  });
+  try {
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 200);
+
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce({
+      config,
+      render: () => assert.fail("render 不该被调用 / render must not be called"),
+      push,
+      now: () => CLOCK_NOW,
+      weather: async () => FAKE_WEATHER,
+    });
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+
+    const previewPixels = await pixelsOf(new Uint8Array(preview.rawPayload));
+    const pushPixels = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
+    const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+
+    // 只有时钟矩形不同（预览画了时间，推送帧留白），矩形之外逐像素比。
+    // Only the clock rectangle differs (the preview paints the time, the pushed frame leaves it
+    // blank), so every pixel outside it has to match.
+    let compared = 0;
+    for (let row = 0; row < CLOCK_BOARD.height; row += 1) {
+      const insideRows = row >= rect.y && row < rect.y + rect.height;
+      for (let column = 0; column < CLOCK_BOARD.width; column += 1) {
+        const inside = insideRows && column >= rect.x && column < rect.x + rect.width;
+        if (inside) continue;
+        const at = (row * CLOCK_BOARD.width + column) * 4;
+        if (
+          previewPixels[at] !== pushPixels[at] ||
+          previewPixels[at + 1] !== pushPixels[at + 1] ||
+          previewPixels[at + 2] !== pushPixels[at + 2]
+        ) {
+          assert.fail(
+            `预览与推送帧在 (${column},${row}) 不同 / preview and push differ at ${column},${row}`,
+          );
+        }
+        compared += 1;
+      }
+    }
+    assert.ok(compared > 0, "矩形之外应当真的比过像素 / pixels outside the rectangle were compared");
+  } finally {
+    await app.close();
+  }
+});
+
+test("农历行：超出 1900–2100 时没有段可画，帧与不传 almanac 一致", async () => {
+  // 2101 年找一个农历、节日、节气、倒数都不命中的日子：段为空，框里什么都不画。
+  // A 2101 day that hits no lunar date, festival, term or countdown: the segments stay empty and
+  // nothing is painted.
+  let probe: { year: number; month: number; day: number } | null = null;
+  for (let month = 1; month <= 12 && probe === null; month += 1) {
+    for (let day = 1; day <= 28 && probe === null; day += 1) {
+      if (almanacSegments(almanacFor(2101, month, day)).length === 0) probe = { year: 2101, month, day };
+    }
+  }
+  assert.ok(probe !== null, "2101 年应存在一个没有农历文案的日子 / 2101 should have a day with no line");
+
+  const config = testConfig({ source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  const now = Date.UTC(probe!.year, probe!.month - 1, probe!.day, 3, 4, 5);
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => now,
+    weather: async () => FAKE_WEATHER,
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+
+  // 推送帧与「不传 almanac」的同一帧逐像素相同：没有可画的段，画面与之前一致。
+  // The pushed frame matches the same frame rendered without almanac pixel for pixel: nothing to
+  // paint, so the picture is what it was before.
+  const painted = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
+  const bare = paintClockBoard(clockInput(config, now, FAKE_WEATHER));
+  for (let row = 0; row < CLOCK_BOARD.height; row += 1) {
+    for (let column = 0; column < CLOCK_BOARD.width; column += 1) {
+      const at = (row * CLOCK_BOARD.width + column) * 4;
+      if (painted[at] !== bare[row * CLOCK_BOARD.width + column]!) {
+        assert.fail(`第 ${row} 行第 ${column} 列不同 / differs at ${column},${row}`);
+      }
+    }
+  }
 });

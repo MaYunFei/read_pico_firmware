@@ -33,6 +33,7 @@ import {
   todayPlan,
   type ClockWeather,
 } from "../render/clock.js";
+import { almanacFor, almanacSegments } from "../render/lunar.js";
 import { photoToFrame, quantize16 } from "../render/photo.js";
 import { quoteOfDay } from "../render/quotes.js";
 import { frameToPng } from "../server/preview.js";
@@ -43,6 +44,20 @@ import type { AppConfig } from "./config.js";
 const DEFAULT_TICK_MS = 15000;
 /// 时钟看板的时区，与 weather.ts 一致。/ The clock board's time zone, the same as weather.ts.
 const CLOCK_TZ = "Asia/Shanghai";
+
+// 东八区的日历日：农历与节日按日算，跨时区时不能拿 UTC 的日子。
+// The UTC+8 calendar day: the lunar line is per day, so UTC's day would be wrong.
+function clockDay(now: number): { year: number; month: number; day: number } {
+  const text = new Intl.DateTimeFormat("en-CA", {
+    timeZone: CLOCK_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(now));
+  const [year, month, day] = text.split("-").map((part) => Number(part));
+  return { year: year!, month: month!, day: day! };
+}
+
 /// 内容没变也至少这么久推一次：设备的 RTC 靠推送里的 utc 校准，太稀疏就会漂。
 /// Even unchanged content is pushed this often: the device's RTC is calibrated by the pushed utc.
 const CALIBRATE_MS = 6 * 60 * 60 * 1000;
@@ -175,7 +190,12 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   // The time and date are left to the device: the rect stays blank in the frame and its seven
   // geometry numbers plus the utc travel in X-Canvas-Clock. No font segment: the device uses the
   // reading font it already has.
-  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false };
+  // 农历行按东八区的那一天算；它变了帧字节就变，指纹门控因此在跨日那一拍自然推送。
+  // The lunar line follows the UTC+8 day; when it changes the frame bytes change, so the fingerprint
+  // gate pushes on the day boundary on its own.
+  const today = clockDay(now);
+  const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
+  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false, almanac };
   const rect = clockBoardRect(input);
   const clock = [
     rect.x,

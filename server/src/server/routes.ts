@@ -47,6 +47,7 @@ import type { TransferTarget } from "../device/transfer.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../render/bits.js";
 import { CLOCK_BOARD, paintClockBoard, todayPlan } from "../render/clock.js";
 import type { ClockWeather } from "../render/clock.js";
+import { almanacFor, almanacSegments } from "../render/lunar.js";
 import { PaintError, paintPages } from "../render/paint.js";
 import { PhotoError, photoToFrame, quantize16 } from "../render/photo.js";
 import type { PhotoFit } from "../render/photo.js";
@@ -76,6 +77,19 @@ const API_PREFIX = "/api";
 /// 时钟看板的时区，与 scheduler.ts / weather.ts 一致。
 /// The clock board's time zone, the same as scheduler.ts and weather.ts.
 const CLOCK_TZ = "Asia/Shanghai";
+
+// 东八区的日历日：农历与节日按日算，跨时区时不能拿 UTC 的日子。
+// The UTC+8 calendar day: the lunar line is per day, so UTC's day would be wrong.
+function clockDay(now: number): { year: number; month: number; day: number } {
+  const text = new Intl.DateTimeFormat("en-CA", {
+    timeZone: CLOCK_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(now));
+  const [year, month, day] = text.split("-").map((part) => Number(part));
+  return { year: year!, month: month!, day: day! };
+}
 
 /// 预览图路由：唯一的非 JSON 应答，`onSend` 要为它让路。
 /// The preview route: the one non-JSON answer, which `onSend` must let through.
@@ -492,9 +506,13 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       const weather = await getWeather(config.clock.city);
       const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
       const plan = todayPlan(config.dashboard.blocks, now, CLOCK_TZ);
+      // 农历行与调度器同一套算法，网页看到的就是推上去的那一行。
+      // The lunar line uses the same computation as the scheduler, so the page shows the pushed line.
+      const today = clockDay(now);
+      const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
       // 预览把时间画上（paintClock: true），推给设备的帧留白交给设备走时。
       // The preview paints the clock; the pushed frame leaves it blank for the device.
-      const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: true };
+      const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: true, almanac };
       let gray: Uint8Array;
       try {
         gray = paintClockBoard(input);
