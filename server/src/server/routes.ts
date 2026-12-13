@@ -2,7 +2,8 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：常驻服务的路由与服务装配：配置读写、手动推一拍、读设备状态、收照片与列照片、出预览图、
+ * 中文：常驻服务的路由与服务装配：配置读写、手动推一拍、读设备状态、代理设备画面与远程切朝向、
+ * 收照片与列照片、出预览图、
  * 书库（上传 / 列表 / 删除 / 同步到设备传书页）、托管网页壳，外加把渲染、推送、调度器接到一起。
  * 照片存进配置文件旁边的 `images/`，文件名是内容的 sha1 前缀，解码不过关的字节一个都不落盘；
  * 书存进旁边的 `books/`，名字清洗过、扩展名只认 `.txt` / `.epub`。除 `GET /api/health` 外每条
@@ -10,7 +11,7 @@
  * 碰网络（推送与状态走 device/client，书库同步走 device/transfer）。
  *
  * English: The resident service's routes and wiring: read/write the config, push once by hand,
- * read the device state, take in and list photos, paint the preview, keep the book library (upload,
+ * read the device state, proxy the device screen and set the gear remotely, take in and list photos, paint the preview, keep the book library (upload,
  * list, delete, sync to the device's Transfer page) and serve the page shell, plus hooking rendering,
  * pushing and the scheduler together. Photos land in `images/` beside the config file under the
  * content's sha1 prefix, and bytes no decoder accepts are never written at all; books land in
@@ -39,7 +40,7 @@ import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.
 import type { AppConfig } from "../app/config.js";
 import { createScheduler } from "../app/scheduler.js";
 import type { RunOutcome, Scheduler } from "../app/scheduler.js";
-import { pushPages, readState } from "../device/client.js";
+import { pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
 import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
@@ -54,6 +55,7 @@ import type { AuthOptions } from "./auth.js";
 import { quoteOfDay } from "../render/quotes.js";
 import { makeWeatherCache } from "../weather.js";
 import type { WeatherCity } from "../weather.js";
+import { encodeGrayPng } from "./pngGray.js";
 import { frameToPng } from "./preview.js";
 import type { PreviewMode } from "./preview.js";
 
@@ -78,6 +80,14 @@ const CLOCK_TZ = "Asia/Shanghai";
 /// 预览图路由：唯一的非 JSON 应答，`onSend` 要为它让路。
 /// The preview route: the one non-JSON answer, which `onSend` must let through.
 const PREVIEW_PATH = "/api/preview.png";
+
+/// 设备画面代理：第二条非 JSON 应答，`onSend` 同样要为它让路。
+/// The device-screen proxy: the second non-JSON answer, which `onSend` must let through too.
+const DEVICE_SCREEN_PATH = "/api/device/screen.png";
+
+/// 远程切朝向的路由；正文只有档位名，回读也不由它负责。
+/// The remote gear route; the body is the gear name alone and reading it back is not its job.
+const DEVICE_ORIENTATION_PATH = "/api/device/orientation";
 
 /// 收照片与列照片的两条路由。/ The two routes that take in and list photos.
 const IMAGE_PATH = "/api/image";
@@ -303,14 +313,14 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     scheduler.stop();
   });
 
-  // `/api` 的响应都是 JSON，统一在这里定内容类型，省得每条路由各写一遍。静态文件与 PNG 预览
-  // 自带正确的类型，在这里让路，否则 .css 会被标成 JSON。
+  // `/api` 的响应都是 JSON，统一在这里定内容类型，省得每条路由各写一遍。静态文件、PNG 预览与
+  // 设备画面代理自带正确的类型，在这里让路，否则 .css 会被标成 JSON。
   // Every `/api` response is JSON, so the content type is set once here instead of per route.
-  // Static files and the PNG preview carry their own type and are let through here, or a .css file
-  // would be labelled JSON.
+  // Static files, the PNG preview and the device-screen proxy carry their own type and are let
+  // through here, or a .css file would be labelled JSON.
   app.addHook("onSend", async (request, reply, payload) => {
     const path = pathOf(request.url);
-    if (!path.startsWith(API_PREFIX) || path === PREVIEW_PATH) return payload;
+    if (!path.startsWith(API_PREFIX) || path === PREVIEW_PATH || path === DEVICE_SCREEN_PATH) return payload;
     reply.header("content-type", "application/json; charset=utf-8");
     return payload;
   });
@@ -534,6 +544,54 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       lastOutcome,
       lastAttemptAt: scheduler.lastAttemptAt(),
     };
+  });
+
+  // 设备画面：把 `GET /screen` 的裸 1bpp 展开成 8 位灰度再编 PNG，供网页直接看图。服务端不缓存，
+  // 每请求读一次设备；不在画布页是 409，读不到或帧不对是 502。
+  // The device screen: the raw 1bpp of `GET /screen` expanded to 8-bit gray and encoded as PNG, so the
+  // page can show it. Nothing is cached — every request reads the device; off the Canvas page is 409,
+  // an unreachable device or a bad frame is 502.
+  app.get(DEVICE_SCREEN_PATH, async (_request, reply) => {
+    const screen = await readScreen(deviceTarget());
+    if (!screen.ok) {
+      const status = screen.reason === "not_canvas" ? 409 : 502;
+      return reply.code(status).send({ code: "device", message: screen.reason });
+    }
+    // 1bpp 展开成 8 位灰度：1 = 白 = 255，0 = 黑 = 0，与 /screen 的位序一致。
+    // Expand 1bpp into 8-bit gray: 1 = white = 255, 0 = black = 0, the same bit order as /screen.
+    const gray = new Uint8Array(screen.width * screen.height);
+    for (let i = 0; i < gray.length; i += 1) {
+      gray[i] = (screen.bits[i >> 3]! & (0x80 >> (i & 7))) !== 0 ? 255 : 0;
+    }
+    // 交给 reply 的必须是 Buffer：裸 `Uint8Array` 会被当成对象序列化成 JSON。
+    // What reply gets must be a Buffer: a bare `Uint8Array` would be serialised as a JSON object.
+    const png = Buffer.from(encodeGrayPng(gray, screen.width, screen.height));
+    return reply
+      .header("cache-control", "no-store")
+      .header("x-device-orientation", screen.orientation)
+      .type("image/png")
+      .send(png);
+  });
+
+  // 远程切朝向：正文是 `{ gear }`，转手给设备的 `PUT /orientation`。200 只表示设备受理，
+  // 不在这里回读 `/state` 当结果。
+  // Remote gear change: the body is `{ gear }`, handed to the device's `PUT /orientation`. A 200 only
+  // means the device accepted it, so `/state` is never read back here for the verdict.
+  app.put(DEVICE_ORIENTATION_PATH, async (request, reply) => {
+    const body: unknown = request.body;
+    const gear =
+      typeof body === "object" && body !== null && "gear" in body
+        ? (body as { gear?: unknown }).gear
+        : undefined;
+    if (gear !== "portrait" && gear !== "landscape" && gear !== "auto") {
+      return reply
+        .code(400)
+        .send({ code: "gear", message: "gear 只认 portrait / landscape / auto" });
+    }
+    const written = await writeOrientation(deviceTarget(), gear);
+    if (written.ok) return { ok: true, gear: written.gear };
+    const status = written.reason === "not_canvas" ? 409 : 502;
+    return reply.code(status).send({ code: "device", message: written.reason });
   });
 
   // 收一本书：名字先清洗再落盘，扩展名不是 `.txt` / `.epub` 就 415 且一个字节不写。同名同大小

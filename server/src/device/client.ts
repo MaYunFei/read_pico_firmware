@@ -2,14 +2,16 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：设备 HTTP 客户端——探活 `GET /state`，再把一组帧（1bpp 直传或 PNG）按 `POST /image` 整组推给设备。
+ * 中文：设备 HTTP 客户端——探活 `GET /state`，把一组帧（1bpp 直传或 PNG）按 `POST /image` 整组推给
+ * 设备，另读一次 `GET /screen` 的裸 1bpp 与远程切朝向的 `PUT /orientation`。
  * 网络与设备侧的失败都折成可判定的原因返回，不抛异常；只有调用方写错（例如传 0 页）才抛。
  * 不管调度、不重试、不打日志，何时再来由调用方决定。
  *
- * English: Device HTTP client: probes `GET /state`, then pushes a set of frames (1bpp direct or
- * PNG) to the device through `POST /image`. Network and device-side failures come back as a
- * decidable reason instead of an exception; only caller mistakes (0 pages, say) throw. No
- * scheduling, retry or logging — when to come back is the caller's decision.
+ * English: Device HTTP client: probes `GET /state`, pushes a set of frames (1bpp direct or PNG) to
+ * the device through `POST /image`, and also reads the raw 1bpp of `GET /screen` and sets the gear
+ * through `PUT /orientation`. Network and device-side failures come back as a decidable reason
+ * instead of an exception; only caller mistakes (0 pages, say) throw. No scheduling, retry or
+ * logging — when to come back is the caller's decision.
  *
  * 冻结：`X-Canvas-Persist: 1` 只在 `opts.persist === true` 时发，且只挂在整组最后一页；
  * 头名与取值取自 docs/PROTOCOL.md 第 3 节，不在此自行扩展。
@@ -154,6 +156,110 @@ export async function readState(
     chargeState: typeof state.charge_state === "string" ? state.charge_state : "",
     frames: typeof state.frames === "number" && Number.isFinite(state.frames) ? state.frames : 0,
   };
+}
+
+/// 远程可切的朝向档，取值与设备 `PUT /orientation` 的正文一致。
+/// The gears that can be set remotely, matching the body of the device's `PUT /orientation`.
+export type Gear = "portrait" | "landscape" | "auto";
+
+/// 设备当前物理帧：面板 1bpp（MSB 先、1 = 白、行尾补零）加尺寸与朝向提示。
+/// The device's current physical frame: panel 1bpp (MSB first, 1 = white, rows zero-padded),
+/// plus its size and orientation hint.
+export interface ScreenFrame {
+  /// 面板 1bpp 字节，MSB 先、1 = 白、行尾补零。/ The panel's 1bpp bytes, MSB first, 1 = white, rows zero-padded.
+  bits: Uint8Array;
+  /// 物理帧宽（像素）。/ The physical frame's width in pixels.
+  width: number;
+  /// 物理帧高（像素）。/ The physical frame's height in pixels.
+  height: number;
+  /// 设备报的朝向提示。/ The orientation hint the device reports.
+  orientation: "portrait" | "landscape";
+}
+
+/// 读设备画面的结果。/ Result of reading the device's screen.
+export type ScreenRead =
+  | ({ ok: true } & ScreenFrame)
+  | { ok: false; reason: "unreachable" | "not_canvas" | "bad_frame" };
+
+/// 远程切朝向的结果。/ Result of setting the gear remotely.
+export type GearWrite =
+  | { ok: true; gear: Gear }
+  | { ok: false; reason: "unreachable" | "not_canvas" | "rejected" };
+
+// 响应头里的尺寸必须是正整数；缺头、空串、非数字、0 与负数都算读不出。
+// A size header must be a positive integer; a missing, empty, non-numeric, zero or negative value
+// is unreadable.
+function positiveInt(value: string | null): number | null {
+  if (value === null || value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/// 读设备当前画面：`GET /screen` 一次。老固件、半包（长度不符）都折成 `bad_frame`，不抛。
+/// Read the device's current screen: one `GET /screen`. Older firmware and a half-read body (wrong
+/// length) both fold into `bad_frame` instead of throwing.
+export async function readScreen(
+  target: DeviceTarget,
+  timeoutMs: number = DEFAULT_STATE_TIMEOUT_MS,
+): Promise<ScreenRead> {
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl(target)}/screen`, {
+      method: "GET",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { ok: false, reason: "unreachable" };
+  }
+  // 设备不在画布页时 `/screen` 不存在，与 `not_canvas` 同义。
+  // The route is absent off the Canvas page, which means the same as `not_canvas`.
+  if (response.status === 404) return { ok: false, reason: "not_canvas" };
+  if (response.status !== 200) return { ok: false, reason: "unreachable" };
+
+  const width = positiveInt(response.headers.get("x-screen-width"));
+  const height = positiveInt(response.headers.get("x-screen-height"));
+  const orientation = response.headers.get("x-screen-orientation");
+  if (width === null || height === null) return { ok: false, reason: "bad_frame" };
+  if (orientation !== "portrait" && orientation !== "landscape") {
+    return { ok: false, reason: "bad_frame" };
+  }
+
+  let bits: Uint8Array;
+  try {
+    bits = new Uint8Array(await response.arrayBuffer());
+  } catch {
+    // 读到一半断开：与长度不符同样归 `bad_frame`。
+    // A body that breaks mid-read folds into `bad_frame`, the same as a wrong length.
+    return { ok: false, reason: "bad_frame" };
+  }
+  if (bits.length !== Math.ceil(width / 8) * height) return { ok: false, reason: "bad_frame" };
+  return { ok: true, bits, width, height, orientation };
+}
+
+/// 远程切朝向：`PUT /orientation` 一次，正文就是档位名。200 只表示受理，不表示已经生效。
+/// Set the gear remotely: one `PUT /orientation` whose body is the gear name. A 200 means accepted,
+/// not applied.
+export async function writeOrientation(
+  target: DeviceTarget,
+  gear: Gear,
+  timeoutMs: number = DEFAULT_STATE_TIMEOUT_MS,
+): Promise<GearWrite> {
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl(target)}/orientation`, {
+      method: "PUT",
+      headers: { "Content-Type": "text/plain" },
+      body: gear,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { ok: false, reason: "unreachable" };
+  }
+  if (response.status === 200) return { ok: true, gear };
+  if (response.status === 404) return { ok: false, reason: "not_canvas" };
+  // 400 / 408 / 422 都是设备拒收，对调用方而言是同一件事。
+  // 400 / 408 / 422 are all a refusal by the device, one and the same to the caller.
+  return { ok: false, reason: "rejected" };
 }
 
 // 把调用方给的「字节或带 Content-Type 的帧」统一成页面列表；裸 `Uint8Array` 一律视作 1bpp 直传。
