@@ -41,6 +41,9 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
   var password = "";
   var previewUrl = null;
+  // 上一次画面图的 object URL，换图前要 revoke，否则每点一次漏一块内存。
+  // The last screen image's object URL; revoke it before replacing, or every click leaks one.
+  var screenUrl = null;
 
   // 当前选中的照片 id（服务端给的文件名）；null 表示还没选。
   // The selected photo's id (the file name the backend gave it); null means nothing is selected.
@@ -184,6 +187,89 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.power.textContent = formatPower(device);
     els.frames.textContent = typeof device.frames === "number" ? String(device.frames) : "—";
     els.lastPush.textContent = outcomeText(device.lastOutcome, device.lastAttemptAt);
+  }
+
+  // 朝向档位的中文名：只在切档的确认文案里用到。
+  // The gears' Chinese names, used only in the set-gear confirmation.
+  var GEAR_LABELS = { portrait: "竖屏", landscape: "横屏", auto: "自动" };
+
+  // 取一次设备画面。只由「刷新屏幕」与页内首次显式点击触发，不做轮询、进栏不自动拉取。
+  // 状态码与设备侧一致：409 不在画布页、502 读不到设备。
+  // One device-screen read. Only the button (or an explicit press) triggers it: no polling and no
+  // fetch on entering the pane. Statuses follow the device: 409 off the Canvas page, 502 unreachable.
+  async function loadDeviceScreen() {
+    els.screenState.dataset.state = "unknown";
+    els.screenState.textContent = "正在取设备画面… / reading the panel…";
+    var response;
+    try {
+      response = await api("/api/device/screen.png?t=" + Date.now());
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+      els.screenState.dataset.state = "offline";
+      els.screenState.textContent = "读不到设备 / the device is unreachable";
+      return;
+    }
+    if (!response.ok) {
+      if (response.status === 409) {
+        els.screenState.dataset.state = "elsewhere";
+        els.screenState.textContent = "设备不在画布页，切到画布页再取 / not on the Canvas page";
+      } else {
+        els.screenState.dataset.state = "offline";
+        els.screenState.textContent = "读不到设备 / the device is unreachable";
+      }
+      return;
+    }
+    var blob = await response.blob();
+    if (screenUrl !== null) URL.revokeObjectURL(screenUrl);
+    screenUrl = URL.createObjectURL(blob);
+    // 每次覆盖 onload 就是解绑上一张，尺寸只跟当前这张图走。
+    // Overwriting onload each time unbinds the last one, so the size follows only the current image.
+    els.screenShot.onload = function () {
+      els.screenSize.textContent = els.screenShot.naturalWidth + " × " + els.screenShot.naturalHeight;
+    };
+    els.screenShot.src = screenUrl;
+    els.screenShot.hidden = false;
+    els.screenOrientation.textContent = response.headers.get("x-device-orientation") || "—";
+    els.screenState.dataset.state = "online";
+    els.screenState.textContent = "已取到 / fetched";
+  }
+
+  // 远程切朝向：PUT {gear}；200 只表示设备受理，结果要用户自己点「刷新屏幕」看。
+  // Set the gear remotely: a PUT of {gear}; a 200 only means accepted, so the user presses
+  // "Refresh screen" to see the result.
+  async function setGear(gear) {
+    els.gearButtons.forEach(function (button) {
+      button.disabled = true;
+    });
+    try {
+      var response = await api("/api/device/orientation", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ gear: gear }),
+      });
+      if (response.status === 200) {
+        els.screenState.dataset.state = "online";
+        els.screenState.textContent =
+          "已切到 " + (GEAR_LABELS[gear] || gear) + "，点「刷新屏幕」看结果 / accepted, press Refresh screen";
+      } else if (response.status === 409) {
+        els.screenState.dataset.state = "elsewhere";
+        els.screenState.textContent = "设备不在画布页 / not on the Canvas page";
+      } else if (response.status === 400) {
+        els.screenState.dataset.state = "offline";
+        els.screenState.textContent = "档位不被接受 / the gear was refused";
+      } else {
+        els.screenState.dataset.state = "offline";
+        els.screenState.textContent = "读不到设备 / the device is unreachable";
+      }
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+      els.screenState.dataset.state = "offline";
+      els.screenState.textContent = "读不到设备 / the device is unreachable";
+    } finally {
+      els.gearButtons.forEach(function (button) {
+        button.disabled = false;
+      });
+    }
   }
 
   async function loadInterval() {
@@ -1243,6 +1329,12 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.addText = document.getElementById("add-text");
     els.addList = document.getElementById("add-list");
     els.addCards = document.getElementById("add-cards");
+    els.screenShot = document.getElementById("device-screen");
+    els.screenState = document.getElementById("screen-state");
+    els.screenOrientation = document.getElementById("screen-orientation");
+    els.screenSize = document.getElementById("screen-size");
+    els.screenRefresh = document.getElementById("screen-refresh");
+    els.gearButtons = document.querySelectorAll("[data-gear]");
   }
 
   function start() {
@@ -1286,6 +1378,12 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       });
     });
     els.refresh.addEventListener("click", loadPreview);
+    els.screenRefresh.addEventListener("click", loadDeviceScreen);
+    els.gearButtons.forEach(function (button) {
+      button.addEventListener("click", function () {
+        setGear(button.dataset.gear);
+      });
+    });
     els.photoUpload.addEventListener("click", uploadPhoto);
     els.photoSet.addEventListener("click", usePhotoForTimer);
     els.photoPush.addEventListener("click", pushNow);

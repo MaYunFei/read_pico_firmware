@@ -600,3 +600,38 @@ test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按�
     assert.match(css.body, /\.source\[aria-pressed="true"\]/);
   });
 });
+test("GET / 带设备屏幕卡：画面 img、刷新按钮与三个 data-gear 档位", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(response.statusCode, 200);
+    const html = response.body;
+    // 画面图初始隐藏，取到第一张前不占空框；刷新按钮与朝向档位各就各位。
+    // The image starts hidden so no empty frame sits there before the first fetch; the refresh
+    // button and the gear buttons are both present.
+    assert.match(html, /id="device-screen"[^>]*hidden/);
+    assert.match(html, /id="screen-refresh"/);
+    assert.match(html, /id="screen-state"/);
+    assert.match(html, /id="screen-orientation"/);
+    assert.match(html, /id="screen-size"/);
+    const gears = html.match(/data-gear=/g) ?? [];
+    assert.equal(gears.length, 3);
+  });
+});
+test("GET /app.js 取设备画面走 screen.png，切朝向走 orientation，且换图前 revoke", async () => {
+  await withApp(async (app) => {
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(js.statusCode, 200);
+    assert.match(js.body, /\/api\/device\/screen\.png/);
+    assert.match(js.body, /\/api\/device\/orientation/);
+    // 每点一次都要先把上一张的 object URL 放掉，否则一直漏。
+    // Each click has to release the previous object URL first, or it leaks.
+    assert.match(js.body, /URL\.revokeObjectURL/);
+  });
+});
+test("GET /style.css 有设备画面的 .screen-shot 块", async () => {
+  await withApp(async (app) => {
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(css.statusCode, 200);
+    assert.match(css.body, /\.screen-shot\s*\{[^}]*image-rendering:\s*pixelated/);
+  });
+});

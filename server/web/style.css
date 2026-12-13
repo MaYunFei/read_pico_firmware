@@ -268,6 +268,25 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* 设备画面：面板物理像素原样显示，不旋转、不缩放比例；窄屏按容器封顶。
+   The device screen: the panel's physical pixels as they are, unrotated and unretouched; a narrow
+   screen caps it by the container. */
+.screen-shot {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  height: auto;
+  margin: 0 auto 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  image-rendering: pixelated;
+}
+@media (max-width: 767px) {
+  .screen-shot {
+    max-width: 100%;
+  }
+}
+
 .preview-frame {
   display: flex;
   justify-content: center;

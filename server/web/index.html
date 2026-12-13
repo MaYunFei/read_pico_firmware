@@ -162,6 +162,30 @@
           </div>
         </section>
 
+        <section class="card" aria-labelledby="screen-heading">
+          <h2 id="screen-heading">设备屏幕 / Device screen</h2>
+          <p class="hint">
+            这里是设备面板上的真实像素，只在画布页取得到；点按钮取一次，不自动刷新。
+            <span class="en">The panel's actual pixels, available only on the Canvas page; one fetch per click, no polling.</span>
+          </p>
+          <img id="device-screen" class="screen-shot" alt="设备面板当前画面 / the panel's current screen" hidden />
+          <p class="state" id="screen-state" data-state="unknown">还没取 / not fetched yet</p>
+          <dl class="facts">
+            <dt>朝向 / Orientation</dt>
+            <dd id="screen-orientation">—</dd>
+            <dt>画面尺寸 / Size</dt>
+            <dd id="screen-size">—</dd>
+          </dl>
+          <div class="buttons">
+            <button type="button" id="screen-refresh" class="secondary">刷新屏幕<span class="btn-en">Refresh screen</span></button>
+          </div>
+          <div class="buttons" role="group" aria-label="面板朝向 / Panel orientation">
+            <button type="button" class="secondary" data-gear="portrait">竖屏<span class="btn-en">Portrait</span></button>
+            <button type="button" class="secondary" data-gear="landscape">横屏<span class="btn-en">Landscape</span></button>
+            <button type="button" class="secondary" data-gear="auto">自动<span class="btn-en">Auto</span></button>
+          </div>
+        </section>
+
         <section class="card card-note" aria-labelledby="note-heading">
           <h2 id="note-heading">定时推送 / Cadence</h2>
           <p class="note">
