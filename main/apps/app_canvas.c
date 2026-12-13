@@ -2735,6 +2735,10 @@ static void clock_paint(uint8_t* fb) {
     int above = 0, below = 0;
     ttf_measure_line_px(s_clock.time_px, time_text, &above, &below);
     const int time_row = above + below;
+    // 墨迹行高只留作测量参考，日期行定位改用基线，见下方 date_top。
+    // The ink row height stays as a measurement reference only; the date row is placed from the
+    // baseline, see date_top below.
+    (void)time_row;
     ttf_draw_text_px(
         fb, s_clock.rect.x, s_clock.rect.y + ttf_ascender_px(s_clock.time_px),
         s_clock.time_px, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15
@@ -2743,7 +2747,10 @@ static void clock_paint(uint8_t* fb) {
     ttf_measure_line_px(s_clock.date_px, date_text, &above, &below);
     const int date_row = above + below;
     const int bottom = s_clock.rect.y + s_clock.rect.height;
-    int date_top = s_clock.rect.y + time_row + s_clock.date_gap;
+    // 时间是从基线画的，所以「时间行底部」是基线，不是字形墨迹的高度；用墨迹高度会把日期抬到数字上。
+    // The time is drawn from its baseline, so the row's bottom is that baseline, not the glyph ink's
+    // height; using the ink height lifts the date row up onto the digits.
+    int date_top = s_clock.rect.y + ttf_ascender_px(s_clock.time_px) + s_clock.date_gap;
     // 字形行高与配套端量出的矩形略有差异时，日期行整行上移，不越出矩形。
     // When the glyph row is a few pixels taller than the companion's rectangle, the date row
     // shifts up instead of leaving the rectangle.
