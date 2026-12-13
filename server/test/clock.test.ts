@@ -197,11 +197,49 @@ test("clockBoardRect：矩形与字号落在左栏内", () => {
   assert.ok(rect.height > 0);
   assert.ok(rect.timePx <= CLOCK_BOARD.timeSize);
   assert.ok(rect.timePx >= CLOCK_BOARD.minimumSize);
-  assert.equal(rect.datePx, 31);
+  assert.equal(rect.datePx, 36);
   assert.ok(rect.dateGap >= 0);
   assert.ok(rect.x + rect.width <= 574);
   assert.ok(rect.y >= CLOCK_BOARD.margin);
   assert.ok(rect.y + rect.height <= HEIGHT - CLOCK_BOARD.margin);
+});
+
+/* ---- 阳历字号 / Date line size ---- */
+
+// 阳历行最宽的日期：两位数的月份加 31 日。/ The widest date line: a two-digit month and the 31st.
+const WIDEST_DATE = Date.UTC(2026, 11, 31, 4, 30, 0);
+
+// 时钟矩形里按行切出的墨迹条带，从时间的行往下排；日期行是其中的后几条。
+// The ink bands inside the clock rectangle, split by row and ordered from the time row down; the
+// date row is the last of them.
+function rectBands(gray: Uint8Array, rect: { y: number; height: number }): Array<[number, number]> {
+  return inkBands(gray, CLOCK_BOARD.margin, CLOCK_BOARD.leftWidth).filter(
+    ([top, bottom]) => top >= rect.y && bottom < rect.y + rect.height,
+  );
+}
+
+test("阳历字号：datePx 是 36，与 27 px 的农历行视觉等高", () => {
+  assert.equal(clockBoardRect(input()).datePx, 36);
+  assert.equal(clockBoardRect(input({ now: WIDEST_DATE })).datePx, 36);
+});
+
+test("阳历字号：最宽的日期在 36 px 下仍留在左栏里", () => {
+  const now = WIDEST_DATE;
+  assert.equal(clockDateText(now, ZONE), "2026 年 12 月 31 日 · 周四");
+  const rect = clockBoardRect(input({ now }));
+  const gray = paintClockBoard(input({ now }));
+  const bands = rectBands(gray, rect);
+  assert.ok(bands.length >= 2, `矩形里只有 ${bands.length} 条墨迹带 / fewer than two bands in the rect`);
+  // 第一条带是时间行，它之后的都算日期行（标点可能把它切成几条）。
+  // The first band is the time row; everything after it belongs to the date row, which punctuation
+  // may split into several bands.
+  const dateTop = bands[1]![0];
+  const dateBottom = bands[bands.length - 1]![1];
+  const inkRight = rightmostInk(gray, dateTop, dateBottom);
+  assert.ok(inkRight >= CLOCK_BOARD.margin, "日期行没有墨 / no ink in the date row");
+  const room = CLOCK_BOARD.leftWidth - 24;
+  const used = inkRight - CLOCK_BOARD.margin + 1;
+  assert.ok(used <= room, `日期行越出左栏：${used} > ${room} / the date line runs past the column`);
 });
 
 test("超长地名：折在左栏里", () => {
@@ -620,7 +658,7 @@ test("农历行：不给字段与给空数组逐字节相同", () => {
   assert.deepEqual(clockBoardRect({ ...input(), almanac: blanks }), rect);
   assert.equal(rect.x, 44);
   assert.equal(rect.width, 530);
-  assert.equal(rect.datePx, 31);
+  assert.equal(rect.datePx, 36);
   assert.equal(rect.dateGap, 6);
 });
 

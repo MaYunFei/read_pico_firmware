@@ -77,7 +77,7 @@ export const CLOCK_BOARD: Readonly<{
   leftWidth: 530;
   rightLeft: 618;
   timeSize: 206;
-  dateSize: 31;
+  dateSize: 36;
   iconBox: 84;
   temperatureSize: 84;
   weatherSize: 30;
@@ -105,7 +105,10 @@ export const CLOCK_BOARD: Readonly<{
   leftWidth: 530,
   rightLeft: 618,
   timeSize: 206,
-  dateSize: 31,
+  // 设备按像素高度画字，31 px 只出 22 px 墨迹；36 才是与 27 px 农历行视觉等高。
+  // The device paints by pixel height: 31 px yields 22 px of ink, so 36 matches the 27 px
+  // almanac row visually.
+  dateSize: 36,
   iconBox: 84,
   temperatureSize: 84,
   weatherSize: 30,
