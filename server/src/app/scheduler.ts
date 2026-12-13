@@ -18,7 +18,6 @@ import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../device
 import type { DashboardDocument } from "../render/document.js";
 import {
   CLOCK_BOARD,
-  clockBoardRect,
   paintClockBoard,
   todayPlan,
   type ClockWeather,
@@ -102,17 +101,14 @@ async function imagePage(deps: RunDeps): Promise<PushFrame[]> {
   const png = await frameToPng(gray);
   return [{ bytes: new Uint8Array(png), contentType: "image/png" }];
 }
-// 把字号限进设备头能接的范围；小数一律截掉。
-// Clamp a size into what the device header accepts, dropping any fraction.
-function clamp(value: number, low: number, high: number): number {
-  return Math.min(high, Math.max(low, Math.trunc(value)));
-}
-// source 是 clock 时的一页：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG，
-// 并把设备自走时要的矩形、字号与对时秒缆成 X-Canvas-Clock。天气抛错当没有 weather，不算失败。
+// source 是 clock 时的一页：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG。
+// 时间与日期画进帧里，设备只当显示器，因此不再下发 X-Canvas-Clock。天气抛错当没有 weather，
+// 不算失败。
 // One page when source is clock: optional weather, then the quote, today's plan, the landscape
-// frame and its PNG, plus the rect, sizes and UTC second the device needs for its own clock.
-// A throwing weather fetch counts as no weather rather than a failure.
-async function clockPage(deps: RunDeps): Promise<{ pages: PushFrame[]; clock: string }> {
+// frame and its PNG. The time and date are painted into the frame so the device is only a
+// display, which is why no X-Canvas-Clock is sent. A throwing weather fetch counts as no
+// weather rather than a failure.
+async function clockPage(deps: RunDeps): Promise<PushFrame[]> {
   const now = (deps.now ?? Date.now)();
   let weather: ClockWeather | null = null;
   if (deps.weather !== undefined) {
@@ -124,37 +120,26 @@ async function clockPage(deps: RunDeps): Promise<{ pages: PushFrame[]; clock: st
   }
   const quote = deps.config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
   const plan = todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ);
-  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false };
+  // 时间与日期画进帧里：设备只当显示器，预览与推送才能逐像素一致。
+  // The time and date are painted into the frame so the device is only a display and the preview
+  // matches the pushed frame pixel for pixel.
+  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: true };
   const frame = paintClockBoard(input);
   // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高写错不会抛错，只会编出一张花屏。
   // Landscape and portrait share the same pixel count, so a wrong size here never throws.
   const png = await frameToPng(frame, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
-  const rect = clockBoardRect(input);
-  const clock = [
-    rect.x,
-    rect.y,
-    rect.width,
-    rect.height,
-    clamp(rect.timePx, 8, 255),
-    clamp(rect.datePx, 8, 255),
-    clamp(rect.dateGap, 0, 255),
-    Math.floor(now / 1000),
-  ].join(",");
-  return { pages: [{ bytes: new Uint8Array(png), contentType: "image/png" }], clock };
+  return [{ bytes: new Uint8Array(png), contentType: "image/png" }];
 }
 
 /// 跑一次：按内容源出帧 → 推送，把三种失败都折成 outcome，绝不抛。
 export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
   let pages: readonly (Uint8Array | PushFrame)[];
-  let clock: string | undefined;
   try {
     const source = deps.config.push.source;
     if (source === "image") {
       pages = await imagePage(deps);
     } else if (source === "clock") {
-      const made = await clockPage(deps);
-      pages = made.pages;
-      clock = made.clock;
+      pages = await clockPage(deps);
     } else {
       pages = deps.render(deps.config.dashboard);
     }
@@ -167,7 +152,7 @@ export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
     result = await deps.push(
       { host: deps.config.device.host, port: deps.config.device.port },
       pages,
-      { minIntervalMs: deps.config.push.intervalMs, persist: deps.config.push.persist, clock },
+      { minIntervalMs: deps.config.push.intervalMs, persist: deps.config.push.persist },
     );
   } catch (error) {
     // pushPages 本身不抛；注入的实现抛了也折成失败，不让异常漏给定时器。
