@@ -628,10 +628,16 @@ test("GET /app.js 取设备画面走 screen.png，切朝向走 orientation，且
     assert.match(js.body, /URL\.revokeObjectURL/);
   });
 });
-test("GET /style.css 有设备画面的 .screen-shot 块", async () => {
+test("GET /style.css 有设备画面的 .screen-shot 块，且不用最近邻缩放", async () => {
   await withApp(async (app) => {
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
     assert.equal(css.statusCode, 200);
-    assert.match(css.body, /\.screen-shot\s*\{[^}]*image-rendering:\s*pixelated/);
+    // 块要存在，且按真实比例放大到 900 px；里面不能有 image-rendering，缩小时交给浏览器平滑。
+    // The block must exist and grow to 900 px at the real ratio, and must not set image-rendering:
+    // downscaling is left to the browser's smoothing.
+    const block = css.body.match(/\.screen-shot\s*\{([^}]*)\}/);
+    assert.ok(block, "style.css 里缺 .screen-shot 块 / .screen-shot block is missing from style.css");
+    assert.match(block[1], /max-width:\s*900px/);
+    assert.doesNotMatch(block[1], /image-rendering/);
   });
 });

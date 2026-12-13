@@ -268,18 +268,18 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* 设备画面：面板物理像素原样显示，不旋转、不缩放比例；窄屏按容器封顶。
-   The device screen: the panel's physical pixels as they are, unrotated and unretouched; a narrow
-   screen caps it by the container. */
+/* 设备画面：面板物理像素按真实比例显示，在栏内尽量大；缩小时交给浏览器平滑处理。
+   最近邻缩放（pixelated）在缩小场景会整列丢笔画，所以这里不用。
+   The device screen: the panel's pixels at their real ratio, as large as the column allows. Downscaling
+   is left to the browser's smoothing; nearest-neighbour (pixelated) drops whole columns of strokes. */
 .screen-shot {
   display: block;
   width: 100%;
-  max-width: 640px;
+  max-width: 900px;
   height: auto;
   margin: 0 auto 8px;
   border: 1px solid var(--line);
   background: #fff;
-  image-rendering: pixelated;
 }
 @media (max-width: 767px) {
   .screen-shot {
