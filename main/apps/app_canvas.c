@@ -2747,15 +2747,22 @@ static void clock_paint(uint8_t* fb) {
     ttf_measure_line_px(s_clock.date_px, date_text, &above, &below);
     const int date_row = above + below;
     const int bottom = s_clock.rect.y + s_clock.rect.height;
-    // 时间是从基线画的，所以「时间行底部」是基线，不是字形墨迹的高度；用墨迹高度会把日期抬到数字上。
-    // The time is drawn from its baseline, so the row's bottom is that baseline, not the glyph ink's
-    // height; using the ink height lifts the date row up onto the digits.
-    int date_top = s_clock.rect.y + ttf_ascender_px(s_clock.time_px) + s_clock.date_gap;
+    // 日期行贴着矩形底往上挂：位置完全由配套端给的矩形与 date_gap 决定，
+    // 不依赖本机字体升部，两侧字体度量不同也不会错位。
+    // 这里的 date_gap 是「日期行底与矩形底的间距」，不是时间与日期之间的间距。
+    // The date row hangs off the rectangle's bottom, positioned by the companion's rectangle and
+    // date_gap alone; the local font's ascent no longer enters, so a metric mismatch cannot shift it.
+    // date_gap here is the space between the date row's bottom and the rectangle's bottom, not the
+    // space between the time and the date.
+    int date_top = bottom - s_clock.date_gap - date_row;
+    // 不许压到时间行：时间基线以下留 4 px。
+    // Never ride up onto the time row: keep 4 px below the time baseline.
+    const int floor_top = s_clock.rect.y + ttf_ascender_px(s_clock.time_px) + 4;
+    if (date_top < floor_top) date_top = floor_top;
     // 字形行高与配套端量出的矩形略有差异时，日期行整行上移，不越出矩形。
     // When the glyph row is a few pixels taller than the companion's rectangle, the date row
     // shifts up instead of leaving the rectangle.
     if (date_top + date_row > bottom) date_top = bottom - date_row;
-    if (date_top < s_clock.rect.y) date_top = s_clock.rect.y;
     ttf_draw_text_px(
         fb, s_clock.rect.x, date_top + ttf_ascender_px(s_clock.date_px),
         s_clock.date_px, date_text, EPD_DRAW_ALIGN_LEFT, 0, 15
