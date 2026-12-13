@@ -30,9 +30,9 @@ import { buildApp } from "../src/server/routes.js";
 import type { ServerDeps } from "../src/server/routes.js";
 
 /// 没设口令：只放行回环。/ No password: loopback only.
-const NO_PASSWORD: AuthOptions = { password: null, trustLocalhost: true };
+const NO_PASSWORD: AuthOptions = { password: null, trustLocalhost: true, trustLan: false };
 /// 设了口令：只看 Basic。/ A password is set: Basic decides.
-const WITH_PASSWORD: AuthOptions = { password: "s3cret", trustLocalhost: false };
+const WITH_PASSWORD: AuthOptions = { password: "s3cret", trustLocalhost: false, trustLan: false };
 /// JSON 请求头，PUT 都要带。/ The JSON header every PUT needs.
 const JSON_HEADERS = { "content-type": "application/json" };
 /// 一个回环之外的地址，用来撞默认拒绝。/ An address off loopback, used to hit the default refusal.

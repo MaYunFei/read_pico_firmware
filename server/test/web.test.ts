@@ -74,7 +74,7 @@ async function withApp(run: (app: FastifyInstance) => Promise<void>): Promise<vo
   const directory = await mkdtemp(join(tmpdir(), "readpico-web-"));
   const app = await buildApp({
     configPath: join(directory, "dashboard.json"),
-    auth: { password: PASSWORD, trustLocalhost: false },
+    auth: { password: PASSWORD, trustLocalhost: false, trustLan: false },
   });
   try {
     await run(app);
