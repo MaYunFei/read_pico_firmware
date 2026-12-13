@@ -22,6 +22,7 @@ This document is for **first-time human developers and AI agents**. After readin
 | 人类开发者，第一次 | §1 → §2 → §3 → §4 → §5 → §6 → §8 → §9 → §10 → §11 |
 | AI agent，第一次进入仓库 | [AGENTS.md](../AGENTS.md) 全文 → 本文 §5、§6、§8、§9、§12 → [docs/HANDOFF.md](HANDOFF.md) |
 | 任何人/agent，**接手一个进行中的任务** | `docs/HANDOFF.local.md` 最新条目（不存在 = 本机无进行中任务）→ `git status` / `git diff` → 本文 §12 → 再看任务涉及文件的 Frozen 段 |
+| 想看本 fork 相对上游新增了什么 | [docs/SECONDARY-DEV.md](SECONDARY-DEV.md)：固件/服务器/伴生端增量、端点表、扩展配方与坑 |
 
 ---
 
@@ -251,7 +252,7 @@ flowchart TD
   H -- 否 --> X["日志 No touch controller<br/>app_main return，停在开机图"]
   H -- 是 --> I{pmu_ready 且 VCOM 未标定?}
   I -- 是 --> J["vcom_setup_run()<br/>出厂标定拦截页"]
-  I -- 否 --> K["app_loop_run(first_app)<br/>自检续跑→自检页，否则→概览"]
+  I -- 否 --> K["app_loop_run(first_app)<br/>自检续跑→自检页，否则→无线屏幕"]
   J --> K
 ```
 
