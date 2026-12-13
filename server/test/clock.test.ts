@@ -11,6 +11,10 @@
  * the weather icons, and this task's additions — today's task filter, the daily quote rotation,
  * the right column's painting and the line-start prohibition when wrapping. No network, everything
  * is painted in-process.
+ *
+ * 农历行另有三条：矩形仍然全白、下面那一条带有墨、缺省与空数组逐字节相同；过长时降字号也在这里。
+ * The almanac line adds three more: the rect stays white, the band under it carries ink, and the
+ * default matches an empty array byte for byte; the size stepping for over-long lines lives here too.
  */
 
 import test from "node:test";
@@ -30,6 +34,7 @@ import {
   type ClockWeather,
 } from "../src/render/clock.js";
 import type { DashboardBlock } from "../src/render/document.js";
+import type { AlmanacSegment } from "../src/render/lunar.js";
 import { QUOTES, quoteOfDay } from "../src/render/quotes.js";
 import { SYMBOLS, type WeatherSymbol } from "../src/weather.js";
 
@@ -515,4 +520,80 @@ test("避头：断点在行尾、普通字或英文空格前时原样返回", ()
   assert.equal(shiftBreak(chars, 2), 2, "普通字不打乱断点 / an ordinary character keeps the break");
   const ascii = Array.from("Read Pico is here");
   assert.equal(shiftBreak(ascii, 4), 4, "英文空格断行不回归 / a break at a space is unchanged");
+});
+
+/* ---- 农历行 / Almanac line ---- */
+
+const ALMANAC: readonly AlmanacSegment[] = [
+  { text: "冬月初五", bold: false },
+  { text: "大雪", bold: true },
+  { text: "距圣诞节 12 天", bold: false },
+];
+
+// 农历行所在的带：时钟矩形底边往下 10 到 44 行（上边沿距矩形底 ≥ 12 px）。
+// The almanac line's band: 10 to 44 rows below the clock rectangle's bottom edge.
+function almanacBand(): { left: number; top: number; width: number; height: number } {
+  const rect = clockBoardRect(input());
+  return { left: CLOCK_BOARD.margin, top: rect.y + rect.height + 10, width: CLOCK_BOARD.leftWidth, height: 34 };
+}
+
+// 带里最右一个非白像素的 x；没有墨返回 -1。/ The rightmost inked x in the band, or -1.
+function rightmostInk(gray: Uint8Array, band: { left: number; top: number; width: number; height: number }): number {
+  for (let x = band.left + band.width - 1; x >= band.left; x -= 1) {
+    for (let y = band.top; y < band.top + band.height; y += 1) {
+      if (pixelAt(gray, x, y) !== 255) return x;
+    }
+  }
+  return -1;
+}
+
+test("农历行：设备时钟矩形仍然全白", () => {
+  const rect = clockBoardRect(input());
+  const gray = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
+  assertAllWhite(gray, rect.x, rect.y, rect.width, rect.height);
+});
+
+test("农历行：画在时钟矩形下方那一条带里", () => {
+  const band = almanacBand();
+  const gray = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
+  assert.ok(
+    hasInk(gray, band.left, band.top, band.width, band.height),
+    "矩形下方的带里没有墨 / no ink in the band under the rect",
+  );
+});
+
+test("农历行：不给字段与给空数组逐字节相同", () => {
+  const without = paintClockBoard(input());
+  assert.deepEqual(paintClockBoard({ ...input(), almanac: [] }), without);
+  // 段全是空串时同样一笔不画。/ All-empty segments paint nothing either.
+  const blanks: readonly AlmanacSegment[] = [
+    { text: "", bold: true },
+    { text: "", bold: false },
+  ];
+  assert.deepEqual(paintClockBoard({ ...input(), almanac: blanks }), without);
+});
+
+test("农历行：过长时降字号，墨迹不越出左栏", () => {
+  const band = almanacBand();
+  const right = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
+
+  // 27 px 放不下三段，降字号后仍是一行。
+  // Three segments do not fit at 27 px; after stepping down they still stay on one line.
+  const long: readonly AlmanacSegment[] = [
+    { text: "冬月廿九", bold: false },
+    { text: "冰雪节、腊八节、小年、除夕", bold: true },
+    { text: "距春节 62 天", bold: false },
+  ];
+  const gray = paintClockBoard(input({ paintClock: false, almanac: long }));
+  const last = rightmostInk(gray, band);
+  assert.ok(last >= 0, "降字号后没有墨 / no ink after stepping down");
+  assert.ok(last <= right, `墨迹越出左栏：${last} > ${right} / ink past the left column`);
+
+  // 只剩首段仍超宽：截字补「…」，同样不越界。
+  // Even a single over-wide segment stays inside; it is truncated with an ellipsis.
+  const enormous: readonly AlmanacSegment[] = [{ text: "冬月廿九".repeat(20), bold: false }];
+  const cut = paintClockBoard(input({ paintClock: false, almanac: enormous }));
+  const cutLast = rightmostInk(cut, band);
+  assert.ok(cutLast > 0, "截字后没有墨 / no ink after truncation");
+  assert.ok(cutLast <= right, `截字后越出左栏：${cutLast} > ${right} / truncated ink past the left column`);
 });

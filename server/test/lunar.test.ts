@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import {
   ISLAMIC_OVERRIDES,
   almanacFor,
+  almanacSegments,
   almanacText,
   islamicDay,
   islamicDayWithOverrides,
@@ -340,4 +341,31 @@ test("文案：almanacText 的拼装与空集 / line: almanacText joins with · 
   // 真实一日的端到端。/ One real day, end to end.
   assert.equal(almanacText(almanacFor(2026, 12, 13)), "冬月初五 · 距圣诞节 12 天");
   assert.equal(almanacText(almanacFor(2026, 12, 7)), "十月廿九 · 大雪 · 距圣诞节 18 天");
+});
+
+test("分段：农历段在前、节日与斋月加重、倒数不加重 / segments: lunar first, light countdowns", () => {
+  assert.deepEqual(almanacSegments({ lunar: "冬月初三", items: ["大雪", "距圣诞节 12 天"] }), [
+    { text: "冬月初三", bold: false },
+    { text: "大雪", bold: true },
+    { text: "距圣诞节 12 天", bold: false },
+  ]);
+  // 真实一日的端到端：农历轻、节气重、倒数轻。/ One real day end to end.
+  assert.deepEqual(almanacSegments(almanacFor(2026, 12, 7)), [
+    { text: "十月廿九", bold: false },
+    { text: "大雪", bold: true },
+    { text: "距圣诞节 18 天", bold: false },
+  ]);
+  assert.deepEqual(almanacSegments(almanacFor(2026, 12, 13)), [
+    { text: "冬月初五", bold: false },
+    { text: "距圣诞节 12 天", bold: false },
+  ]);
+  // 节日段与斋月段都加重。/ Festivals and Ramadan both paint bold.
+  assert.deepEqual(almanacSegments({ lunar: "冬月初三", items: ["圣诞节"] }), [
+    { text: "冬月初三", bold: false },
+    { text: "圣诞节", bold: true },
+  ]);
+  assert.deepEqual(almanacSegments({ lunar: "", items: ["斋月第 2 天"] }), [{ text: "斋月第 2 天", bold: true }]);
+  // 空集与只有农历。/ Empty input and lunar only.
+  assert.deepEqual(almanacSegments({ lunar: "", items: [] }), []);
+  assert.deepEqual(almanacSegments({ lunar: "冬月初三", items: [] }), [{ text: "冬月初三", bold: false }]);
 });

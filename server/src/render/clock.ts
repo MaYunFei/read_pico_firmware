@@ -28,6 +28,7 @@ import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 
 import type { DashboardBlock } from "./document.js";
 import { resolveFontFamily } from "./fonts.js";
+import type { AlmanacSegment } from "./lunar.js";
 import type { Quote } from "./quotes.js";
 import type { WeatherSymbol } from "../weather.js";
 
@@ -63,6 +64,9 @@ export interface ClockBoardInput {
   /// true = 把时间与日期画进矩形（预览用）；false = 该矩形留白，交给设备自走时。
   /// True paints the time and date into the rect (preview); false leaves it blank for the device.
   paintClock: boolean;
+  /// 时钟矩形下方那一行农历与节日；缺省不画（与 M21 逐字节相同）。
+  /// The lunar/festival line under the clock rectangle; absent paints nothing (M21 byte for byte).
+  almanac?: readonly AlmanacSegment[];
 }
 
 /// 定稿常量，数值照 `ClockBoardLandscape`。/ Finished constants, values from `ClockBoardLandscape`.
@@ -1007,6 +1011,86 @@ function drawTasks(painter: Painter, plan: ClockTaskPlan, top: number): void {
   }
 }
 
+/* ---- 农历行 / Almanac line ---- */
+
+// 字号档位：放不下就逐档往下降；最小档还超就丢末尾段。
+// The size steps, tried in turn; at the smallest step trailing segments are dropped instead.
+const ALMANAC_SIZES: readonly number[] = [27, 25, 23, 22];
+// 基线距时钟矩形底边的距离。/ The baseline's distance below the clock rectangle's bottom.
+const ALMANAC_BASELINE_GAP = 44;
+// 段间分隔，两侧空格也算进宽度。/ The separator between segments; its spaces count too.
+const ALMANAC_SEPARATOR = " · ";
+
+// 已排好的农历行：一个字号档位加“段与分隔交替”的落笔序列。
+// A laid-out almanac line: one size plus the parts (segments and separators alternating) to paint.
+interface AlmanacLine {
+  size: number;
+  parts: readonly AlmanacSegment[];
+}
+
+// 段间插分隔，空段丢掉不做占位。/ Insert separators between segments; empty ones are dropped.
+function almanacParts(segments: readonly AlmanacSegment[]): AlmanacSegment[] {
+  const parts: AlmanacSegment[] = [];
+  for (const segment of segments) {
+    if (segment.text === "") continue;
+    if (parts.length > 0) parts.push({ text: ALMANAC_SEPARATOR, bold: false });
+    parts.push({ text: segment.text, bold: segment.bold });
+  }
+  return parts;
+}
+
+// 一行总宽；段字重不同，逐段量。
+// The line's total width, measured part by part because the weights differ.
+function almanacWidth(painter: Painter, parts: readonly AlmanacSegment[], size: number): number {
+  return parts.reduce((sum, part) => sum + painter.width(size, part.bold, part.text), 0);
+}
+
+// 选字号：先逐档降字号，最小档仍超就从末尾按段丢；只剩首段还超则交给 lineText 截字补「…」。
+// Pick the size: step down through the sizes, then drop trailing segments at the smallest one and
+// leave truncation to lineText when even the first segment alone is too wide.
+function fitAlmanac(painter: Painter, segments: readonly AlmanacSegment[] | undefined): AlmanacLine | null {
+  if (segments === undefined) return null;
+  const parts = almanacParts(segments);
+  if (parts.length === 0) return null;
+  for (const size of ALMANAC_SIZES) {
+    if (almanacWidth(painter, parts, size) <= CLOCK_BOARD.leftWidth) return { size, parts };
+  }
+  const size = ALMANAC_SIZES[ALMANAC_SIZES.length - 1]!;
+  // 每次丢“分隔 + 一段”，剩下的仍是合法交替序列。
+  // Each drop removes a separator and a segment, so what remains is still a valid alternation.
+  for (let count = parts.length - 2; count >= 1; count -= 2) {
+    const trimmed = parts.slice(0, count);
+    if (almanacWidth(painter, trimmed, size) <= CLOCK_BOARD.leftWidth) return { size, parts: trimmed };
+  }
+  return { size, parts: parts.slice(0, 1) };
+}
+
+// 农历行落在时钟矩形下方，左沿与日期行对齐；只画一层，不换行。
+// bottom 是时钟矩形的底边，今天是 paintClock 留白的那一块。
+// The almanac line sits under the clock rectangle, left-aligned with the date line; one line only.
+// `bottom` is the rectangle's bottom edge, the block that stays blank when paintClock is off.
+function drawAlmanac(painter: Painter, line: AlmanacLine | null, bottom: number): void {
+  if (line === null) return;
+  const baseline = bottom + ALMANAC_BASELINE_GAP;
+  const right = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
+  let left = CLOCK_BOARD.margin;
+  for (const part of line.parts) {
+    const room = right - left;
+    if (room <= 0) return;
+    painter.lineText(
+      part.text,
+      line.size,
+      part.bold,
+      shade(0.3),
+      left,
+      baseline - painter.ascent(line.size, part.bold),
+      room,
+      "left",
+    );
+    left += painter.width(line.size, part.bold, part.text);
+  }
+}
+
 /* ---- 一帧 / One frame ---- */
 
 // 把画布读成灰度帧：绘制只用等值三通道，红通道就是灰度。
@@ -1051,6 +1135,8 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
   }
 
   drawWeather(painter, input.weather, laid.weatherTop);
+
+  drawAlmanac(painter, fitAlmanac(painter, input.almanac), laid.rect.y + laid.rect.height);
 
   drawQuote(painter, input.quote, laid.quoteSize, laid.quoteLines, laid.quoteTop);
   drawTasks(painter, input.plan, laid.tasksTop);

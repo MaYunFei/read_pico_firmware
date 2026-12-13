@@ -580,3 +580,27 @@ export function almanacText(value: Almanac): string {
   if (value.lunar === "") return value.items.join(" · ");
   return [value.lunar, ...value.items].join(" · ");
 }
+
+/* ---- 绘制分段 / Paint segments ---- */
+
+/// 农历行的一个绘制分段；节日、斋月与节气段用 700 字重，其余用普通字重。
+/// One segment of the almanac line; festivals, Ramadan and solar terms paint at weight 700.
+export interface AlmanacSegment {
+  text: string;
+  bold: boolean;
+}
+
+// 倒数项的起头字：以它开头的项在念同一件事，不加重。
+// The countdown's opening character: items starting with it say the same thing, so they stay light.
+const COUNTDOWN_PREFIX = "距";
+
+/// 把 `almanacFor()` 的结构转成可直接画的段（农历段在前，段间由绘制方插入分隔）。
+/// Turns `almanacFor()`'s structure into paintable segments, the lunar one first.
+export function almanacSegments(value: Almanac): AlmanacSegment[] {
+  const segments: AlmanacSegment[] = [];
+  if (value.lunar !== "") segments.push({ text: value.lunar, bold: false });
+  for (const item of value.items) {
+    segments.push({ text: item, bold: !item.startsWith(COUNTDOWN_PREFIX) });
+  }
+  return segments;
+}
