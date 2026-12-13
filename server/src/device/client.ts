@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：设备 HTTP 客户端——探活 `GET /state`，把一组帧（1bpp 直传或 PNG）按 `POST /image` 整组推给
- * 设备，另读一次 `GET /screen` 的裸 1bpp 与远程切朝向的 `PUT /orientation`。
+ * 设备，另读一次 `GET /screen` 的位图（要 4bpp，老固件回 1bpp）与远程切朝向的 `PUT /orientation`。
  * 网络与设备侧的失败都折成可判定的原因返回，不抛异常；只有调用方写错（例如传 0 页）才抛。
  * 不管调度、不重试、不打日志，何时再来由调用方决定。
  *
  * English: Device HTTP client: probes `GET /state`, pushes a set of frames (1bpp direct or PNG) to
- * the device through `POST /image`, and also reads the raw 1bpp of `GET /screen` and sets the gear
- * through `PUT /orientation`. Network and device-side failures come back as a decidable reason
+ * the device through `POST /image`, and also reads the bitmap of `GET /screen` (4bpp asked for, 1bpp
+ * from older firmware) and sets the gear through `PUT /orientation`. Network and device-side failures
+ * come back as a decidable reason
  * instead of an exception; only caller mistakes (0 pages, say) throw. No scheduling, retry or
  * logging — when to come back is the caller's decision.
  *
@@ -162,16 +163,20 @@ export async function readState(
 /// The gears that can be set remotely, matching the body of the device's `PUT /orientation`.
 export type Gear = "portrait" | "landscape" | "auto";
 
-/// 设备当前物理帧：面板 1bpp（MSB 先、1 = 白、行尾补零）加尺寸与朝向提示。
-/// The device's current physical frame: panel 1bpp (MSB first, 1 = white, rows zero-padded),
-/// plus its size and orientation hint.
+/// 设备当前物理帧：面板 1bpp（MSB 先、1 = 白、行尾补零）或面板原生 4bpp（偶数 x 在低半字节），
+/// 加尺寸、位深与朝向提示。
+/// The device's current physical frame: panel 1bpp (MSB first, 1 = white, rows zero-padded) or the
+/// panel's native 4bpp (even x in the low nibble), plus its size, depth and orientation hint.
 export interface ScreenFrame {
-  /// 面板 1bpp 字节，MSB 先、1 = 白、行尾补零。/ The panel's 1bpp bytes, MSB first, 1 = white, rows zero-padded.
+  /// 帧字节，位序与位深见 `bpp`。/ The frame's bytes; `bpp` says how they are packed.
   bits: Uint8Array;
   /// 物理帧宽（像素）。/ The physical frame's width in pixels.
   width: number;
   /// 物理帧高（像素）。/ The physical frame's height in pixels.
   height: number;
+  /// 实际拿到的位深：1（老固件或缺省）或 4。/ The depth actually received: 1 (older firmware or the
+  /// default) or 4.
+  bpp: 1 | 4;
   /// 设备报的朝向提示。/ The orientation hint the device reports.
   orientation: "portrait" | "landscape";
 }
@@ -204,7 +209,10 @@ export async function readScreen(
 ): Promise<ScreenRead> {
   let response: Response;
   try {
-    response = await fetch(`${baseUrl(target)}/screen`, {
+    // 主动要 4bpp：面板原生的 16 级灰，镜像才不碎；老固件不认查询串，会如实回 1bpp。
+    // Ask for 4bpp outright: the panel's native 16 levels keep a mirror from crushing them, and
+    // older firmware ignores the query string and truthfully answers 1bpp.
+    response = await fetch(`${baseUrl(target)}/screen?bpp=4`, {
       method: "GET",
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -223,6 +231,12 @@ export async function readScreen(
   if (orientation !== "portrait" && orientation !== "landscape") {
     return { ok: false, reason: "bad_frame" };
   }
+  // 位深头缺失就是老固件的 1bpp；`3` 这种既非 1 也非 4 的值不猜，直接判坏帧。
+  // A missing depth header is older firmware's 1bpp; a value that is neither 1 nor 4 is not guessed
+  // at and counts as a bad frame.
+  const depth = response.headers.get("x-screen-bpp");
+  if (depth !== null && depth !== "1" && depth !== "4") return { ok: false, reason: "bad_frame" };
+  const bpp: 1 | 4 = depth === "4" ? 4 : 1;
 
   let bits: Uint8Array;
   try {
@@ -232,8 +246,12 @@ export async function readScreen(
     // A body that breaks mid-read folds into `bad_frame`, the same as a wrong length.
     return { ok: false, reason: "bad_frame" };
   }
-  if (bits.length !== Math.ceil(width / 8) * height) return { ok: false, reason: "bad_frame" };
-  return { ok: true, bits, width, height, orientation };
+  // 长度按位深算；`width * height` 为奇数时 `w*h/2` 不是整数，长度天然对不上即 `bad_frame`。
+  // The length follows the depth; an odd `width * height` makes `w*h/2` non-integral, so the length
+  // cannot match and the frame is `bad_frame` without a special case.
+  const expected = bpp === 4 ? (width * height) / 2 : Math.ceil(width / 8) * height;
+  if (bits.length !== expected) return { ok: false, reason: "bad_frame" };
+  return { ok: true, bits, width, height, bpp, orientation };
 }
 
 /// 远程切朝向：`PUT /orientation` 一次，正文就是档位名。200 只表示受理，不表示已经生效。

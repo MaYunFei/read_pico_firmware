@@ -27,7 +27,7 @@ M20 的 `GET /screen` 把物理 framebuffer 压成 1bpp 回传。真机上看浏
 
 ## 代价
 
-- 一次取图从 104 KB 变 208 KB。手动刷新、局域网，可以忽略。
+- 一次取图从 104 KB 变 416 KB。手动刷新、局域网，可以忽略。
 - `readScreen` 多一条兼容分支（无 `X-Screen-Bpp` 的老固件）。分支只有两行校验，值。
 - 旋转发生在服务端，所以 `/api/device/screen.png` 的尺寸**不等于** `X-Screen-Width/Height` 原值：
   `portrait` 时是 684×1216。这个差异写进 PROTOCOL，前端不要自己算。

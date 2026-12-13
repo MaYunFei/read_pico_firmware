@@ -347,20 +347,24 @@ mirror keeps the gray levels instead of crushing them.
 | 项 / Item | 值 / Value |
 | --- | --- |
 | 响应体（`bpp=1`）| 面板尺寸的 1bpp：MSB 先、`1` = 白、每行末尾补零，与 `POST /image` 的 1bpp 同构 / panel-sized 1bpp: MSB first, `1` = white, rows zero-padded, the same layout `POST /image` takes |
-| 响应体（`bpp=4`）| 面板 framebuffer 原样：每像素 4 bit，**偶数 x 在低半字节**，即内部布局直出，207,936 字节 / the panel framebuffer as it is: 4 bits per pixel, **even x in the low nibble**, its internal layout straight out, 207,936 bytes |
+| 响应体（`bpp=4`）| 面板 framebuffer 原样：每像素 4 bit，**偶数 x 在低半字节**，即内部布局直出，1216×684 时为 415,872 字节 / the panel framebuffer as it is: 4 bits per pixel, **even x in the low nibble**, its internal layout straight out, 415,872 bytes at 1216×684 |
 | `Content-Type` | `image/x-readpico-1bpp` / `image/x-readpico-4bpp` |
 | `X-Screen-Width` / `X-Screen-Height` | 面板物理尺寸，横放的本机是 `1216` / `684` / the panel's physical size, `1216`, `684` on this board |
 | `X-Screen-Bpp` | 实际回传的位深，`1` 或 `4`；旧固件没有这个头，按 `1` 处理 / the bit depth actually returned, `1` or `4`; older firmware omits it, read as `1` |
 | `X-Screen-Orientation` | `portrait` 或 `landscape`；**这是视角提示**：`landscape` 时响应体可以直接当横图看，`portrait` 时面板内容相对它顺时针转了 90°（2026-12-13 真机确认：竖版档下宽高仍是 `1216` / `684`，只是画在面板坐标里的内容转了）/ `portrait` or `landscape`; a viewing hint: in landscape the body reads directly as the wide image, while portrait is that same panel bitmap with the content rotated 90° clockwise / `landscape` |
 | `Cache-Control` | `no-store` |
 
-传输量：1bpp ≈ 104 KB（152 × 684），4bpp ≈ 208 KB（608 × 684）。分块发送，客户端按 chunked 收齐即可。
-Roughly 104 KB for 1bpp (152 × 684) and 208 KB for 4bpp (608 × 684), sent chunked; read the body to the end.
+传输量：1bpp = 103,968 字节（152 × 684），4bpp = 415,872 字节（608 × 684）。分块发送，客户端按 chunked 收齐即可。
+103,968 bytes for 1bpp (152 × 684) and 415,872 for 4bpp (608 × 684), sent chunked; read the body to the end.
 
 > 想在屏幕上看到**正立**的画面，客户端要把 `portrait` 的响应体顺时针旋转 90°（服务端代理
 > `/api/device/screen.png` 就是这么做的，所以它给的 PNG 永远是正立的）。
 > To see an **upright** image, a client rotates a `portrait` body 90° clockwise, which is what the
 > server's `/api/device/screen.png` proxy does; its PNGs are always upright.
+
+> 查询串限 64 字节：超过时里面的 `bpp` 读不到，按缺省 `1` 处理（响应会如实报 `X-Screen-Bpp: 1`）。
+> The query string is capped at 64 bytes: beyond that `bpp` cannot be read and the default `1` applies,
+> which `X-Screen-Bpp` then reports truthfully.
 
 > 浏览器不要直接跨域取这个地址：取回的是裸位图，浏览器不能当图片解码。网页走服务端
 > `GET /api/device/screen.png`，由它转成 8 位灰度 PNG。

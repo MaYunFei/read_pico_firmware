@@ -546,26 +546,50 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     };
   });
 
-  // 设备画面：把 `GET /screen` 的裸 1bpp 展开成 8 位灰度再编 PNG，供网页直接看图。服务端不缓存，
-  // 每请求读一次设备；不在画布页是 409，读不到或帧不对是 502。
-  // The device screen: the raw 1bpp of `GET /screen` expanded to 8-bit gray and encoded as PNG, so the
-  // page can show it. Nothing is cached — every request reads the device; off the Canvas page is 409,
-  // an unreachable device or a bad frame is 502.
+  // 设备画面：把 `GET /screen` 的位图（4bpp 面板原生 16 级灰，老固件 1bpp）展开成 8 位灰度再编
+  // PNG，供网页直接看图。竖屏档的内容在面板坐标里转了 90°，这里顺时针转回来，所以这个代理给的 PNG
+  // 永远是正立的。服务端不缓存，每请求读一次设备；不在画布页是 409，读不到或帧不对是 502。
+  // The device screen: the bitmap of `GET /screen` (4bpp, the panel's native 16 levels; 1bpp from
+  // older firmware) expanded to 8-bit gray and encoded as PNG, so the page can show it. Portrait
+  // content sits rotated 90° inside the panel's coordinates, so it is turned back clockwise here and
+  // this proxy's PNGs are always upright. Nothing is cached — every request reads the device; off the
+  // Canvas page is 409, an unreachable device or a bad frame is 502.
   app.get(DEVICE_SCREEN_PATH, async (_request, reply) => {
     const screen = await readScreen(deviceTarget());
     if (!screen.ok) {
       const status = screen.reason === "not_canvas" ? 409 : 502;
       return reply.code(status).send({ code: "device", message: screen.reason });
     }
-    // 1bpp 展开成 8 位灰度：1 = 白 = 255，0 = 黑 = 0，与 /screen 的位序一致。
-    // Expand 1bpp into 8-bit gray: 1 = white = 255, 0 = black = 0, the same bit order as /screen.
-    const gray = new Uint8Array(screen.width * screen.height);
-    for (let i = 0; i < gray.length; i += 1) {
-      gray[i] = (screen.bits[i >> 3]! & (0x80 >> (i & 7))) !== 0 ? 255 : 0;
+    // 位图 → 8 位灰：4bpp 是面板原生 16 级（nibble * 17 把 0..15 铺满 0..255），1bpp 仍是黑白。
+    // A bitmap into 8-bit gray: 4bpp is the panel's native 16 levels (nibble * 17 spreads 0..15 over
+    // 0..255), while 1bpp stays black and white.
+    const pixels = screen.width * screen.height;
+    const gray = new Uint8Array(pixels);
+    if (screen.bpp === 4) {
+      for (let i = 0; i < pixels; i += 1) {
+        const byte = screen.bits[i >> 1]!;
+        const nibble = (i & 1) === 0 ? byte & 0x0f : byte >> 4;
+        gray[i] = nibble * 17;
+      }
+    } else {
+      for (let i = 0; i < pixels; i += 1) {
+        gray[i] = (screen.bits[i >> 3]! & (0x80 >> (i & 7))) !== 0 ? 255 : 0;
+      }
     }
+    // 竖屏档下响应体是「面板坐标里的竖版内容」，顺时针转 90° 才是正立的 684×1216。
+    // In the portrait gear the body is portrait content inside the panel's coordinates, so a 90°
+    // clockwise turn makes it the upright 684×1216 image.
+    const upright =
+      screen.orientation === "portrait" ? rotateCw(gray, screen.width, screen.height) : null;
     // 交给 reply 的必须是 Buffer：裸 `Uint8Array` 会被当成对象序列化成 JSON。
     // What reply gets must be a Buffer: a bare `Uint8Array` would be serialised as a JSON object.
-    const png = Buffer.from(encodeGrayPng(gray, screen.width, screen.height));
+    const png = Buffer.from(
+      encodeGrayPng(
+        upright ? upright.gray : gray,
+        upright ? upright.width : screen.width,
+        upright ? upright.height : screen.height,
+      ),
+    );
     return reply
       .header("cache-control", "no-store")
       .header("x-device-orientation", screen.orientation)
@@ -769,6 +793,22 @@ function headerRecord(headers: IncomingHttpHeaders): Record<string, string | und
     record[name] = Array.isArray(value) ? value.join(", ") : value;
   }
   return record;
+}
+
+// 顺时针 90°：源 w×h → 新图 h×w；新图 (x, y) 取源 (y, h-1-x)。
+// 90° clockwise: a w×h source becomes h×w, and the output pixel (x, y) reads source (y, h-1-x).
+function rotateCw(
+  gray: Uint8Array,
+  width: number,
+  height: number,
+): { gray: Uint8Array; width: number; height: number } {
+  const out = new Uint8Array(gray.length);
+  for (let y = 0; y < width; y += 1) {
+    for (let x = 0; x < height; x += 1) {
+      out[y * height + x] = gray[(height - 1 - x) * width + y]!;
+    }
+  }
+  return { gray: out, width: height, height: width };
 }
 
 /* ---- 照片 / Photos ---- */

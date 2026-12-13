@@ -199,7 +199,7 @@ M20 的镜像跑通了，但看到了两个问题：画面只有黑白（面板�
 
 | # | 标准 | 怎么验证 |
 | --- | --- | --- |
-| 1 | `curl '/screen?bpp=4'` 回 207,936 字节、`X-Screen-Bpp: 4`、`content-type: image/x-readpico-4bpp`；`?bpp=3` 回 422 | 真机 + curl |
+| 1 | `curl '/screen?bpp=4'` 回 415,872 字节、`X-Screen-Bpp: 4`、`content-type: image/x-readpico-4bpp`；`?bpp=3` 回 422 | 真机 + curl |
 | 2 | 同一画面下 4bpp 展开的灰度与设备面板一致，细笔画与天气图标不再碎成噪点 | 真机 + 目视 |
 | 3 | 设备竖屏时 `/api/device/screen.png` 是 684×1216 正立图；横屏时是 1216×684 | 宿主测试 + 浏览器 |
 | 4 | 旧固件（无 `X-Screen-Bpp`）下代理仍可用（按 1bpp 处理） | 宿主测试 |
