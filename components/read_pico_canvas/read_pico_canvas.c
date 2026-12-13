@@ -34,6 +34,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "read_pico_font_store.h"
 #include "read_pico_listen.h"
 
@@ -365,22 +366,30 @@ static esp_err_t screen_handler(httpd_req_t* req) {
         }
     }
 
-    char value[16];
-    snprintf(value, sizeof(value), "%d", w);
-    httpd_resp_set_hdr(req, "X-Screen-Width", value);
-    snprintf(value, sizeof(value), "%d", h);
-    httpd_resp_set_hdr(req, "X-Screen-Height", value);
+    // httpd_resp_set_hdr() 只存指针不复制，两个头必须各用一块缓冲，否则后写的值会覆盖前一个。
+    // httpd_resp_set_hdr() keeps the pointer instead of copying, so each header needs its own
+    // buffer; otherwise the later value overwrites the earlier one.
+    char width_value[16];
+    char height_value[16];
+    snprintf(width_value, sizeof(width_value), "%d", w);
+    httpd_resp_set_hdr(req, "X-Screen-Width", width_value);
+    snprintf(height_value, sizeof(height_value), "%d", h);
+    httpd_resp_set_hdr(req, "X-Screen-Height", height_value);
     bool fixed = false;
     const char* orient = s_cfg.orientation ? s_cfg.orientation(&fixed, s_cfg.sink_ctx) : NULL;
     httpd_resp_set_hdr(req, "X-Screen-Orientation", orient ? orient : "portrait");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "image/x-readpico-1bpp");
 
+    // 2 KiB 一块，每块让出一次：16 KiB 一块会瞬间填满 socket 发送缓冲，5 s 内抽不干就 EAGAIN。
+    // 2 KiB chunks, yielding between them: a 16 KiB chunk fills the socket send buffer at once and
+    // hits EAGAIN if it cannot be drained within the wait timeout.
     esp_err_t err = ESP_OK;
     for (size_t sent = 0; sent < bytes && err == ESP_OK;) {
-        const size_t chunk = (bytes - sent) > 16384 ? 16384 : (bytes - sent);
+        const size_t chunk = (bytes - sent) > 2048 ? 2048 : (bytes - sent);
         err = httpd_resp_send_chunk(req, (const char*)out + sent, (ssize_t)chunk);
         sent += chunk;
+        if (err == ESP_OK && sent < bytes) vTaskDelay(1);
     }
     if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
     free(out);
@@ -588,6 +597,9 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
     // /image, /state, font intake and the listen routes /listen/chapter and WS /listen share one server.
     http.max_uri_handlers = 10;
     http.recv_wait_timeout = 5;
+    // 整屏 1bpp 回传 103,968 B，慢链路上要给发送留足抽干缓冲的时间。
+    // A full 1bpp screen is 103,968 B; a slow link needs room to drain the send buffer.
+    http.send_wait_timeout = 20;
     http.lru_purge_enable = true;
     http.close_fn = read_pico_listen_http_close;
     err = httpd_start(&s_http, &http);
