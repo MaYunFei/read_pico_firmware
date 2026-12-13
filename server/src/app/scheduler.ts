@@ -2,11 +2,13 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：推送调度：「到点没有」的纯判定、跑一次的编排、以及可 start/stop 的定时器。
- * 渲染、读图与推送都由调用方注入，本文件不联网、不启动 HTTP 服务、除注入的 now 之外不读时钟。
+ * 中文：推送调度：「到点没有」的纯判定、跑一次的编排、内容指纹门控、以及可 start/stop 的定时器。
+ * 指纹没变就不推，每 6 h 兜底一次；渲染、读图与推送都由调用方注入，本文件不联网、不启动 HTTP
+ * 服务、除注入的 now 之外不读时钟。
  *
- * English: Push scheduling: the due check, the once-through orchestration and a start/stop
- * timer. Rendering, image loading and pushing are injected; this file does no networking, starts
+ * English: Push scheduling: the due check, the once-through orchestration, content fingerprint
+ * gating and a start/stop timer. An unchanged fingerprint pushes nothing, with a six-hour
+ * backstop. Rendering, image loading and pushing are injected; this file does no networking, starts
  * no HTTP server, and reads no clock but the injected one.
  *
  * 冻结：失败也更新 lastAttemptAt，弱网时不会每一拍都去打设备；改这个取舍就是改调度语义。
@@ -14,10 +16,19 @@
  * changing that trade-off changes what the scheduler means.
  */
 
-import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../device/client.js";
+import { createHash } from "node:crypto";
+
+import type {
+  DeviceTarget,
+  PushFrame,
+  PushOptions,
+  PushResult,
+  StateRead,
+} from "../device/client.js";
 import type { DashboardDocument } from "../render/document.js";
 import {
   CLOCK_BOARD,
+  clockBoardRect,
   paintClockBoard,
   todayPlan,
   type ClockWeather,
@@ -32,6 +43,20 @@ import type { AppConfig } from "./config.js";
 const DEFAULT_TICK_MS = 15000;
 /// 时钟看板的时区，与 weather.ts 一致。/ The clock board's time zone, the same as weather.ts.
 const CLOCK_TZ = "Asia/Shanghai";
+/// 内容没变也至少这么久推一次：设备的 RTC 靠推送里的 utc 校准，太稀疏就会漂。
+/// Even unchanged content is pushed this often: the device's RTC is calibrated by the pushed utc.
+const CALIBRATE_MS = 6 * 60 * 60 * 1000;
+
+/// 跨拍保留的门控状态：上一次推送的内容指纹与成功时间。
+/// The gate's keepsake across ticks: the last pushed fingerprint and when it succeeded.
+export interface PushGate {
+  fingerprint: string;
+  pushedAt: number;
+}
+
+export function newPushGate(): PushGate {
+  return { fingerprint: "", pushedAt: 0 };
+}
 
 /// 到点没有：首次（lastAttemptAt === 0）也算到点。
 export function isDue(now: number, lastAttemptAt: number, intervalMs: number): boolean {
@@ -56,6 +81,9 @@ export interface RunDeps {
   /// 取天气；返回 null 表示这次没有。抛错由调度器吞掉当 null。
   /// Fetches weather; null means nothing this time. Throws are swallowed into null.
   weather?: (city: WeatherCity) => Promise<ClockWeather | null>;
+  /// 探活：只在跳过推送的那一拍用，找「设备重启后没帧」与离线状态。
+  /// Probe, used only on a skipped tick: catches a freshly rebooted device and reports offline.
+  probe?: (target: DeviceTarget) => Promise<StateRead>;
   /// 当前时间，默认 Date.now。/ Current time, Date.now by default.
   now?: () => number;
 }
@@ -63,7 +91,7 @@ export interface RunDeps {
 /// 一拍的结果。`skipped` 不算失败，下一拍再来。/ One tick's outcome; `skipped` is not a failure.
 export type RunOutcome =
   | { status: "pushed"; pages: number }
-  | { status: "skipped"; reason: "too_soon" | "unreachable" | "not_canvas" }
+  | { status: "skipped"; reason: "too_soon" | "unreachable" | "not_canvas" | "unchanged" }
   | { status: "render_failed"; message: string }
   | { status: "push_failed"; reason: string; message?: string };
 
@@ -80,12 +108,30 @@ function skipped(): RunOutcome {
   return { status: "skipped", reason: "too_soon" };
 }
 
+// 一组帧的内容指纹：把每页字节依次拼进同一个 sha1。
+// The content fingerprint of a set: every page's bytes fed into one sha1 in order.
+function fingerprintOf(pages: readonly Uint8Array[]): string {
+  const hash = createHash("sha1");
+  for (const page of pages) hash.update(page);
+  return hash.digest("hex");
+}
+
+// 这一拍准备好的东西：帧、可选的时钟头与内容指纹。
+// What one tick prepared: the frames, an optional clock header and the content fingerprint.
+interface Prepared {
+  pages: PushFrame[];
+  /// 只有时钟源有：`x,y,w,h,time_px,date_px,date_gap,utc`。
+  clock?: string;
+  /// 内容指纹（出帧字节的 sha1）：不含时间，因为时间已不画进帧。
+  fingerprint: string;
+}
+
 // source 是 image 时的一页：读图 → 换算成帧 → 量化到 16 级 → 编成 PNG。
 // 任何一步失败都往上报，由 runOnce 折成 render_failed，一页都不推。
 // One page when source is image: read the file, convert it to a frame, quantise to 16 levels,
 // then encode a PNG. A failing step goes up and runOnce folds it into render_failed, pushing
 // nothing at all.
-async function imagePage(deps: RunDeps): Promise<PushFrame[]> {
+async function imagePage(deps: RunDeps): Promise<Prepared> {
   const loadImage = deps.loadImage;
   if (loadImage === undefined) {
     throw new Error(
@@ -99,16 +145,20 @@ async function imagePage(deps: RunDeps): Promise<PushFrame[]> {
   const bytes = await loadImage(name);
   const gray = quantize16(await photoToFrame(bytes));
   const png = await frameToPng(gray);
-  return [{ bytes: new Uint8Array(png), contentType: "image/png" }];
+  const frame = new Uint8Array(png);
+  return {
+    pages: [{ bytes: frame, contentType: "image/png" }],
+    fingerprint: fingerprintOf([frame]),
+  };
 }
 // source 是 clock 时的一页：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG。
-// 时间与日期画进帧里，设备只当显示器，因此不再下发 X-Canvas-Clock。天气抛错当没有 weather，
-// 不算失败。
+// 时间与日期不画进帧（矩形留白），改为下发 X-Canvas-Clock，由设备自走时；天气抛错当没有
+// weather，不算失败。
 // One page when source is clock: optional weather, then the quote, today's plan, the landscape
-// frame and its PNG. The time and date are painted into the frame so the device is only a
-// display, which is why no X-Canvas-Clock is sent. A throwing weather fetch counts as no
-// weather rather than a failure.
-async function clockPage(deps: RunDeps): Promise<PushFrame[]> {
+// frame and its PNG. The time and date are not painted (the rectangle stays blank); they go down
+// as X-Canvas-Clock for the device to run itself. A throwing weather fetch counts as no weather
+// rather than a failure.
+async function clockPage(deps: RunDeps): Promise<Prepared> {
   const now = (deps.now ?? Date.now)();
   let weather: ClockWeather | null = null;
   if (deps.weather !== undefined) {
@@ -120,39 +170,88 @@ async function clockPage(deps: RunDeps): Promise<PushFrame[]> {
   }
   const quote = deps.config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
   const plan = todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ);
-  // 时间与日期画进帧里：设备只当显示器，预览与推送才能逐像素一致。
-  // The time and date are painted into the frame so the device is only a display and the preview
-  // matches the pushed frame pixel for pixel.
-  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: true };
+  // 时间与日期留给设备自己画：帧里那块矩形留白，七个几何量加 utc 走 X-Canvas-Clock。
+  // 不带字体段，设备用当前阅读字体。
+  // The time and date are left to the device: the rect stays blank in the frame and its seven
+  // geometry numbers plus the utc travel in X-Canvas-Clock. No font segment: the device uses the
+  // reading font it already has.
+  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false };
+  const rect = clockBoardRect(input);
+  const clock = [
+    rect.x,
+    rect.y,
+    rect.width,
+    rect.height,
+    rect.timePx,
+    rect.datePx,
+    rect.dateGap,
+    Math.floor(now / 1000),
+  ].join(",");
   const frame = paintClockBoard(input);
   // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高写错不会抛错，只会编出一张花屏。
   // Landscape and portrait share the same pixel count, so a wrong size here never throws.
   const png = await frameToPng(frame, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
-  return [{ bytes: new Uint8Array(png), contentType: "image/png" }];
+  return {
+    pages: [{ bytes: new Uint8Array(png), contentType: "image/png" }],
+    clock,
+    fingerprint: fingerprintOf([frame]),
+  };
 }
 
-/// 跑一次：按内容源出帧 → 推送，把三种失败都折成 outcome，绝不抛。
-export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
-  let pages: readonly (Uint8Array | PushFrame)[];
+/// 跑一次：按内容源出帧 → 指纹门控 → 推送，把三种失败都折成 outcome，绝不抛。
+/// 指纹没变就不推（只探活一次）；距上次成功推送满 6 h 或从未推过时必推。
+/// One run: render by content source, gate on the fingerprint, then push, folding the three kinds
+/// of failure into outcomes and never throwing. An unchanged fingerprint pushes nothing (it only
+/// probes once); six hours since the last success, or no success at all, always pushes.
+export async function runOnce(deps: RunDeps, gate: PushGate = newPushGate()): Promise<RunOutcome> {
+  let prepared: Prepared;
   try {
     const source = deps.config.push.source;
     if (source === "image") {
-      pages = await imagePage(deps);
+      prepared = await imagePage(deps);
     } else if (source === "clock") {
-      pages = await clockPage(deps);
+      prepared = await clockPage(deps);
     } else {
-      pages = deps.render(deps.config.dashboard);
+      const gray = deps.render(deps.config.dashboard);
+      prepared = {
+        pages: gray.map((bytes) => ({ bytes, contentType: "image/x-readpico-1bpp" })),
+        fingerprint: fingerprintOf(gray),
+      };
     }
   } catch (error) {
     return { status: "render_failed", message: describe(error) };
+  }
+
+  const now = (deps.now ?? Date.now)();
+  const forced = gate.pushedAt === 0 || now - gate.pushedAt >= CALIBRATE_MS;
+  if (!forced && prepared.fingerprint === gate.fingerprint) {
+    // 内容没变：只探活一次，看设备是不是刚重启（重启后屏上还是状态页，得马上补一帧）。
+    // Nothing changed: probe once to catch a just-rebooted device, whose screen is still the status view.
+    const target = { host: deps.config.device.host, port: deps.config.device.port };
+    let probed: StateRead | null = null;
+    if (deps.probe !== undefined) {
+      // 探活自己抛错按「没探到」处理，不让异常从 runOnce 漏出去。
+      // A throwing probe counts as no probe, so no exception escapes runOnce.
+      try {
+        probed = await deps.probe(target);
+      } catch {
+        probed = null;
+      }
+    }
+    if (probed !== null && !probed.ok) return { status: "skipped", reason: "unreachable" };
+    if (probed === null || probed.frames !== 0) return { status: "skipped", reason: "unchanged" };
   }
 
   let result: PushResult;
   try {
     result = await deps.push(
       { host: deps.config.device.host, port: deps.config.device.port },
-      pages,
-      { minIntervalMs: deps.config.push.intervalMs, persist: deps.config.push.persist },
+      prepared.pages,
+      {
+        minIntervalMs: deps.config.push.intervalMs,
+        persist: deps.config.push.persist,
+        clock: prepared.clock,
+      },
     );
   } catch (error) {
     // pushPages 本身不抛；注入的实现抛了也折成失败，不让异常漏给定时器。
@@ -160,7 +259,13 @@ export async function runOnce(deps: RunDeps): Promise<RunOutcome> {
     return { status: "push_failed", reason: "threw", message: describe(error) };
   }
 
-  if (result.ok) return { status: "pushed", pages: result.pages };
+  if (result.ok) {
+    // 推成功才记账：失败时指纹不落，下一拍还能再试同一份内容。
+    // Only a success is recorded: a failure keeps the gate so the next tick retries the same content.
+    gate.fingerprint = prepared.fingerprint;
+    gate.pushedAt = now;
+    return { status: "pushed", pages: result.pages };
+  }
   const reason = result.reason;
   if ((RETRYABLE as readonly string[]).includes(reason)) {
     return { status: "skipped", reason: reason as "too_soon" | "unreachable" | "not_canvas" };
@@ -201,6 +306,9 @@ export function createScheduler(deps: SchedulerDeps, tickMs: number = DEFAULT_TI
   // 上次尝试时间；0 表示还没跑过，因此首拍一定到点。
   // Last attempt time; 0 means never ran, so the first tick is always due.
   let lastAttempt = 0;
+  // 内容指纹门控跨拍保留；进程重启后归零，因此开机立刻推一次。
+  // The content gate survives ticks; it starts empty on process start, so boot pushes at once.
+  const gate = newPushGate();
   let running = false;
   let stopped = false;
   let stopTimer: (() => void) | null = null;
@@ -214,7 +322,7 @@ export function createScheduler(deps: SchedulerDeps, tickMs: number = DEFAULT_TI
     running = true;
     // 成败都记这一次尝试，避免弱网时每 15 s 打一次设备。
     // The attempt counts either way, so a weak link is not hit every 15 s.
-    const outcome = await runOnce(deps).finally(() => {
+    const outcome = await runOnce(deps, gate).finally(() => {
       running = false;
       lastAttempt = now();
     });

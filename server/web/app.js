@@ -99,6 +99,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
           return "距上次成功不足一个间隔（限频）/ too soon after the last accepted set" + suffix;
         if (outcome.reason === "unreachable") return "设备不可达 / device unreachable" + suffix;
         if (outcome.reason === "not_canvas") return "设备不在画布页 / device is not on the Canvas page" + suffix;
+        if (outcome.reason === "unchanged") return "内容没变，没有推送 / unchanged, nothing pushed" + suffix;
         return "跳过：" + outcome.reason + " / skipped" + suffix;
       case "render_failed":
         return "渲染失败 / render failed: " + outcome.message + suffix;

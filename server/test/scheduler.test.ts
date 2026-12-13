@@ -3,28 +3,32 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
- * 定时器的注册与停止，以及按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → 横版 PNG，时间由服务器画进帧里）。
+ * 定时器的注册与停止、按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → 横版 PNG 且矩形留白并下发
+ * 时钟头），以及内容指纹门控（不变不推、六小时兜底、重启补偿、探活失败）。
  * 渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
- * only when due, the reentry guard, no run after stop, the timer's registration and stop, and the
- * branch by content source (dashboard to 1bpp, photo to PNG, clock to a landscape PNG with the
- * time painted in by the server). Rendering, weather, image loading and pushing are fakes; nothing
- * touches the network, the device or a real timer.
+ * only when due, the reentry guard, no run after stop, the timer's registration and stop, the
+ * branch by content source (dashboard to 1bpp, photo to PNG, clock to a landscape PNG whose clock
+ * rectangle stays blank with the clock header sent), and the fingerprint gate (unchanged skips,
+ * the six-hour backstop, the reboot compensation and a failing probe). Rendering, weather, image
+ * loading and pushing are fakes; nothing touches the network, the device or a real timer.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createCanvas } from "@napi-rs/canvas";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 
 import type { AppConfig } from "../src/app/config.js";
 import { defaultConfig } from "../src/app/config.js";
-import type { RunDeps, RunOutcome } from "../src/app/scheduler.js";
-import { createScheduler, isDue, runOnce } from "../src/app/scheduler.js";
-import type { DeviceTarget, PushFrame, PushOptions, PushResult } from "../src/device/client.js";
+import type { PushGate, RunDeps, RunOutcome } from "../src/app/scheduler.js";
+import { createScheduler, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
+import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
 import type { ClockWeather } from "../src/render/clock.js";
+import { CLOCK_BOARD, clockBoardRect, paintClockBoard, todayPlan } from "../src/render/clock.js";
 import { PaintError } from "../src/render/paint.js";
+import { quoteOfDay } from "../src/render/quotes.js";
 import { DEFAULT_CITY, type WeatherCity } from "../src/weather.js";
 
 // 一次推送的入参，测试用它数调用次数并核对传下去的 persist / minIntervalMs。
@@ -193,9 +197,17 @@ test("createScheduler：到点才推，间隔前进后才推第三拍", async ()
   const now = 5_000_000;
   const clock = { value: now };
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  // 内容每拍变一份，否则指纹门控会把第三拍挡掉，这里要看的是到点判定。
+  // Every tick renders different bytes, or the fingerprint gate would stop the third tick; the due
+  // check is what this case is about.
+  let ink = 0;
+  const render: RunDeps["render"] = () => {
+    ink += 1;
+    return [new Uint8Array([ink])];
+  };
   const scheduler = createScheduler({
     config: testConfig({ intervalMs: 300000 }),
-    render: renderPages(1),
+    render,
     push,
     now: () => clock.value,
   });
@@ -303,10 +315,10 @@ const FAKE_WEATHER: ClockWeather = {
 };
 
 // 一帧横版 PNG 的宽度、高度与字节数：IHDR 的宽高在 16..23 字节，写错成 684×1216 不抛错，
-// 只能在这里看出来；字节数下限用来证明帧里确实有墨（时间、日期、天气、名言、计划都画上了）。
+// 只能在这里看出来；字节数下限用来证明帧里确实有墨（天气、名言、计划都画上了）。
 // The width, height and byte count of one landscape PNG: IHDR's size sits at bytes 16..23, so a
 // portrait frame never throws and only shows up here; the lower byte bound proves the frame has
-// ink in it (time, date, weather, quote and plan all painted).
+// ink in it (weather, quote and plan all painted).
 function assertLandscapePng(frame: PushFrame): void {
   assert.equal(frame.contentType, "image/png");
   assert.deepEqual([...frame.bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
@@ -319,7 +331,35 @@ function assertLandscapePng(frame: PushFrame): void {
   );
 }
 
-test("source=clock：取一次天气、推一页 1216×684 且有墨的 PNG，并且不发 X-Canvas-Clock", async () => {
+// 时钟头的七个几何量：与 clockBoardRect() 同源，外加 utc 秒。
+// The seven geometry numbers of the clock header: the same source as clockBoardRect(), plus the
+// utc in seconds.
+function clockSegments(clock: string | undefined): string[] {
+  assert.equal(
+    typeof clock,
+    "string",
+    `应下发时钟头 / the clock header should be sent: ${String(clock)}`,
+  );
+  const segments = (clock as string).split(",");
+  assert.equal(segments.length, 8, `时钟头应为 8 段 / the clock header takes 8 segments: ${String(clock)}`);
+  for (const segment of segments) assert.match(segment, /^\d+$/);
+  return segments;
+}
+
+// 服务端喂给 paintClockBoard 的那份输入；矩形与字号都由它定。
+// The input the server feeds paintClockBoard; the rectangle and type sizes come from it.
+function clockInput(config: AppConfig, now: number, weather: ClockWeather | null) {
+  return {
+    now,
+    timezone: "Asia/Shanghai",
+    weather,
+    quote: config.clock.quote ?? quoteOfDay(now, "Asia/Shanghai"),
+    plan: todayPlan(config.dashboard.blocks, now, "Asia/Shanghai"),
+    paintClock: false,
+  };
+}
+
+test("source=clock：取一次天气、推一页 1216×684 的 PNG，矩形留白并下发时钟头", async () => {
   const config = testConfig({ source: "clock" });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const cities: WeatherCity[] = [];
@@ -336,18 +376,40 @@ test("source=clock：取一次天气、推一页 1216×684 且有墨的 PNG，�
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.deepEqual(cities, [DEFAULT_CITY]);
   assert.equal(calls.length, 1);
-  assertLandscapePng(calls[0]!.pages[0] as PushFrame);
-  // 时间由服务器画进帧里，设备只当显示器，所以不再下发时钟头。
-  // The server paints the time into the frame and the device is only a display, so the clock
-  // header is no longer sent.
+  const frame = calls[0]!.pages[0] as PushFrame;
+  assertLandscapePng(frame);
+
+  // 时钟头：七个几何量与 clockBoardRect() 一致，最后一段是 utc 秒。
+  // The clock header: the seven geometry numbers match clockBoardRect(), the last segment is the utc
+  // in seconds.
+  const segments = clockSegments(calls[0]!.opts?.clock);
+  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  assert.deepEqual(
+    segments.slice(0, 7),
+    [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String),
+  );
+  assert.equal(segments[7], String(Math.floor(CLOCK_NOW / 1000)));
+
+  // 帧里那块矩形是留白（灰度为白），交给设备自己画时间与日期。
+  // The rectangle stays blank in the frame (white in grayscale), left for the device to paint the
+  // time and date into.
+  const image = await loadImage(Buffer.from(frame.bytes));
+  const canvas = createCanvas(CLOCK_BOARD.width, CLOCK_BOARD.height);
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0);
+  const { data } = context.getImageData(rect.x, rect.y, rect.width, rect.height);
+  let darkest = 255;
+  for (let at = 0; at < data.length; at += 4) {
+    darkest = Math.min(darkest, data[at]!, data[at + 1]!, data[at + 2]!, data[at + 3]!);
+  }
   assert.equal(
-    calls[0]!.opts?.clock,
-    undefined,
-    `source clock 不该带时钟头 / must not send the clock header: ${String(calls[0]!.opts?.clock)}`,
+    darkest,
+    255,
+    `时钟矩形应全白 / the clock rectangle should be white: darkest ${darkest}`,
   );
 });
 
-test("source=clock：天气抛错 → 仍 pushed，一页有墨的 PNG，时钟头照旧不发", async () => {
+test("source=clock：天气抛错 → 仍 pushed，一页 PNG，时钟头照旧下发", async () => {
   const config = testConfig({ source: "clock" });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const outcome = await runOnce({
@@ -362,10 +424,12 @@ test("source=clock：天气抛错 → 仍 pushed，一页有墨的 PNG，时钟�
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
   assertLandscapePng(calls[0]!.pages[0] as PushFrame);
-  assert.equal(calls[0]!.opts?.clock, undefined);
+  const segments = clockSegments(calls[0]!.opts?.clock);
+  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, null));
+  assert.deepEqual(segments.slice(0, 7), [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String));
 });
 
-test("source=clock：没接 weather → 仍推送，一页有墨的 PNG，时钟头照旧不发", async () => {
+test("source=clock：没接 weather → 仍推送，一页 PNG，时钟头照旧下发", async () => {
   const config = testConfig({ source: "clock" });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const outcome = await runOnce({
@@ -377,7 +441,9 @@ test("source=clock：没接 weather → 仍推送，一页有墨的 PNG，时钟
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
   assertLandscapePng(calls[0]!.pages[0] as PushFrame);
-  assert.equal(calls[0]!.opts?.clock, undefined);
+  const segments = clockSegments(calls[0]!.opts?.clock);
+  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, null));
+  assert.deepEqual(segments.slice(0, 7), [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String));
 });
 
 test("source=dashboard / image 不发时钟头（回归）", async () => {
@@ -395,4 +461,127 @@ test("source=dashboard / image 不发时钟头（回归）", async () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.opts?.clock, undefined, `source ${source} 不该带时钟头 / must not send the clock header`);
   }
+});
+
+/* ---- 指纹门控 / Fingerprint gate ---- */
+
+// 假探活的缺省应答：在线、画布页、已经收到过帧。
+// The default answer of the fake probe: online, on the Canvas page, frames already received.
+const PROBED_WITH_FRAMES: StateRead = {
+  ok: true,
+  page: "canvas",
+  onUsb: false,
+  chargeState: "",
+  frames: 5,
+};
+
+// 一块可变的时钟 + 假天气 + 假探活：cases 用同一个 gate 连跑两拍。
+// A mutable clock plus fake weather and probe: cases run two ticks against one gate.
+function gateRig(probed: StateRead = PROBED_WITH_FRAMES) {
+  const clock = { value: CLOCK_NOW };
+  let probes = 0;
+  const config = testConfig({ source: "clock" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const deps: RunDeps = {
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => clock.value,
+    weather: async () => FAKE_WEATHER,
+    probe: async () => {
+      probes += 1;
+      return probed;
+    },
+  };
+  return { clock, config, deps, calls, probes: () => probes };
+}
+
+test("指纹门控：内容没变，第二拍不推且只探活一次", async () => {
+  const gate: PushGate = newPushGate();
+  const rig = gateRig();
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
+  assert.equal(rig.calls.length, 1);
+  assert.equal(rig.probes(), 1);
+});
+
+test("指纹门控：内容一变就推", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  rig.config.clock.quote = { text: "慢慢来，比较快", author: "手写" };
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+});
+
+test("指纹门控：内容不变也是 6 h 兜底推一次", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value = CLOCK_NOW + 6 * 60 * 60 * 1000 + 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+  assert.equal(rig.probes(), 0);
+});
+
+test("指纹门控：设备重启（frames 为 0）时内容不变也补推", async () => {
+  const gate = newPushGate();
+  const rig = gateRig({ ...PROBED_WITH_FRAMES, frames: 0 });
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+  assert.equal(rig.probes(), 1);
+});
+
+test("指纹门控：探活不可达 → skipped:unreachable，不推", async () => {
+  const gate = newPushGate();
+  const rig = gateRig({ ok: false, reason: "unreachable" });
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unreachable" });
+  assert.equal(rig.calls.length, 1);
+  assert.equal(rig.probes(), 1);
+});
+
+test("指纹门控：没接 probe 就按「不变不推」，不崩", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+  const { probe: _probe, ...withoutProbe } = rig.deps;
+
+  assert.deepEqual(await runOnce(withoutProbe, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(withoutProbe, gate), { status: "skipped", reason: "unchanged" });
+  assert.equal(rig.calls.length, 1);
+});
+
+test("指纹门控：推失败不记账，下一拍再推同一份内容", async () => {
+  const gate = newPushGate();
+  const clock = { value: CLOCK_NOW };
+  let attempt = 0;
+  const results: PushResult[] = [
+    { ok: false, reason: "unreachable" },
+    { ok: true, pages: 1, elapsedMs: 3 },
+  ];
+  const { push, calls } = pushWith(async () => results[attempt++]!);
+  const deps: RunDeps = {
+    config: testConfig({ source: "clock" }),
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => clock.value,
+    weather: async () => FAKE_WEATHER,
+    probe: async () => PROBED_WITH_FRAMES,
+  };
+
+  assert.deepEqual(await runOnce(deps, gate), { status: "skipped", reason: "unreachable" });
+  clock.value += 60_000;
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 2);
 });

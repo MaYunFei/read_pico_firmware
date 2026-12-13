@@ -278,6 +278,10 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // Weather goes through the cache built once here, so an hour passes between fetches and a
       // failure keeps the last good reading.
       weather: (city) => getWeather(city),
+      // 内容没变的那一拍探活一次，看设备是不是刚重启（重启后屏上还是状态页）。
+      // The tick with unchanged content probes once for a device that has just rebooted, whose
+      // screen is still the status view.
+      probe: (target) => readState(target),
       now: deps.now,
       onOutcome: (outcome) => {
         lastOutcome = outcome;
