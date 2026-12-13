@@ -12,9 +12,11 @@
  * the right column's painting and the line-start prohibition when wrapping. No network, everything
  * is painted in-process.
  *
- * 农历行另有三条：矩形仍然全白、下面那一条带有墨、缺省与空数组逐字节相同；过长时降字号也在这里。
- * The almanac line adds three more: the rect stays white, the band under it carries ink, and the
- * default matches an empty array byte for byte; the size stepping for over-long lines lives here too.
+ * 农历行另有三条：矩形仍然全白、墨迹落在矩形外且与天气块隔开 ≥ 24 px、缺省与空数组逐字节相同；
+ * 过长时降字号也在这里。
+ * The almanac line adds three more: the rect stays white, its ink stays outside the rect at least
+ * 24 px clear of the weather block, and the default matches an empty array byte for byte; the size
+ * stepping for over-long lines lives here too.
  */
 
 import test from "node:test";
@@ -530,17 +532,24 @@ const ALMANAC: readonly AlmanacSegment[] = [
   { text: "距圣诞节 12 天", bold: false },
 ];
 
-// 农历行所在的带：时钟矩形底边往下 10 到 44 行（上边沿距矩形底 ≥ 12 px）。
-// The almanac line's band: 10 to 44 rows below the clock rectangle's bottom edge.
-function almanacBand(): { left: number; top: number; width: number; height: number } {
-  const rect = clockBoardRect(input());
-  return { left: CLOCK_BOARD.margin, top: rect.y + rect.height + 10, width: CLOCK_BOARD.leftWidth, height: 34 };
+// 左栏从某一行往下、每一行是否有墨的连续段（上下沿都含）；矩形下方只有农历行与天气块两段。
+// The left column's inked rows from a given row down, as contiguous runs (both edges inclusive);
+// below the rect there are only the almanac line and the weather block.
+function inkRuns(gray: Uint8Array, from: number): Array<{ top: number; bottom: number }> {
+  const runs: Array<{ top: number; bottom: number }> = [];
+  for (let y = from; y < HEIGHT; y += 1) {
+    if (!hasInk(gray, CLOCK_BOARD.margin, y, CLOCK_BOARD.leftWidth, 1)) continue;
+    const last = runs[runs.length - 1];
+    if (last !== undefined && last.bottom === y - 1) last.bottom = y;
+    else runs.push({ top: y, bottom: y });
+  }
+  return runs;
 }
 
-// 带里最右一个非白像素的 x；没有墨返回 -1。/ The rightmost inked x in the band, or -1.
-function rightmostInk(gray: Uint8Array, band: { left: number; top: number; width: number; height: number }): number {
-  for (let x = band.left + band.width - 1; x >= band.left; x -= 1) {
-    for (let y = band.top; y < band.top + band.height; y += 1) {
+// 这几行里最右一个非白像素的 x；没有墨返回 -1。/ The rightmost inked x in these rows, or -1.
+function rightmostInk(gray: Uint8Array, top: number, bottom: number): number {
+  for (let x = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth - 1; x >= CLOCK_BOARD.margin; x -= 1) {
+    for (let y = top; y <= bottom; y += 1) {
       if (pixelAt(gray, x, y) !== 255) return x;
     }
   }
@@ -548,18 +557,48 @@ function rightmostInk(gray: Uint8Array, band: { left: number; top: number; width
 }
 
 test("农历行：设备时钟矩形仍然全白", () => {
-  const rect = clockBoardRect(input());
+  const rect = clockBoardRect(input({ almanac: ALMANAC }));
   const gray = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
   assertAllWhite(gray, rect.x, rect.y, rect.width, rect.height);
 });
 
-test("农历行：画在时钟矩形下方那一条带里", () => {
-  const band = almanacBand();
+test("农历行：在矩形之外，且与天气块至少隔 24 px", () => {
+  const rect = clockBoardRect(input({ almanac: ALMANAC }));
   const gray = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
+  const runs = inkRuns(gray, rect.y + rect.height + 1);
+  assert.ok(runs.length >= 2, `矩形下方只有 ${runs.length} 段墨 / fewer than two runs below the rect`);
+  const line = runs[0]!;
+  const weather = runs[1]!;
+  const belowRect = rect.y + rect.height;
+  assert.ok(line.top > belowRect, `农历行进了矩形：${line.top} <= ${belowRect} / almanac ink inside the rect`);
+  const gap = weather.top - line.bottom - 1;
+  assert.ok(gap >= 24, `农历行贴住天气：间距 ${gap} < 24 / almanac too close to the weather block`);
+});
+
+test("农历行：看板仍能画全（天气、名言、任务都在）", () => {
+  const rect = clockBoardRect(input({ almanac: ALMANAC }));
+  const gray = paintClockBoard({
+    ...input({ paintClock: false, almanac: ALMANAC }),
+    quote: quoteOfDay(NOW, ZONE),
+    plan: plan([task("回邮件", "今天")], 2),
+  });
+  const runs = inkRuns(gray, rect.y + rect.height + 1);
+  assert.ok(runs.length >= 2, `矩形下方只有 ${runs.length} 段墨 / fewer than two runs below the rect`);
+  const weather = runs[1]!;
   assert.ok(
-    hasInk(gray, band.left, band.top, band.width, band.height),
-    "矩形下方的带里没有墨 / no ink in the band under the rect",
+    hasInk(gray, CLOCK_BOARD.margin, weather.top, CLOCK_BOARD.iconBox, weather.bottom - weather.top + 1),
+    "天气图标没墨 / no ink in the weather icon",
   );
+  assert.ok(
+    hasInk(gray, CLOCK_BOARD.rightLeft, 0, WIDTH - CLOCK_BOARD.rightLeft, HEIGHT),
+    "右栏没墨 / no ink in the right column",
+  );
+});
+
+test("dateGap：恒为底距 6，带不带农历都一样", () => {
+  assert.equal(clockBoardRect(input()).dateGap, 6);
+  assert.equal(clockBoardRect(input({ almanac: ALMANAC })).dateGap, 6);
+  assert.equal(clockBoardRect(input({ almanac: [] })).dateGap, 6);
 });
 
 test("农历行：不给字段与给空数组逐字节相同", () => {
@@ -571,12 +610,31 @@ test("农历行：不给字段与给空数组逐字节相同", () => {
     { text: "", bold: false },
   ];
   assert.deepEqual(paintClockBoard({ ...input(), almanac: blanks }), without);
+  // 矩形也走三行：三条路径算出同一块，且仍是改动前的那些值（dateGap 除外）。
+  // 只钉字体无关的字段，纵向三个数随本机 CJK 字体变。
+  // The rect keeps the three-row path too: one block from all three paths, still the pre-change
+  // values apart from dateGap. Only the font-independent fields are pinned; the vertical three
+  // follow the host's CJK family.
+  const rect = clockBoardRect(input());
+  assert.deepEqual(clockBoardRect({ ...input(), almanac: [] }), rect);
+  assert.deepEqual(clockBoardRect({ ...input(), almanac: blanks }), rect);
+  assert.equal(rect.x, 44);
+  assert.equal(rect.width, 530);
+  assert.equal(rect.datePx, 31);
+  assert.equal(rect.dateGap, 6);
 });
 
 test("农历行：过长时降字号，墨迹不越出左栏", () => {
-  const band = almanacBand();
+  const rect = clockBoardRect(input({ almanac: ALMANAC }));
   const right = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
-
+  // 农历行那一段里最右的一个墨点；矩形只由字体与字号决定，与段内容无关。
+  // The rightmost ink in the almanac run; the rect follows the font and sizes, never the text.
+  function inkOf(segments: readonly AlmanacSegment[]): number {
+    const gray = paintClockBoard(input({ paintClock: false, almanac: segments }));
+    const line = inkRuns(gray, rect.y + rect.height + 1)[0];
+    assert.ok(line !== undefined, "矩形下方没有墨 / no ink below the rect");
+    return rightmostInk(gray, line.top, line.bottom);
+  }
   // 27 px 放不下三段，降字号后仍是一行。
   // Three segments do not fit at 27 px; after stepping down they still stay on one line.
   const long: readonly AlmanacSegment[] = [
@@ -584,16 +642,14 @@ test("农历行：过长时降字号，墨迹不越出左栏", () => {
     { text: "冰雪节、腊八节、小年、除夕", bold: true },
     { text: "距春节 62 天", bold: false },
   ];
-  const gray = paintClockBoard(input({ paintClock: false, almanac: long }));
-  const last = rightmostInk(gray, band);
+  const last = inkOf(long);
   assert.ok(last >= 0, "降字号后没有墨 / no ink after stepping down");
   assert.ok(last <= right, `墨迹越出左栏：${last} > ${right} / ink past the left column`);
 
   // 只剩首段仍超宽：截字补「…」，同样不越界。
   // Even a single over-wide segment stays inside; it is truncated with an ellipsis.
   const enormous: readonly AlmanacSegment[] = [{ text: "冬月廿九".repeat(20), bold: false }];
-  const cut = paintClockBoard(input({ paintClock: false, almanac: enormous }));
-  const cutLast = rightmostInk(cut, band);
+  const cutLast = inkOf(enormous);
   assert.ok(cutLast > 0, "截字后没有墨 / no ink after truncation");
   assert.ok(cutLast <= right, `截字后越出左栏：${cutLast} > ${right} / truncated ink past the left column`);
 });

@@ -354,6 +354,18 @@ function clockSegments(clock: string | undefined): string[] {
 // 服务端喂给 paintClockBoard 的那份输入；矩形与字号都由它定。
 // The input the server feeds paintClockBoard; the rectangle and type sizes come from it.
 function clockInput(config: AppConfig, now: number, weather: ClockWeather | null) {
+  // 农历行按东八区那一天算，与 scheduler.ts 的 clockDay() 同源：夹具是真实接线的复刻，它也带农历。
+  // The lunar line follows the UTC+8 day, the same source as scheduler.ts's clockDay(): the
+  // fixture replicates the real wiring, so it carries the line too.
+  const [year, month, day] = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .format(new Date(now))
+    .split("-")
+    .map((part) => Number(part));
   return {
     now,
     timezone: "Asia/Shanghai",
@@ -361,6 +373,7 @@ function clockInput(config: AppConfig, now: number, weather: ClockWeather | null
     quote: config.clock.quote ?? quoteOfDay(now, "Asia/Shanghai"),
     plan: todayPlan(config.dashboard.blocks, now, "Asia/Shanghai"),
     paintClock: false,
+    almanac: almanacSegments(almanacFor(year!, month!, day!)),
   };
 }
 
@@ -597,8 +610,11 @@ test("指纹门控：推失败不记账，下一拍再推同一份内容", async
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // 农历带的高度：从时钟矩形底往下取这么高，足够罩住整行字。
+// 4 行分配后农历行基线在矩形底 + 93 上下，墨迹落在 66–93 px，所以取 120。
 // The almanac band's height, measured down from the clock rectangle's bottom: enough for the line.
-const ALMANAC_BAND_HEIGHT = 60;
+// After the four-row split the baseline sits about 93 px below the rect and the ink spans 66–93,
+// so the band takes 120.
+const ALMANAC_BAND_HEIGHT = 120;
 
 // 跨日两拍用的固定名言：名言按天换，锁住它才能保证「其余不变」。
 // The fixed quote for the two-tick day-boundary case: quotes change per day, so pin it to keep
@@ -683,9 +699,12 @@ test("农历行：帧里左栏那块真有农历，去掉 almanac 就全白", as
     `农历带里应该有字 / the almanac band should carry glyphs: darkest ${darkest}`,
   );
 
-  // 同一份输入不传 almanac：那块全白，证明墨确实来自农历行。
-  // The same input without almanac leaves the band white, which proves the ink is the lunar line.
-  const bare = paintClockBoard(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  // 同一份输入把农历清空：那块全白，证明墨确实来自农历行。
+  // 空数组与完全不传逐字节相同（clock.test.ts 有这一条），所以拿空数组当对照合法。
+  // The same input with the lunar line cleared: the band stays white, which proves the ink is it.
+  // An empty array paints byte for byte what an absent field does (clock.test.ts says so), so the
+  // empty array is a valid contrast here.
+  const bare = paintClockBoard({ ...clockInput(config, CLOCK_NOW, FAKE_WEATHER), almanac: [] });
   let bareDarkest = 255;
   for (let row = bandTop; row < bandTop + ALMANAC_BAND_HEIGHT; row += 1) {
     for (let column = rect.x; column < rect.x + CLOCK_BOARD.leftWidth; column += 1) {

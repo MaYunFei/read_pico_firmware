@@ -148,6 +148,10 @@ const STACK_MIN_WIDTH = 90;
 const TASK_LIMIT = 3;
 // 一天的毫秒数；日序号按它换算。/ Milliseconds in a day, the unit of the day number.
 const DAY_MS = 86_400_000;
+// 日期行底边离矩形底边的间距，设备据此把日期贴着矩形底往上挂。
+// The date row's bottom keeps this far above the rectangle's bottom; the device hangs the date
+// off that edge with the same number.
+const DATE_BOTTOM_PAD = 6;
 
 const WHITE = "rgb(255, 255, 255)";
 
@@ -581,6 +585,8 @@ function spaceAround(heights: readonly number[]): number[] {
 // reads only this.
 interface ClockLayout {
   rect: ClockRect;
+  // 农历行基线；没有农历时为 null。/ The almanac baseline, null when there is no almanac line.
+  almanacBaseline: number | null;
   time: string;
   date: string;
   timeSize: number;
@@ -593,7 +599,12 @@ interface ClockLayout {
   tasksTop: number;
 }
 
-// 排版：矩形与三段落点同源，绘制时不再另算一套。
+// 是否有农历行：字段缺省或段全是空文本时都不占行。
+// Whether there is an almanac line: an absent field or all-empty segments reserve no row.
+function almanacPresent(segments: readonly AlmanacSegment[] | undefined): boolean {
+  return segments !== undefined && segments.some((segment) => segment.text !== "");
+}
+// 排版：矩形与各段落点同源，绘制时不再另算一套。
 // Layout: the rectangle and the segment tops come from the same pass, so painting never recomputes.
 function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
   const time = clockTimeText(input.now, input.timezone);
@@ -601,10 +612,33 @@ function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
   const timeSize = fitTimeSize(painter, time);
   const timeHeight = painter.lineHeight(timeSize, true);
   const dateHeight = painter.lineHeight(CLOCK_BOARD.dateSize, true);
-  const tops = spaceAround([timeHeight, dateHeight, weatherHeight(painter)]);
+  // 有农历时纵向分配多一行，天气段随之下移；没有农历时行数组与改动前一模一样。
+  // With an almanac the split reserves one more row and the weather moves down; without one the
+  // row array is exactly the one from before.
+  const weatherSegment = weatherHeight(painter);
+  const hasAlmanac = almanacPresent(input.almanac);
+  const tops = spaceAround(
+    hasAlmanac
+      ? [timeHeight, dateHeight, ALMANAC_ROW, weatherSegment]
+      : [timeHeight, dateHeight, weatherSegment],
+  );
   const top = Math.floor(tops[0]!);
   const bottom = Math.ceil(tops[1]! + dateHeight);
-  const dateGap = Math.round(tops[1]! - tops[0]! - timeHeight);
+  const rect: ClockRect = {
+    x: CLOCK_BOARD.margin,
+    y: top,
+    width: CLOCK_BOARD.leftWidth,
+    height: Math.max(bottom - top, 1),
+    timePx: Math.round(timeSize),
+    datePx: CLOCK_BOARD.dateSize,
+    dateGap: DATE_BOTTOM_PAD,
+  };
+  // 基线取预留行的底，但不许贴进矩形：矩形底再留 12 px。
+  // The baseline is the reserved row's floor, kept clear of the rectangle: 12 px below its bottom
+  // at the very least.
+  const almanacBaseline = hasAlmanac
+    ? Math.max(rect.y + rect.height + ALMANAC_MIN_BELOW_RECT, tops[2]! + ALMANAC_ROW)
+    : null;
 
   // 右栏：任务段不缩，名言放不下就按 4 px 步进收到 minimumSize。
   // Right column: the task segment never shrinks; the quote steps 4 px down to minimumSize.
@@ -622,21 +656,14 @@ function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
   const rightTops = spaceAround([quoteHeight(painter, input.quote, quoteLines, quoteSize), taskHeight]);
 
   return {
-    rect: {
-      x: CLOCK_BOARD.margin,
-      y: top,
-      width: CLOCK_BOARD.leftWidth,
-      height: Math.max(bottom - top, 1),
-      timePx: Math.round(timeSize),
-      datePx: CLOCK_BOARD.dateSize,
-      dateGap,
-    },
+    rect,
+    almanacBaseline,
     time,
     date,
     timeSize,
     timeTop: tops[0]!,
     dateTop: tops[1]!,
-    weatherTop: tops[2]!,
+    weatherTop: tops[hasAlmanac ? 3 : 2]!,
     quoteSize,
     quoteLines,
     quoteTop: rightTops[0]!,
@@ -1013,11 +1040,16 @@ function drawTasks(painter: Painter, plan: ClockTaskPlan, top: number): void {
 
 /* ---- 农历行 / Almanac line ---- */
 
+// 农历行的字号，也是纵向分配里给它预留的行高；降字号时预留行不跟着缩。
+// The almanac size, which is also the row the vertical split reserves for it; that row never
+// shrinks with the size.
+const ALMANAC_ROW = 27;
 // 字号档位：放不下就逐档往下降；最小档还超就丢末尾段。
 // The size steps, tried in turn; at the smallest step trailing segments are dropped instead.
-const ALMANAC_SIZES: readonly number[] = [27, 25, 23, 22];
-// 基线距时钟矩形底边的距离。/ The baseline's distance below the clock rectangle's bottom.
-const ALMANAC_BASELINE_GAP = 44;
+const ALMANAC_SIZES: readonly number[] = [ALMANAC_ROW, 25, 23, 22];
+// 农历行墨迹离矩形底至少这么多，防止纵向分配把它贴进矩形。
+// The almanac ink keeps at least this far below the rectangle, whatever the split does.
+const ALMANAC_MIN_BELOW_RECT = 12;
 // 段间分隔，两侧空格也算进宽度。/ The separator between segments; its spaces count too.
 const ALMANAC_SEPARATOR = " · ";
 
@@ -1066,12 +1098,11 @@ function fitAlmanac(painter: Painter, segments: readonly AlmanacSegment[] | unde
 }
 
 // 农历行落在时钟矩形下方，左沿与日期行对齐；只画一层，不换行。
-// bottom 是时钟矩形的底边，今天是 paintClock 留白的那一块。
+// baseline 由 layout 给出：预留行的底，并且已在矩形下方留出 12 px。
 // The almanac line sits under the clock rectangle, left-aligned with the date line; one line only.
-// `bottom` is the rectangle's bottom edge, the block that stays blank when paintClock is off.
-function drawAlmanac(painter: Painter, line: AlmanacLine | null, bottom: number): void {
-  if (line === null) return;
-  const baseline = bottom + ALMANAC_BASELINE_GAP;
+// `baseline` comes from the layout: the reserved row's floor, already 12 px clear of the rect.
+function drawAlmanac(painter: Painter, line: AlmanacLine | null, baseline: number | null): void {
+  if (line === null || baseline === null) return;
   const right = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
   let left = CLOCK_BOARD.margin;
   for (const part of line.parts) {
@@ -1136,7 +1167,7 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
 
   drawWeather(painter, input.weather, laid.weatherTop);
 
-  drawAlmanac(painter, fitAlmanac(painter, input.almanac), laid.rect.y + laid.rect.height);
+  drawAlmanac(painter, fitAlmanac(painter, input.almanac), laid.almanacBaseline);
 
   drawQuote(painter, input.quote, laid.quoteSize, laid.quoteLines, laid.quoteTop);
   drawTasks(painter, input.plan, laid.tasksTop);
