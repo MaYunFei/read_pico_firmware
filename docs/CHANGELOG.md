@@ -3,6 +3,49 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-12-13（深夜）
+
+> 本节的时钟看板策略**取代**上一节（12-13 夜）的「时间与日期由服务器画」「推送降到 60 秒」两条。
+
+- 远程调试面板（M20 / M20.4）：固件新增两个接口——`PUT /orientation`（竖屏 / 横屏 / 自动，等同页内那个朝向按钮）
+  与 `GET /screen?bpp=4`（回传面板原生的 4bpp 16 级灰，415,872 字节；不带参数仍是 1bpp 老行为）。
+  服务器把它们代理成 `GET /api/device/screen.png`（8 位灰度 PNG，设备处竖屏时自动顺时针转正）与
+  `PUT /api/device/orientation`，网页「设备」栏因此多了一块**设备屏幕**卡：点一下就能看到面板上真实的像素，
+  也能远程切朝向。看不到设备时，这就是眼睛。
+  Remote debug panel: the firmware gains `PUT /orientation` (portrait / landscape / auto, the same as the
+  in-page button) and `GET /screen?bpp=4` (the panel's native 4bpp, 16 levels, 415,872 bytes; without the
+  parameter the old 1bpp behaviour is unchanged). The server proxies them as `GET /api/device/screen.png`
+  (8-bit gray PNG, turned upright when the device is in portrait) and `PUT /api/device/orientation`, so the
+  page's Device section now has a **device screen** card: one click shows the panel's real pixels, and the
+  orientation can be changed remotely. When the device is out of sight, this is the eyes.
+- 看板省电（M21）：时间与日期交回设备自己走（帧里那一块留白 + `X-Canvas-Clock`，设备每分钟只刷那一点），
+  服务器只在这些内容变化时推一帧——天气、名言、今日任务、农历，或每 6 小时校准一次。实测相邻两分钟只有
+  约 4,500 个像素变化（就是分钟数字），整屏不再每分钟扫一遍。
+  Board power saving: the time and date are back on the device (that rectangle is left blank and
+  `X-Canvas-Clock` drives it; the device repaints only that block each minute), and the server pushes a frame
+  only when the rest changes — weather, quote, today's tasks, the lunar line — or once every six hours to
+  calibrate. Two minutes apart differ by about 4,500 pixels (the minute digits); the full screen no longer
+  refreshes every minute.
+- 农历与节日（M22）：阳历下面多一行 `冬月初五 · 大雪 · 距圣诞节 12 天`——农历查表（1900–2100）、二十四节气
+  （按太阳视黄经算）、公历与农历节日、伊斯兰历的开斋节 / 古尔邦节 / 斋月第 N 天都内置；优先级是
+  当日节日 > 农历节日 > 斋月 > 节气 > 倒数（≤30 天才显示），一行最多三段。伊斯兰日期用算法 + 一张可填的
+  公告日期覆盖表（表当前为空，与官方公告可能差一天）。跨日靠内容变化自动推送。
+  Lunar line and festivals: one more row under the date — `冬月初五 · 大雪 · 距圣诞节 12 天` — with a lunar
+  calendar table (1900–2100), the 24 solar terms (from the sun's apparent longitude), Gregorian and lunar
+  festivals, and the Islamic Eid al-Fitr / Eid al-Adha / day N of Ramadan. Priority is today's festival, then
+  lunar festival, then Ramadan, then solar term, then a countdown (only within 30 days), at most three
+  segments per line. Islamic dates come from an algorithm plus a fillable announcement table (currently
+  empty, so they may be a day off). A day boundary pushes on its own.
+- 看板排版：阳历字号从 31 提到 36（面板上墨迹 22 → 25 px，与农历 27 px 齐平）；设备绘制的日期改为贴着时钟矩形底
+  往上挂，两侧字体度量不同也不再错位；农历行参与纵向分配，不再贴着天气。
+  Board typography: the date goes from 31 to 36 (ink 22 → 25 px on the panel, level with the 27 px lunar
+  row); the device now hangs the date off the clock rectangle's bottom, so the two sides' font metrics no
+  longer misplace it; the lunar row takes part in the vertical distribution and no longer crowds the weather.
+- 工具：`server/tools/board-mock.ts`（`npm run board-mock`）用真实渲染管线出 1216×684 样张 PNG，
+  改版式或调字号之前先看效果；`--no-clock` 出的就是设备自走时那一版。
+  Tooling: `server/tools/board-mock.ts` (`npm run board-mock`) writes a 1216x684 PNG through the real pipeline,
+  so a layout or size change can be looked at first; `--no-clock` renders the device-driven-clock version.
+
 ## 2026-12-13（夜）
 
 - 设备画面回传与时钟看板收口：固件画布页新增只读接口 `GET /screen`（把当前物理帧压成 1bpp 回传，
