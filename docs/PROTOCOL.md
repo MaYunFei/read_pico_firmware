@@ -330,6 +330,37 @@ The companion keys its indicator off `ready`: `true` means uploads work; a faile
 
 ---
 
+## 4.5 取回当前画面 / Read the current screen
+
+```
+GET /screen
+```
+
+画布页把**当前物理 framebuffer** 压成 1bpp 直接回传，用来核对「设备上到底显示了什么」——包括设备自己
+绘制的内容（设备端时钟、状态栏）。只读，不改变任何显示状态。
+The canvas page packs the **physical framebuffer** into 1bpp and returns it, so a tool can check what the
+panel actually shows, including anything the device itself painted (its clock, status bar). Read-only:
+nothing on screen changes.
+
+| 项 / Item | 值 / Value |
+| --- | --- |
+| 响应体 / Body | 面板尺寸的 1bpp：MSB 先、`1` = 白、每行末尾补零，与 `POST /image` 的 1bpp 同构 / panel-sized 1bpp: MSB first, `1` = white, rows zero-padded, the same layout `POST /image` takes |
+| `Content-Type` | `image/x-readpico-1bpp` |
+| `X-Screen-Width` / `X-Screen-Height` | 面板物理尺寸，横放的本机是 `1216` / `684` / the panel's physical size, `1216` / `684` on this board |
+| `X-Screen-Orientation` | `portrait` 或 `landscape`；**这是视角提示**：`landscape` 时响应体可以直接当横图看，`portrait` 时面板内容相对它旋转了 90° / `portrait` or `landscape`; a viewing hint: in landscape the body reads directly as the wide image, in portrait the panel content is rotated 90° relative to it |
+| `Cache-Control` | `no-store` |
+
+传输量约 104 KB（152 × 684）。分块发送，客户端按 chunked 收齐即可。
+Roughly 104 KB (152 × 684), sent chunked; just read the body to the end.
+
+| 状态 / Status | 含义 / Meaning |
+| --- | --- |
+| `200` | 有帧 / a frame is available |
+| `404` | 本页不提供该接口 / this page offers no such endpoint |
+| `503` | 帧还拿不到（刚进页、或内存不足）/ the frame is not ready yet (just entered the page, or out of memory) |
+
+---
+
 ## 5. 客户端行为 / Client behaviour
 
 1. 读取图片，按当前朝向的画布比例（竖版 684:1216，横版 1216:684）等比缩放，不足处填白。

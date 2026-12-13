@@ -38,6 +38,24 @@ ssh yf-server 'cd /opt/readpico-server && docker compose up -d --build'
 ssh yf-server 'curl -su readpico:<口令> http://127.0.0.1:8080/api/health'
 ```
 
+## 口令与局域网访问（2026-12-13 起）
+
+`docker-compose.yml` 里 `READPICO_PASSWORD` 允许为空（`${READPICO_PASSWORD:-}`），并且
+`READPICO_TRUST_LAN` 会真正传进容器（`${READPICO_TRUST_LAN:-}`）。语义：
+
+| `.env` | 谁能访问 |
+| --- | --- |
+| 设了 `READPICO_PASSWORD=xxx` | 只有带 Basic（`readpico:xxx`）的请求，`TRUST_LAN` 不起作用 |
+| 不设口令 + 不设 `READPICO_TRUST_LAN` | 只有本机回环 |
+| 不设口令 + `READPICO_TRUST_LAN=1` | 本机回环 + 私有网段（10/172.16-31/192.168/169.254）直连 |
+
+任何带反代头（`x-forwarded-for` / `forwarded` / `cf-connecting-ip` / `x-real-ip`）的请求一律拒绝，
+公网地址一律拒绝——上 Cloudflare Tunnel 之前必须把口令填回来。
+
+当前这台（2026-12-13 夜）：口令留空、`READPICO_TRUST_LAN=1`，`http://192.168.66.5:8080` 局域网直接可开。
+启动日志会打印 `auth lan`；若打印 `auth localhost-only`，说明 `READPICO_TRUST_LAN` 没进到容器
+（`.env` **不会**自动变成容器环境变量，必须像 compose 里那样显式写 `${READPICO_TRUST_LAN:-}`）。
+
 ## 验证记录
 
 | 时间 | 项 | 结果 |
