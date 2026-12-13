@@ -298,7 +298,7 @@ const FAKE_WEATHER: ClockWeather = {
   high: 7,
   low: -4,
   code: "晴",
-  symbol: "☀",
+  symbol: "clear",
   place: DEFAULT_CITY.name,
 };
 

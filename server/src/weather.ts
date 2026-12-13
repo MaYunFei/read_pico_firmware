@@ -3,11 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：看板天气取数。Open-Meteo 单次请求取当前温度、WMO 码与当日区间，WMO 码映射成中文短句
- * 与符号；缓存保留上次成功的读数。只产出数据，不画图、不接线、不写文档。
+ * 与图形名；缓存保留上次成功的读数。只产出数据，不画图、不接线、不写文档。
  *
  * English: Dashboard weather data. One Open-Meteo request yields the current temperature, the WMO
- * code and the daily range; the WMO code maps to Chinese text and a symbol. The cache keeps the
+ * code and the daily range; the WMO code maps to Chinese text and an art name. The cache keeps the
  * last good reading. It only produces data: no painting, no wiring, no document writing.
+ *
+ * 接口演进：`WeatherNow.symbol` 原来是 BMP 字形（U+2600 等），现在是固定的内部图形名，由渲染层
+ * 按名字画矢量图。容器里没有这些字形的字体，字形已不再是可依赖的契约。
+ * Interface evolution: `WeatherNow.symbol` used to be a BMP glyph (U+2600 and friends). It is now a
+ * stable internal art name that the renderer turns into vector art; the container ships no font for
+ * those glyphs, so a glyph is no longer a contract anyone can rely on.
  *
  * 冻结：只发一次 GET、只解析一个响应；时区固定东八区，不读环境变量；
  * 测试必须注入 fetchImpl，不得真联网。
@@ -30,6 +36,27 @@ export interface WeatherCity {
 /// Default city: 保定·徐水, same coordinates as the Swift implementation.
 export const DEFAULT_CITY: WeatherCity = { name: "保定·徐水", latitude: 39.02, longitude: 115.66 };
 
+/// 天气图形名；渲染层按它画矢量图形，不依赖字体字形。
+/// The weather glyph family name; the renderer draws vector art from it, never a font glyph.
+export type WeatherSymbol =
+  | "clear"
+  | "partlyCloudy"
+  | "cloudy"
+  | "fog"
+  | "rain"
+  | "snow"
+  | "thunder";
+/// 全部图形名，顺序稳定：晴、晴间多云、阴、雾、雨、雪、雷。
+/// Every art name in a stable order: clear, partly cloudy, cloudy, fog, rain, snow, thunder.
+export const SYMBOLS: readonly WeatherSymbol[] = [
+  "clear",
+  "partlyCloudy",
+  "cloudy",
+  "fog",
+  "rain",
+  "snow",
+  "thunder",
+];
 /// 一份已解析的读数；四端俱在，缺一个就是失败。
 /// One parsed reading; all four values are present, since a missing one is a failure.
 export interface WeatherNow {
@@ -43,8 +70,8 @@ export interface WeatherNow {
   low: number;
   /// 中文短句，如「晴」/「小雨」。/ Chinese text such as 晴 or 小雨.
   code: string;
-  /// 符号，如「☀」/「🌧」。/ Symbol such as ☀ or 🌧.
-  symbol: string;
+  /// 图形名，如「rain」。/ The art name, such as rain.
+  symbol: WeatherSymbol;
   /// 取数时刻（ms）。/ When the reading was taken, in ms.
   fetchedAt: number;
 }
@@ -88,62 +115,51 @@ function weatherUrl(city: WeatherCity): string {
 
 /* ---- WMO 码映射 / WMO code mapping ---- */
 
-// 符号族与 Swift 的 `WeatherSymbol` 一一对应，但只取 BMP 段：clear U+2600、partlyCloudy
-// U+26C5、cloudy U+2601、fog U+2261、rain U+2602、snow U+2744、thunder U+26C8。
-// 渲染容器只装了 fonts-noto-cjk，非 BMP 的 emoji 没有字形，会画成豆腐。
-// The symbol families mirror Swift's `WeatherSymbol` but stay in the BMP: clear U+2600,
-// partlyCloudy U+26C5, cloudy U+2601, fog U+2261, rain U+2602, snow U+2744, thunder U+26C8. The
-// render container only ships fonts-noto-cjk, so a non-BMP emoji has no glyph and draws tofu.
-const SYMBOL = {
-  clear: "☀",
-  partlyCloudy: "⛅",
-  cloudy: "☁",
-  fog: "≡",
-  rain: "☂",
-  snow: "❄",
-  thunder: "⛈",
-} as const;
+// 图形名与 Swift 的 `WeatherSymbol` 一一对应，但只是名字：渲染层照名字画矢量图形，不经字体。
+// The art names mirror Swift's `WeatherSymbol`, but they are only names: the renderer draws vector
+// art from them and never goes through a font.
 
-// 表外的码给中性值，不抛错，看板照常画。
-// A code outside the table yields a neutral value instead of raising, so the board still draws.
-const UNKNOWN_SUMMARY = { text: "未知", symbol: "·" } as const;
+// 表外的码给中性值，不抛错，看板照常画；图形名只有七个，所以中性值取阴天。
+// A code outside the table yields a neutral value instead of raising, so the board still draws; the
+// name union holds seven entries, so the neutral value is the cloudy one.
+const UNKNOWN_SUMMARY: { text: string; symbol: WeatherSymbol } = { text: "未知", symbol: "cloudy" };
 
 // 映射表照 `DashboardWeather.swift` 的 `summary(for:)` 与 `symbol(forCode:)` 合并。
 // The table merges `summary(for:)` and `symbol(forCode:)` from `DashboardWeather.swift`.
-const WMO: ReadonlyMap<number, { text: string; symbol: string }> = new Map([
-  [0, { text: "晴", symbol: SYMBOL.clear }],
-  [1, { text: "晴间多云", symbol: SYMBOL.partlyCloudy }],
-  [2, { text: "多云", symbol: SYMBOL.partlyCloudy }],
-  [3, { text: "阴", symbol: SYMBOL.cloudy }],
-  [45, { text: "雾", symbol: SYMBOL.fog }],
-  [48, { text: "雾", symbol: SYMBOL.fog }],
-  [51, { text: "毛毛雨", symbol: SYMBOL.rain }],
-  [53, { text: "毛毛雨", symbol: SYMBOL.rain }],
-  [55, { text: "毛毛雨", symbol: SYMBOL.rain }],
-  [56, { text: "冻雨", symbol: SYMBOL.rain }],
-  [57, { text: "冻雨", symbol: SYMBOL.rain }],
-  [61, { text: "小雨", symbol: SYMBOL.rain }],
-  [63, { text: "中雨", symbol: SYMBOL.rain }],
-  [65, { text: "大雨", symbol: SYMBOL.rain }],
-  [66, { text: "冻雨", symbol: SYMBOL.rain }],
-  [67, { text: "冻雨", symbol: SYMBOL.rain }],
-  [71, { text: "小雪", symbol: SYMBOL.snow }],
-  [73, { text: "中雪", symbol: SYMBOL.snow }],
-  [75, { text: "大雪", symbol: SYMBOL.snow }],
-  [77, { text: "米雪", symbol: SYMBOL.snow }],
-  [80, { text: "阵雨", symbol: SYMBOL.rain }],
-  [81, { text: "阵雨", symbol: SYMBOL.rain }],
-  [82, { text: "暴雨", symbol: SYMBOL.rain }],
-  [85, { text: "阵雪", symbol: SYMBOL.snow }],
-  [86, { text: "阵雪", symbol: SYMBOL.snow }],
-  [95, { text: "雷阵雨", symbol: SYMBOL.thunder }],
-  [96, { text: "雷暴冰雹", symbol: SYMBOL.thunder }],
-  [99, { text: "雷暴冰雹", symbol: SYMBOL.thunder }],
+const WMO: ReadonlyMap<number, { text: string; symbol: WeatherSymbol }> = new Map([
+  [0, { text: "晴", symbol: "clear" }],
+  [1, { text: "晴间多云", symbol: "partlyCloudy" }],
+  [2, { text: "多云", symbol: "partlyCloudy" }],
+  [3, { text: "阴", symbol: "cloudy" }],
+  [45, { text: "雾", symbol: "fog" }],
+  [48, { text: "雾", symbol: "fog" }],
+  [51, { text: "毛毛雨", symbol: "rain" }],
+  [53, { text: "毛毛雨", symbol: "rain" }],
+  [55, { text: "毛毛雨", symbol: "rain" }],
+  [56, { text: "冻雨", symbol: "rain" }],
+  [57, { text: "冻雨", symbol: "rain" }],
+  [61, { text: "小雨", symbol: "rain" }],
+  [63, { text: "中雨", symbol: "rain" }],
+  [65, { text: "大雨", symbol: "rain" }],
+  [66, { text: "冻雨", symbol: "rain" }],
+  [67, { text: "冻雨", symbol: "rain" }],
+  [71, { text: "小雪", symbol: "snow" }],
+  [73, { text: "中雪", symbol: "snow" }],
+  [75, { text: "大雪", symbol: "snow" }],
+  [77, { text: "米雪", symbol: "snow" }],
+  [80, { text: "阵雨", symbol: "rain" }],
+  [81, { text: "阵雨", symbol: "rain" }],
+  [82, { text: "暴雨", symbol: "rain" }],
+  [85, { text: "阵雪", symbol: "snow" }],
+  [86, { text: "阵雪", symbol: "snow" }],
+  [95, { text: "雷阵雨", symbol: "thunder" }],
+  [96, { text: "雷暴冰雹", symbol: "thunder" }],
+  [99, { text: "雷暴冰雹", symbol: "thunder" }],
 ]);
 
-/// WMO 码 → 中文 + 符号；表外的码给中性值，不抛错。
-/// WMO code to Chinese text plus symbol; a code outside the table yields a neutral value.
-export function wmoSummary(code: number): { text: string; symbol: string } {
+/// WMO 码 → 中文 + 图形名；表外的码给中性值，不抛错。
+/// WMO code to Chinese text plus art name; a code outside the table yields a neutral value.
+export function wmoSummary(code: number): { text: string; symbol: WeatherSymbol } {
   const entry = WMO.get(Math.round(code));
   return entry === undefined ? { ...UNKNOWN_SUMMARY } : { ...entry };
 }

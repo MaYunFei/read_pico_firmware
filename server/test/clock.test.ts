@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：clock.ts 的宿主测试：帧尺寸、左栏结构（含设备时钟矩形留白）、设备端时钟矩形、
- * 天气缺失、时区、天气符号全在 BMP 段，以及本卡新增的今日任务筛选、名言按日轮换与右栏绘制。
+ * 天气缺失、时区、天气图标的矢量落墨，以及本卡新增的今日任务筛选、名言按日轮换与右栏绘制。
  * 不联网，全部在进程内画。
  *
  * English: Host tests for clock.ts: frame size, left-column structure (including the blanked
- * device clock rectangle), the device clock rect, missing weather, the time zone, the BMP-only
- * weather symbols, and this task's additions — today's task filter, the daily quote rotation and
+ * device clock rectangle), the device clock rect, missing weather, the time zone, the vector ink of
+ * the weather icons, and this task's additions — today's task filter, the daily quote rotation and
  * the right column's painting. No network, everything is painted in-process.
  */
 
@@ -29,7 +29,7 @@ import {
 } from "../src/render/clock.js";
 import type { DashboardBlock } from "../src/render/document.js";
 import { QUOTES, quoteOfDay } from "../src/render/quotes.js";
-import { wmoSummary } from "../src/weather.js";
+import { SYMBOLS, type WeatherSymbol } from "../src/weather.js";
 
 const WIDTH = CLOCK_BOARD.width;
 const HEIGHT = CLOCK_BOARD.height;
@@ -44,7 +44,7 @@ const WEATHER: ClockWeather = {
   high: 18,
   low: 6,
   code: "小雨",
-  symbol: "☂",
+  symbol: "rain",
   place: "保定·徐水",
 };
 
@@ -86,6 +86,33 @@ function hasInk(gray: Uint8Array, left: number, top: number, width: number, heig
   return false;
 }
 
+// 图标区域：左栏最左的 iconBox 宽，纵向从时钟矩形下方到页脚留白；这段只有天气段落笔。
+// The icon area: the leftmost iconBox columns, from below the clock rectangle to the footer margin.
+// Only the weather segment paints there, so it holds the icon and nothing else.
+function iconArea(): { left: number; top: number; width: number; height: number } {
+  const rect = clockBoardRect(input());
+  const top = rect.y + rect.height;
+  return {
+    left: CLOCK_BOARD.margin,
+    top,
+    width: CLOCK_BOARD.iconBox,
+    height: HEIGHT - CLOCK_BOARD.margin - top,
+  };
+}
+// 区域里的灰度切片；两个图形名不该切出同一张。
+// A slice of the area's gray levels; no two art names may cut the same one.
+function iconSlice(gray: Uint8Array): number[] {
+  const area = iconArea();
+  const slice: number[] = [];
+  for (let y = area.top; y < area.top + area.height; y += 1) {
+    for (let x = area.left; x < area.left + area.width; x += 1) slice.push(pixelAt(gray, x, y));
+  }
+  return slice;
+}
+// 指定图标（或没有图标）的一帧。/ One frame with the named icon, or with none.
+function weatherFrame(symbol: WeatherSymbol | null): Uint8Array {
+  return paintClockBoard(input({ weather: symbol === null ? null : { ...WEATHER, symbol } }));
+}
 // 断言区域整块纯白；失败时报出第一个越界像素。
 // Asserts the area is pure white, naming the first offending pixel on failure.
 function assertAllWhite(gray: Uint8Array, left: number, top: number, width: number, height: number): void {
@@ -195,16 +222,133 @@ test("时区：同一 now 在 Asia/Shanghai 与 UTC 出不同 HH:MM", () => {
   assert.match(clockDateText(NOW, "UTC"), /^2026 年 12 月 13 日 · 周日$/);
 });
 
-test("天气符号全在 BMP 段", () => {
-  const symbols = new Set<string>();
-  for (let code = 0; code <= 99; code += 1) symbols.add(wmoSummary(code).symbol);
-  assert.ok(symbols.size >= 7);
-  for (const symbol of symbols) {
-    for (const character of Array.from(symbol)) {
-      const point = character.codePointAt(0)!;
-      assert.ok(point < 0x10000, `符号「${symbol}」的码点 U+${point.toString(16)} 不在 BMP / not in the BMP`);
+test("天气图标：七个图形名都在图标区域落墨", () => {
+  const area = iconArea();
+  for (const symbol of SYMBOLS) {
+    const gray = weatherFrame(symbol);
+    assert.ok(
+      hasInk(gray, area.left, area.top, area.width, area.height),
+      `图标「${symbol}」没有墨 / no ink in the icon area`,
+    );
+  }
+});
+
+// 两种图标的墨迹差异：切片里灰度不同的像素数。/ Ink difference: how many slice entries differ.
+function iconDiff(left: Uint8Array, right: Uint8Array): number {
+  const a = iconSlice(left);
+  const b = iconSlice(right);
+  let diff = 0;
+  for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) diff += 1;
+  return diff;
+}
+
+// 图标方框的顶：没有天气时那条横线画在方框正中（top + side * 0.5），所以顶 = 横线中心 - side / 2。
+// The icon box's top: the no-weather bar sits at the box's middle (top + side * 0.5), so the top is
+// that bar's centre minus half a side.
+function iconBoxTop(): number {
+  const area = iconArea();
+  const gray = paintClockBoard(input({ weather: null }));
+  let first = -1;
+  let last = -1;
+  for (let y = area.top; y < area.top + area.height; y += 1) {
+    if (rowInk(gray, y, area.left, area.width) === 0) continue;
+    if (first < 0) first = y;
+    last = y;
+  }
+  assert.ok(first >= 0, "没有天气时图标区域没有墨 / no ink for the no-weather bar");
+  return Math.round((first + last) / 2 - CLOCK_BOARD.iconBox / 2);
+}
+
+// 只把黑墨（灰度 < 128）算作墨迹，抗锯齿灰阶（>= 128）不算。/ Only black ink (gray < 128) counts.
+const BLACK_INK = 128;
+
+// 天气段的黑墨外接框；没有黑墨时返回 null。纵向限于图标区域，横向一直扫到温度那一列之前，
+// 所以溢进图标与温度之间空隙的墨也能被量到。
+// The bounding box of the weather segment's black ink, or null. Vertically it stays inside the icon
+// area; horizontally it reaches up to the temperature column, so ink in the gap is measured too.
+function inkBounds(gray: Uint8Array): { left: number; top: number; right: number; bottom: number } | null {
+  const area = iconArea();
+  const limitX = area.left + CLOCK_BOARD.iconBox + CLOCK_BOARD.weatherRowGap; // 温度左边界
+  let left = Number.POSITIVE_INFINITY;
+  let top = Number.POSITIVE_INFINITY;
+  let right = -1;
+  let bottom = -1;
+  for (let y = area.top; y < area.top + area.height; y += 1) {
+    for (let x = area.left; x < limitX; x += 1) {
+      if (pixelAt(gray, x, y) >= BLACK_INK) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
     }
   }
+  return right < 0 ? null : { left, top, right, bottom };
+}
+
+// 降水必须与纯云明显不同：实测 1475~1583 px，取 1000 px 下限。
+// Precipitation must differ clearly from a plain cloud: measured 1475~1583 px, floor 1000 px.
+test("天气图标：降水与多云差得足够多", () => {
+  const cloud = weatherFrame("cloudy");
+  for (const symbol of ["rain", "snow", "thunder"] as const) {
+    const diff = iconDiff(weatherFrame(symbol), cloud);
+    assert.ok(diff >= 1000, `${symbol} 与 cloudy 太像：只差 ${diff} px / too alike`);
+  }
+});
+
+// 三种降水彼此也要可分：实测 110~180 px，取 50 px 下限。
+// The three kinds of precipitation must also separate: measured 110~180 px, floor 50 px.
+test("天气图标：三种降水两两可分", () => {
+  const pairs: Array<[WeatherSymbol, WeatherSymbol]> = [
+    ["rain", "snow"],
+    ["rain", "thunder"],
+    ["snow", "thunder"],
+  ];
+  for (const [left, right] of pairs) {
+    const diff = iconDiff(weatherFrame(left), weatherFrame(right));
+    assert.ok(diff >= 50, `${left} 与 ${right} 太像：只差 ${diff} px / too alike`);
+  }
+});
+
+// 不压字：横向允许溢进图标与温度之间的 18 px 空隙（cloudy 的右圆会到 x=138），
+// 但黑墨绝不能碰到温度那一列（温度左边界 = margin + iconBox + weatherRowGap = 146）。
+// 纵向仍需落在天气段（由 iconArea() 的 y 范围给）。
+// No clash with the text: ink may spill into the 18 px gap between icon and temperature (cloudy's
+// right circle reaches x=138), but black ink must never touch the temperature column (its left edge is
+// margin + iconBox + weatherRowGap = 146). Vertically it still stays in the weather segment.
+test("天气图标：黑墨不压到温度文字", () => {
+  const limitX = 44 + 84 + 18 - 2; // = 144，留 2 px 余量 / 2 px of slack
+  for (const symbol of SYMBOLS) {
+    const box = inkBounds(weatherFrame(symbol)); // 只扫 < 128 的像素 / only pixels below 128
+    assert.ok(box !== null, `${symbol} 没有黑墨 / no black ink`);
+    assert.ok(box.right <= limitX, `${symbol} 横向压到温度: right=${box.right} > ${limitX}`);
+    assert.ok(box.left >= 0, `${symbol} 越出左边界`);
+  }
+});
+
+// 降水确实在云下：方框顶 + 0.76 × 84 到方框底这段里的墨迹像素数不少于 80。
+// Precipitation sits under the cloud: the band from box top + 0.76 x 84 down to the box bottom holds
+// at least 80 inked pixels.
+test("天气图标：降水画在云底以下", () => {
+  const area = iconArea();
+  const from = Math.ceil(iconBoxTop() + 0.76 * CLOCK_BOARD.iconBox);
+  const to = iconBoxTop() + CLOCK_BOARD.iconBox;
+  for (const symbol of ["rain", "snow", "thunder"] as const) {
+    const gray = weatherFrame(symbol);
+    let ink = 0;
+    for (let y = from; y < to; y += 1) {
+      for (let x = area.left; x < area.left + area.width; x += 1) {
+        if (pixelAt(gray, x, y) !== 255) ink += 1;
+      }
+    }
+    assert.ok(ink >= 80, `「${symbol}」云底以下只有 ${ink} 个墨点 / too few ink dots under the cloud`);
+  }
+});
+
+test("天气图标：没有天气时仍落一条横线，不抛错", () => {
+  const area = iconArea();
+  const gray = paintClockBoard(input({ weather: null }));
+  assert.equal(gray.length, PIXELS);
+  assert.ok(hasInk(gray, area.left, area.top, area.width, area.height));
 });
 
 test("todayPlan：混合清单只留第一个清单区块里今天到期的未完成项", () => {

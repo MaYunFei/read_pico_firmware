@@ -3,12 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：把横版 1216×684 灰度帧（每字节 0=黑、255=白）画成两栏：左栏「时间 / 日期 / 天气」，
- * 右栏「名言 / 今日任务」，并给出设备端时钟矩形与字号。左栏几何不动；不联网、不改文字。
+ * 右栏「名言 / 今日任务」，并给出设备端时钟矩形与字号。天气图标画矢量图形，不依赖字体字形。
+ * 左栏几何不动；不联网、不改文字。
  *
  * English: Paints the landscape 1216x684 grayscale frame (0 = black, 255 = white per byte) in
  * two columns: time / date / weather on the left, the quote and today's tasks on the right. It
- * also reports the device clock rectangle and sizes. The left column's geometry never moves; no
- * network, no text edits.
+ * also reports the device clock rectangle and sizes. The weather icon is vector art, never a font
+ * glyph. The left column's geometry never moves; no network, no text edits.
  *
  * 冻结：几何、字号与配色照
  * companion/ReadPicoKit/Sources/ReadPicoKit/DashboardRenderer.swift 的 `ClockBoardLandscape`、
@@ -28,6 +29,7 @@ import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 import type { DashboardBlock } from "./document.js";
 import { resolveFontFamily } from "./fonts.js";
 import type { Quote } from "./quotes.js";
+import type { WeatherSymbol } from "../weather.js";
 
 /// 看板要画的天气：温度、当日区间、中文短句、符号与地名。
 /// The weather the board paints: temperature, daily range, Chinese summary, symbol and place.
@@ -40,8 +42,8 @@ export interface ClockWeather {
   low: number;
   /// 中文短句，如「小雨」。/ Chinese summary such as 小雨.
   code: string;
-  /// 符号字符，BMP 段（U+2600–U+26C8）。/ The symbol character, in the BMP.
-  symbol: string;
+  /// 图形名；渲染层按名字画矢量图形。/ The art name; the renderer draws the vector art from it.
+  symbol: WeatherSymbol;
   /// 地名 / place name.
   place: string;
 }
@@ -165,6 +167,11 @@ class Painter {
     private readonly family: string,
   ) {}
 
+  // 天气图标直接下笔的画布句柄；图标不走字形，不需要字体度量。
+  // The canvas handle the weather icons paint into; they use no glyph, so no font metrics.
+  get context(): SKRSContext2D {
+    return this.ctx;
+  }
   // 拼一份 font 简写；家族名可能带空格，用引号包住。
   // Build a font shorthand; the family may contain spaces, so it is quoted.
   font(base: number, bold: boolean): string {
@@ -620,31 +627,176 @@ function measurePainter(fontFamily?: string): Painter {
   return new Painter(ctx, fontFamily ?? resolveFontFamily());
 }
 
+/* ---- 天气图标 / Weather icon ---- */
+// 图标全部是矢量路径：容器只装了 fonts-noto-cjk，天气字形没有形状，落笔就是豆腐。
+// Every icon is a vector path: the container only ships fonts-noto-cjk, so a weather glyph has no
+// shape and lands as tofu.
+// 几何照 DashboardRenderer.swift 的 drawWeatherIcon 与它的五个子函数，只把左下原点换成左上：
+// Swift 里离方框底边 k 的点，在这里是 top + side - k。
+// The geometry follows drawWeatherIcon and its five helpers in DashboardRenderer.swift, converting
+// only the bottom-left origin: a point k above the box floor in Swift is top + side - k here.
+
+// 实心圆；太阳圆盘、云团与雪花点都用它。/ A filled disc for the sun, the cloud discs and the snow dots.
+function fillCircle(ctx: SKRSContext2D, x: number, y: number, radius: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// 太阳：圆盘加上八道射线，与 Swift 的 drawSun 同比例。
+// The sun: a disc plus eight rays, the same proportions as Swift's drawSun.
+function drawSun(ctx: SKRSContext2D, x: number, y: number, radius: number, rays: boolean): void {
+  fillCircle(ctx, x, y, radius);
+  if (!rays) return;
+  ctx.lineWidth = Math.max(2, radius * 0.36);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let step = 0; step < 8; step += 1) {
+    const angle = (step * Math.PI) / 4;
+    const inner = radius * 1.45;
+    const outer = radius * 2.0;
+    ctx.moveTo(x + Math.cos(angle) * inner, y - Math.sin(angle) * inner);
+    ctx.lineTo(x + Math.cos(angle) * outer, y - Math.sin(angle) * outer);
+  }
+  ctx.stroke();
+}
+
+// 云：一条平底加三团圆，全部按方框等比定位；图形简单到不会画错。
+// A cloud: one flat base plus three discs, all placed proportionally inside the box; simple
+// enough that it cannot go wrong.
+function drawCloud(
+  ctx: SKRSContext2D,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): void {
+  // 平底占方框宽 92%、高 42%，自 0.58h 起；三团圆以平底的左沿与顶边为准。
+  // The flat base covers 92% of the width and 42% of the height from 0.58h; the three discs are
+  // measured from its left edge and its top.
+  const baseLeft = left + width * 0.04;
+  const baseTop = top + height * 0.58;
+  ctx.fillRect(baseLeft, baseTop, width * 0.92, height * 0.42);
+  const small = height * 0.62;
+  const large = height * 0.86;
+  const right = height * 0.68;
+  fillCircle(ctx, baseLeft + width * 0.02 + small / 2, baseTop - height * 0.12, small / 2);
+  fillCircle(ctx, baseLeft + width * 0.26 + large / 2, baseTop - height * 0.16, large / 2);
+  fillCircle(ctx, baseLeft + width * 0.6 + right / 2, baseTop - height * 0.08, right / 2);
+}
+
+// 雨或雪：云下三条实心竖条或三个实心方块，只用矩形，不用线。
+// Rain or snow: three solid bars or three solid squares under the cloud, rectangles only, no lines.
+function drawPrecipitation(
+  ctx: SKRSContext2D,
+  left: number,
+  top: number,
+  side: number,
+  snow: boolean,
+): void {
+  const barTop = top + side * (snow ? 0.82 : 0.8);
+  const size = side * (snow ? 0.08 : 0.05);
+  const height = side * (snow ? 0.08 : 0.14);
+  for (const offset of [0.3, 0.5, 0.7]) {
+    ctx.fillRect(left + side * offset, barTop, size, height);
+  }
+}
+
+// 闪电：云下两个错开的实心矩形，只用矩形，不用线。
+// A bolt: two staggered solid rectangles under the cloud, rectangles only, no lines.
+function drawBolt(ctx: SKRSContext2D, left: number, top: number, side: number): void {
+  ctx.fillRect(left + side * 0.52, top + side * 0.78, side * 0.07, side * 0.1);
+  ctx.fillRect(left + side * 0.45, top + side * 0.86, side * 0.07, side * 0.1);
+}
+
+// 雾：三条圆头横线，与 Swift 的 drawFog 同比例。
+// Fog: three round-capped bars, the same proportions as Swift's drawFog.
+function drawFog(ctx: SKRSContext2D, left: number, top: number, side: number): void {
+  ctx.lineWidth = Math.max(3, side * 0.06);
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (let index = 0; index < 3; index += 1) {
+    const y = top + side * 0.32 + index * side * 0.19;
+    ctx.moveTo(left + side * 0.14, y);
+    ctx.lineTo(left + side * 0.86, y);
+  }
+  ctx.stroke();
+}
+
+/// 天气图标：按图形名画矢量形状，不落任何字形。
+/// The weather icon: vector shapes from the art name, never a glyph.
+function drawWeatherIcon(
+  symbol: WeatherSymbol | null,
+  left: number,
+  top: number,
+  side: number,
+  ctx: SKRSContext2D,
+): void {
+  ctx.save();
+  ctx.fillStyle = shade(0);
+  ctx.strokeStyle = shade(0);
+  switch (symbol) {
+    case "clear":
+      drawSun(ctx, left + side * 0.5, top + side * 0.5, side * 0.24, true);
+      break;
+    case "partlyCloudy":
+      // Swift: center y = box.maxY - side * 0.66，即离方框底边 0.34 side；左上原点下是 top + 0.66 side。
+      // Swift puts the centre 0.34 * side above the box floor, which is top + 0.66 * side here.
+      drawSun(ctx, left + side * 0.36, top + side * 0.66, side * 0.15, true);
+      drawCloud(ctx, left + side * 0.06, top + side * 0.36, side * 0.88, side * 0.62);
+      break;
+    case "cloudy":
+      drawCloud(ctx, left, top + side * 0.18, side, side * 0.72);
+      break;
+    case "fog":
+      drawFog(ctx, left, top, side);
+      break;
+    case "rain":
+      drawCloud(ctx, left, top + side * 0.14, side, side * 0.6);
+      drawPrecipitation(ctx, left, top, side, false);
+      break;
+    case "snow":
+      drawCloud(ctx, left, top + side * 0.14, side, side * 0.6);
+      drawPrecipitation(ctx, left, top, side, true);
+      break;
+    case "thunder":
+      drawCloud(ctx, left, top + side * 0.14, side, side * 0.6);
+      drawBolt(ctx, left, top, side);
+      break;
+    case null:
+      // 没有天气：一条圆头横线，与 Swift 的 `.none` 分支同长同粗。
+      // No weather: one round-capped bar, the same length and weight as Swift's `.none`.
+      ctx.lineWidth = Math.max(3, side * 0.06);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(left + side * 0.16, top + side * 0.5);
+      ctx.lineTo(left + side * 0.84, top + side * 0.5);
+      ctx.stroke();
+      break;
+  }
+  ctx.restore();
+}
+
 /* ---- 天气段 / Weather segment ---- */
 
 // 天气段：图标、大字温度，右侧自上而下天气 / 区间 / 地名。
 // The weather segment: icon, large temperature, then summary / range / place on its right.
 function drawWeather(painter: Painter, weather: ClockWeather | null, top: number): void {
   const rowHeight = weatherHeight(painter);
-  const symbol = weather === null ? "—" : weather.symbol;
+  const symbol = weather === null ? null : weather.symbol;
   const temperatureText = weather === null ? "—" : `${weather.temperature}°`;
   const code = weather === null ? "未知" : weather.code;
   const range = weather === null ? "—" : `${weather.low}°–${weather.high}°`;
   const place = weather === null ? "" : weather.place;
 
-  // 图标：字号取方框边长，字形在方框里垂直居中。
-  // The icon uses the box side as its size and is centred vertically inside the box.
-  const iconTop = top + (rowHeight - CLOCK_BOARD.iconBox) / 2;
-  const iconLine = painter.lineHeight(CLOCK_BOARD.iconBox, false);
-  painter.lineText(
+  // 图标：画在方框里，纵向居中；没有天气时画一条横线。
+  // The icon is painted inside the box and centred vertically; no weather paints one bar.
+  drawWeatherIcon(
     symbol,
-    CLOCK_BOARD.iconBox,
-    false,
-    shade(0),
     CLOCK_BOARD.margin,
-    iconTop + (CLOCK_BOARD.iconBox - iconLine) / 2,
+    top + (rowHeight - CLOCK_BOARD.iconBox) / 2,
     CLOCK_BOARD.iconBox,
-    "left",
+    painter.context,
   );
 
   const temperatureLeft = CLOCK_BOARD.margin + CLOCK_BOARD.iconBox + CLOCK_BOARD.weatherRowGap;

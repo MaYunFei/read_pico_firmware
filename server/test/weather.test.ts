@@ -11,6 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_CITY,
+  SYMBOLS,
   WeatherError,
   fetchWeather,
   makeWeatherCache,
@@ -60,7 +61,7 @@ test("fetchWeather：解析当前温度、当日区间与符号", async () => {
     high: 18,
     low: 6,
     code: "小雨",
-    symbol: "☂",
+    symbol: "rain",
     fetchedAt: 1_700_000_000_000,
   });
 });
@@ -132,20 +133,33 @@ test("fetchWeather：字段不是数字抛 WeatherError", async () => {
 /* ---- wmoSummary ---- */
 
 test("wmoSummary：映射表抽样", () => {
-  assert.deepEqual(wmoSummary(0), { text: "晴", symbol: "☀" });
-  assert.deepEqual(wmoSummary(1), { text: "晴间多云", symbol: "⛅" });
-  assert.deepEqual(wmoSummary(3), { text: "阴", symbol: "☁" });
-  assert.deepEqual(wmoSummary(45), { text: "雾", symbol: "≡" });
-  assert.deepEqual(wmoSummary(61), { text: "小雨", symbol: "☂" });
-  assert.deepEqual(wmoSummary(77), { text: "米雪", symbol: "❄" });
-  assert.deepEqual(wmoSummary(95), { text: "雷阵雨", symbol: "⛈" });
-  assert.deepEqual(wmoSummary(99), { text: "雷暴冰雹", symbol: "⛈" });
+  assert.deepEqual(wmoSummary(0), { text: "晴", symbol: "clear" });
+  assert.deepEqual(wmoSummary(1), { text: "晴间多云", symbol: "partlyCloudy" });
+  assert.deepEqual(wmoSummary(3), { text: "阴", symbol: "cloudy" });
+  assert.deepEqual(wmoSummary(45), { text: "雾", symbol: "fog" });
+  assert.deepEqual(wmoSummary(61), { text: "小雨", symbol: "rain" });
+  assert.deepEqual(wmoSummary(77), { text: "米雪", symbol: "snow" });
+  assert.deepEqual(wmoSummary(95), { text: "雷阵雨", symbol: "thunder" });
+  assert.deepEqual(wmoSummary(99), { text: "雷暴冰雹", symbol: "thunder" });
+});
+
+test("SYMBOLS：七个图形名，顺序稳定且无重复", () => {
+  assert.equal(SYMBOLS.length, 7);
+  assert.equal(new Set(SYMBOLS).size, 7);
+});
+
+test("wmoSummary：每个图形名都落在 SYMBOLS 里", () => {
+  const known = new Set(SYMBOLS);
+  for (let code = 0; code <= 99; code += 1) {
+    const symbol = wmoSummary(code).symbol;
+    assert.ok(known.has(symbol), `码 ${code} 的图形名「${symbol}」不在 SYMBOLS 里 / not in SYMBOLS`);
+  }
 });
 
 test("wmoSummary：表外码给中性值，不抛错", () => {
-  assert.deepEqual(wmoSummary(7), { text: "未知", symbol: "·" });
-  assert.deepEqual(wmoSummary(-1), { text: "未知", symbol: "·" });
-  assert.deepEqual(wmoSummary(12.4), { text: "未知", symbol: "·" });
+  assert.deepEqual(wmoSummary(7), { text: "未知", symbol: "cloudy" });
+  assert.deepEqual(wmoSummary(-1), { text: "未知", symbol: "cloudy" });
+  assert.deepEqual(wmoSummary(12.4), { text: "未知", symbol: "cloudy" });
 });
 
 /* ---- makeWeatherCache ---- */
