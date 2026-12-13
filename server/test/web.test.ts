@@ -561,3 +561,42 @@ test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不
     assert.doesNotMatch(pushed, / —/);
   });
 });
+test("GET / 带内容源切换条：两个 data-source、提示行与带方向的预览", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(response.statusCode, 200);
+    const html = response.body;
+    // 切换条两个 chip 各自带着源名，初始选中区块看板。
+    // The bar's two chips each carry their source name, with the dashboard selected at first.
+    assert.match(html, /class="source-bar"/);
+    assert.match(html, /data-source="dashboard" aria-pressed="true"/);
+    assert.match(html, /data-source="clock" aria-pressed="false"/);
+    assert.match(html, /id="source-note"/);
+    // 预览自带初始方向，脚本随后按源改写。
+    // The preview starts out with an orientation the script then rewrites per source.
+    assert.match(html, /id="preview"[^>]*data-orientation="portrait"/);
+  });
+});
+test("GET /app.js 带内容源：loadSource 读 push.source，setSource 走 PUT", async () => {
+  await withApp(async (app) => {
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(js.statusCode, 200);
+    assert.match(js.body, /function loadSource\(\)/);
+    assert.match(js.body, /function setSource\(next\)/);
+    // 时钟看板的源名与横竖方向都要在脚本里出现，否则按钮点下去没有反应。
+    // The clock source and both orientations must be in the script, or the button does nothing.
+    assert.match(js.body, /"clock"/);
+    assert.match(js.body, /data-orientation|dataset\.orientation/);
+    assert.match(js.body, /aria-pressed/);
+  });
+});
+test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按宽度封顶", async () => {
+  await withApp(async (app) => {
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(css.statusCode, 200);
+    assert.match(css.body, /\.preview\[data-orientation="landscape"\]\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
+    assert.match(css.body, /\.preview\[data-orientation="portrait"\]\s*\{[^}]*aspect-ratio:\s*684 \/ 1216/);
+    assert.match(css.body, /\.source-bar\s*\{/);
+    assert.match(css.body, /\.source\[aria-pressed="true"\]/);
+  });
+});

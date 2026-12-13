@@ -114,6 +114,37 @@ body {
   line-height: 1.25;
   opacity: 0.75;
 }
+/* 内容源切换条：两个 chip 的观感照 tab，选中态跟着 aria-pressed 走，右边的提示只说「现在推的是哪个」。
+   The content-source bar: the two chips borrow the tab look, the selected state follows
+   aria-pressed, and the note on the right only says which source is live. */
+.source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.source {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 4px 14px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.source[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.source-note {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
 
 /* 常驻状态条：设备状态、上次推送、立即推送与操作结果挤在一行，窄屏自动换行。
    The always-on status line: device state, last push, Push now and the result of the last action on
@@ -256,6 +287,14 @@ body {
   border: 1px solid var(--line);
   background: #fff;
 }
+/* 预览按当前源的方向给比例：竖版 684:1216，横版 1216:684。
+   The preview takes the ratio of the current source: portrait 684:1216, landscape 1216:684. */
+.preview[data-orientation="portrait"] {
+  aspect-ratio: 684 / 1216;
+}
+.preview[data-orientation="landscape"] {
+  aspect-ratio: 1216 / 684;
+}
 
 /* 窄屏给预览封顶：按 684 × 1216 走宽度会把预览撑得太高，改成按高度封顶。
    Cap the preview on a narrow screen: following the 684 × 1216 width makes it far too tall, so it is
@@ -266,6 +305,12 @@ body {
     height: 46vh;
     max-width: 100%;
     margin: 0 auto;
+  }
+  /* 横版预览按宽度封顶：1216 × 684 跟着 46vh 走会横向溢出。
+     A landscape preview is capped by width: 1216 × 684 at 46vh would overflow sideways. */
+  .preview[data-orientation="landscape"] {
+    width: 100%;
+    height: auto;
   }
 }
 
@@ -711,5 +756,11 @@ button.small {
   .pane[data-pane="dashboard"] .card-preview {
     position: sticky;
     top: 72px;
+  }
+  /* 横版预览在 420 px 的左列里太小，整栏给它一列；用 :has() 而不是给 body 挂 data-source。
+     A landscape preview is too small in the 420 px left column, so the pane gives it the whole
+     width; this uses :has() rather than a data-source attribute on body. */
+  .pane[data-pane="dashboard"]:has(.preview[data-orientation="landscape"]) {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

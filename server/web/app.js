@@ -31,6 +31,13 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // 照片列表只列前 5 张：挑得出来就够，再多在手机上是噪声。
   // Only the first five photos are listed: enough to pick from, and more is noise on a phone.
   var PHOTO_LIST_LIMIT = 5;
+  // 内容源的中文名：切换条、提示语与设备卡那一行共用这一份，三处不会各写各的。
+  // The sources' Chinese names, shared by the switch bar, the note and the device card's row so
+  // the three of them cannot drift apart.
+  var SOURCE_LABELS = { dashboard: "区块看板", clock: "时钟看板", image: "照片" };
+  // 时钟看板的城市缺省值与服务端配置的缺省值一致。
+  // The clock board's default city, the same one the server's config defaults to.
+  var DEFAULT_CLOCK_CITY = "保定·徐水";
 
   var password = "";
   var previewUrl = null;
@@ -202,6 +209,67 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     }
   }
 
+  // 内容源：读配置里的 push.source，把切换条、预览方向、设备卡那一行与提示语一次对齐。
+  // 这里失败不吭声：401 已经由 api() 请过口令，403 也在那一层有统一去处。
+  // The content source: read `push.source` and line up the switch bar, the preview's orientation,
+  // the device card's row and the note in one pass. A failure here stays quiet — api() has already
+  // asked for the password on a 401, and a 403 lands in that same layer.
+  async function loadSource() {
+    try {
+      var response = await api("/api/config");
+      var raw = await response.json();
+      var config = raw !== null && typeof raw === "object" ? raw : {};
+      var push = config.push !== null && typeof config.push === "object" ? config.push : {};
+      var source = push.source === "clock" || push.source === "image" ? push.source : "dashboard";
+      els.sourceButtons.forEach(function (button) {
+        button.setAttribute("aria-pressed", button.dataset.source === source ? "true" : "false");
+      });
+      // 提示只说「现在推的是哪个」：照片带文件名，时钟带城市，区块看板就在当前栏，留空。
+      // The note only says which source is live: a photo brings its file name, the clock its city,
+      // and the dashboard needs nothing since it is the section the note sits in.
+      if (source === "image") {
+        els.sourceNote.textContent =
+          typeof push.image === "string" && push.image !== "" ? "当前：照片 · " + push.image : "当前：照片";
+      } else if (source === "clock") {
+        var city = config.clock !== null && typeof config.clock === "object" ? config.clock.city : null;
+        var name = city !== null && typeof city === "object" ? city.name : null;
+        els.sourceNote.textContent =
+          "当前：时钟看板 · " + (typeof name === "string" && name !== "" ? name : DEFAULT_CLOCK_CITY);
+      } else {
+        els.sourceNote.textContent = "";
+      }
+      // 预览框按当前源的朝向取比例：竖版 684:1216，横版 1216:684。
+      // The preview frame takes the ratio of the current source: portrait 684:1216, landscape 1216:684.
+      els.preview.dataset.orientation = source === "clock" ? "landscape" : "portrait";
+      els.source.textContent = SOURCE_LABELS[source] ?? source;
+    } catch (error) {
+      return;
+    }
+  }
+  // 切内容源：先读盘上那份完整配置再只改 push.source 一格，device、dashboard 与 clock 原样带回去。
+  // Switch the source: the whole config is read off the disk and only `push.source` changes, so
+  // device, dashboard and clock ride along untouched.
+  async function setSource(next) {
+    setResult("切换中… / switching…", "");
+    try {
+      var read = await api("/api/config");
+      if (!read.ok) throw new Error("HTTP " + read.status);
+      var config = await read.json();
+      var push = Object.assign({}, config.push, { source: next });
+      var response = await api("/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(Object.assign({}, config, { push: push })),
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      setResult("已切到 " + SOURCE_LABELS[next], "");
+      await loadSource();
+      await loadPreview();
+    } catch (error) {
+      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
+      else setResult("切换失败 / switch failed: " + error.message, "bad");
+    }
+  }
   // 预览图：换时间戳避开缓存。没设口令时正是卡片要的 <img src="/api/preview.png?page=1&t=…">；
   // 设了口令时 <img> 带不出 Basic 头，于是先 fetch 成 blob 再交给同一个 <img>。
   // The preview, with a fresh timestamp to dodge caches. Without a password this is exactly the
@@ -1085,6 +1153,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   function refreshAll() {
     loadDevice();
     loadInterval();
+    loadSource();
     loadPreview();
     loadImages();
     loadBooks();
@@ -1145,6 +1214,8 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.result = document.getElementById("result");
     els.interval = document.getElementById("interval");
     els.source = document.getElementById("push-source");
+    els.sourceNote = document.getElementById("source-note");
+    els.sourceButtons = Array.prototype.slice.call(document.querySelectorAll(".source"));
     els.photoFile = document.getElementById("photo-file");
     els.photoUpload = document.getElementById("photo-upload");
     els.photoActions = document.getElementById("photo-actions");
@@ -1209,6 +1280,11 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     });
 
     els.push.addEventListener("click", pushNow);
+    els.sourceButtons.forEach(function (button) {
+      button.addEventListener("click", function () {
+        setSource(button.dataset.source);
+      });
+    });
     els.refresh.addEventListener("click", loadPreview);
     els.photoUpload.addEventListener("click", uploadPhoto);
     els.photoSet.addEventListener("click", usePhotoForTimer);

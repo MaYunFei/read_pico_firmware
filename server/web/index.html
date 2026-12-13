@@ -38,10 +38,16 @@
       </div>
 
       <div class="pane" data-pane="dashboard" role="tabpanel" data-active id="pane-dashboard">
+        <div class="source-bar" role="group" aria-label="内容源 / Content source">
+          <button type="button" class="source" data-source="dashboard" aria-pressed="true">区块看板<span class="tab-en">Blocks</span></button>
+          <button type="button" class="source" data-source="clock" aria-pressed="false">时钟看板<span class="tab-en">Clock</span></button>
+          <span class="source-note" id="source-note"></span>
+        </div>
+
         <section class="card card-preview" aria-labelledby="preview-heading">
           <h2 id="preview-heading">预览 / Preview</h2>
           <div class="preview-frame">
-            <img id="preview" class="preview" alt="服务端渲染的看板预览 / server-rendered dashboard preview" />
+            <img id="preview" class="preview" data-orientation="portrait" alt="服务端渲染的看板预览 / server-rendered dashboard preview" />
           </div>
           <p class="preview-note" id="preview-note" hidden>预览暂时取不到 / the preview is unavailable</p>
         </section>
