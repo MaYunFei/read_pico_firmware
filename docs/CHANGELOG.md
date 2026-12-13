@@ -3,6 +3,23 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-12-13（夜）
+
+- 设备画面回传与时钟看板收口：固件画布页新增只读接口 `GET /screen`（把当前物理帧压成 1bpp 回传，
+  1216×684 / 103,968 字节），网页/脚本可以直接看到设备屏幕上到底是什么；配套修了响应头共用缓冲
+  与分块发送 EAGAIN 两个真机问题。时钟看板的时间与日期改为**服务器画进帧**（不再让设备自走时），
+  预览与推送因此逐像素一致（实测差异 1.06%，只是 4bpp 抖动），推送间隔相应降到 60 秒。
+  另：网页支持局域网免口令访问（`READPICO_TRUST_LAN=1`，默认关闭；带反代头与公网地址仍拒绝）。
+  Device screen readback and clock-board wrap-up: the firmware's canvas page gains a read-only
+  `GET /screen` that packs the physical frame into 1bpp (1216×684, 103,968 bytes), so the page or a
+  script can see exactly what the panel shows; two real-hardware defects were fixed along the way
+  (shared header buffers, and EAGAIN on chunked sends). The clock board's time and date are now
+  painted by the server instead of ticking on the device, so the preview matches the pushed frame
+  pixel for pixel (measured 1.06% difference, all of it 4bpp dithering), with the push interval
+  lowered to 60 seconds. The page also allows password-free access on the LAN
+  (`READPICO_TRUST_LAN=1`, off by default; requests carrying a proxy header or coming from a public
+  address are still refused).
+
 ## 2026-12-13（下午）
 
 - 横版时钟看板（M19.6）：服务器现在能推**横版 1216×684** 的时钟看板——左栏时间 / 日期 / 天气（Open-Meteo，默认保定·徐水，失败保留上次成功值一小时），右栏名言（内置 92 条按日轮换）与今日任务（取清单里未完成且到期 ≤ 今天的，最多 3 条，超出报「还有 N 项」）。时间由设备自己走（帧里那一块留白 + `X-Canvas-Clock`，设备每分钟只刷那一点），所以挂钟不会落后于推送间隔。网页看板栏新增「区块看板 / 时钟看板」切换，预览按朝向显示比例（横版桌面放宽到 760 px），竖版区块看板与照片上传都照旧。天气图标改成矢量/矩形绘制，不再依赖字体字形（容器里只有中文字体，原来的 `☁` 会画成空点）。附带修了中文避头标点：折行不再把句号甩到下一行行首。
