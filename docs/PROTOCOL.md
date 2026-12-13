@@ -333,35 +333,45 @@ The companion keys its indicator off `ready`: `true` means uploads work; a faile
 ## 4.5 取回当前画面 / Read the current screen
 
 ```
-GET /screen
+GET /screen[?bpp=1|4]
 ```
 
-画布页把**当前物理 framebuffer** 压成 1bpp 直接回传，用来核对「设备上到底显示了什么」——包括设备自己
-绘制的内容（设备端时钟、状态栏）。只读，不改变任何显示状态。
-The canvas page packs the **physical framebuffer** into 1bpp and returns it, so a tool can check what the
-panel actually shows, including anything the device itself painted (its clock, status bar). Read-only:
-nothing on screen changes.
+画布页把**当前物理 framebuffer** 回传，用来核对「设备上到底显示了什么」——包括设备自己
+绘制的内容（设备端时钟、状态栏）。只读，不改变任何显示状态。缺省 `bpp=1` 压成 1bpp；
+`bpp=4` 直接回面板原生的 16 级灰（不丢灰阶，镜像看着才不碎）。
+The canvas page returns the **physical framebuffer**, so a tool can check what the panel actually shows,
+including anything the device itself painted (its clock, status bar). Read-only: nothing on screen
+changes. The default `bpp=1` packs it into 1bpp; `bpp=4` returns the panel's native 16 levels, so a
+mirror keeps the gray levels instead of crushing them.
 
 | 项 / Item | 值 / Value |
 | --- | --- |
-| 响应体 / Body | 面板尺寸的 1bpp：MSB 先、`1` = 白、每行末尾补零，与 `POST /image` 的 1bpp 同构 / panel-sized 1bpp: MSB first, `1` = white, rows zero-padded, the same layout `POST /image` takes |
-| `Content-Type` | `image/x-readpico-1bpp` |
-| `X-Screen-Width` / `X-Screen-Height` | 面板物理尺寸，横放的本机是 `1216` / `684` / the panel's physical size, `1216` / `684` on this board |
-| `X-Screen-Orientation` | `portrait` 或 `landscape`；**这是视角提示**：`landscape` 时响应体可以直接当横图看，`portrait` 时面板内容相对它旋转了 90°（2026-12-13 真机确认：竖版档下宽高仍是 `1216` / `684`，只是画在面板坐标里的内容转了 90°）/ `portrait` or `landscape`; a viewing hint: in landscape the body reads directly as the wide image, in portrait the panel content is rotated 90° relative to it (confirmed on hardware 2026-12-13: in the portrait gear the body is still `1216` / `684`; only the content is drawn rotated) |
+| 响应体（`bpp=1`）| 面板尺寸的 1bpp：MSB 先、`1` = 白、每行末尾补零，与 `POST /image` 的 1bpp 同构 / panel-sized 1bpp: MSB first, `1` = white, rows zero-padded, the same layout `POST /image` takes |
+| 响应体（`bpp=4`）| 面板 framebuffer 原样：每像素 4 bit，**偶数 x 在低半字节**，即内部布局直出，207,936 字节 / the panel framebuffer as it is: 4 bits per pixel, **even x in the low nibble**, its internal layout straight out, 207,936 bytes |
+| `Content-Type` | `image/x-readpico-1bpp` / `image/x-readpico-4bpp` |
+| `X-Screen-Width` / `X-Screen-Height` | 面板物理尺寸，横放的本机是 `1216` / `684` / the panel's physical size, `1216`, `684` on this board |
+| `X-Screen-Bpp` | 实际回传的位深，`1` 或 `4`；旧固件没有这个头，按 `1` 处理 / the bit depth actually returned, `1` or `4`; older firmware omits it, read as `1` |
+| `X-Screen-Orientation` | `portrait` 或 `landscape`；**这是视角提示**：`landscape` 时响应体可以直接当横图看，`portrait` 时面板内容相对它顺时针转了 90°（2026-12-13 真机确认：竖版档下宽高仍是 `1216` / `684`，只是画在面板坐标里的内容转了）/ `portrait` or `landscape`; a viewing hint: in landscape the body reads directly as the wide image, while portrait is that same panel bitmap with the content rotated 90° clockwise / `landscape` |
 | `Cache-Control` | `no-store` |
 
-传输量约 104 KB（152 × 684）。分块发送，客户端按 chunked 收齐即可。
-Roughly 104 KB (152 × 684), sent chunked; just read the body to the end.
+传输量：1bpp ≈ 104 KB（152 × 684），4bpp ≈ 208 KB（608 × 684）。分块发送，客户端按 chunked 收齐即可。
+Roughly 104 KB for 1bpp (152 × 684) and 208 KB for 4bpp (608 × 684), sent chunked; read the body to the end.
 
-> 浏览器不要直接跨域取这个地址：取回的是裸 1bpp，浏览器不能当图片解码。网页走服务端
+> 想在屏幕上看到**正立**的画面，客户端要把 `portrait` 的响应体顺时针旋转 90°（服务端代理
+> `/api/device/screen.png` 就是这么做的，所以它给的 PNG 永远是正立的）。
+> To see an **upright** image, a client rotates a `portrait` body 90° clockwise, which is what the
+> server's `/api/device/screen.png` proxy does; its PNGs are always upright.
+
+> 浏览器不要直接跨域取这个地址：取回的是裸位图，浏览器不能当图片解码。网页走服务端
 > `GET /api/device/screen.png`，由它转成 8 位灰度 PNG。
-> A browser must not fetch this cross-origin: the body is bare 1bpp, which no browser decodes as an image.
-> The page goes through the server's `GET /api/device/screen.png`, which converts it to an 8-bit gray PNG.
+> A browser must not fetch this cross-origin: the body is a bare bitmap, which no browser decodes as an
+> image. The page goes through the server's `GET /api/device/screen.png`, which makes an 8-bit gray PNG.
 
 | 状态 / Status | 含义 / Meaning |
 | --- | --- |
 | `200` | 有帧 / a frame is available |
 | `404` | 本页不提供该接口 / this page offers no such endpoint |
+| `422` | `bpp` 不是 `1` 或 `4` / `bpp` is neither `1` nor `4` |
 | `503` | 帧还拿不到（刚进页、或内存不足）/ the frame is not ready yet (just entered the page, or out of memory) |
 
 ---

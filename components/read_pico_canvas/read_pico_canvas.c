@@ -349,20 +349,51 @@ static esp_err_t screen_handler(httpd_req_t* req) {
     int h = 0;
     const uint8_t* fb = s_cfg.screen(&w, &h, s_cfg.sink_ctx);
     if (!fb || w <= 0 || h <= 0) return send_error(req, "503 Service Unavailable");
+    // bpp：缺省 1（与旧行为逐字节相同），或 4（面板原生 16 级灰）。其它值一律 422。
+    // bpp: 1 by default (byte-for-byte the old behaviour) or 4 (the panel's native 16 levels);
+    // anything else answers 422.
+    int bpp = 1;
+    char query[64];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK && query[0] != '\0') {
+        char value[8];
+        esp_err_t got = httpd_query_key_value(query, "bpp", value, sizeof(value));
+        if (got == ESP_ERR_NOT_FOUND) {
+            // 没有 bpp 这个键：当作缺省 1。/ No `bpp` key: the default 1.
+        } else if (got != ESP_OK) {
+            return send_error(req, "422 Unprocessable Content");
+        } else if (strcmp(value, "1") == 0) {
+            bpp = 1;
+        } else if (strcmp(value, "4") == 0) {
+            bpp = 4;
+        } else {
+            return send_error(req, "422 Unprocessable Content");
+        }
+    }
 
-    const size_t stride = ((size_t)w + 7) / 8;
-    const size_t bytes = stride * (size_t)h;
-    uint8_t* out = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!out) return send_error(req, "503 Service Unavailable");
+    size_t bytes = 0;
+    uint8_t* out = NULL;
+    if (bpp == 4) {
+        // framebuffer 本来就是 4bpp、偶数 x 在低半字节，直拷即可，不重排。
+        // The framebuffer is already 4bpp with even x in the low nibble, so it is copied as it is.
+        bytes = (size_t)w * (size_t)h / 2;
+        out = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!out) return send_error(req, "503 Service Unavailable");
+        memcpy(out, fb, bytes);
+    } else {
+        const size_t stride = ((size_t)w + 7) / 8;
+        bytes = stride * (size_t)h;
+        out = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!out) return send_error(req, "503 Service Unavailable");
 
-    for (int y = 0; y < h; ++y) {
-        uint8_t* row = out + (size_t)y * stride;
-        memset(row, 0, stride);
-        const uint8_t* src = fb + (size_t)y * (size_t)w / 2;
-        for (int x = 0; x < w; ++x) {
-            const uint8_t packed = src[x / 2];
-            const uint8_t nibble = (x & 1) ? (uint8_t)(packed >> 4) : (uint8_t)(packed & 0x0F);
-            if (nibble >= 8) row[x / 8] |= (uint8_t)(0x80u >> (x & 7));
+        for (int y = 0; y < h; ++y) {
+            uint8_t* row = out + (size_t)y * stride;
+            memset(row, 0, stride);
+            const uint8_t* src = fb + (size_t)y * (size_t)w / 2;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t packed = src[x / 2];
+                const uint8_t nibble = (x & 1) ? (uint8_t)(packed >> 4) : (uint8_t)(packed & 0x0F);
+                if (nibble >= 8) row[x / 8] |= (uint8_t)(0x80u >> (x & 7));
+            }
         }
     }
 
@@ -379,7 +410,13 @@ static esp_err_t screen_handler(httpd_req_t* req) {
     const char* orient = s_cfg.orientation ? s_cfg.orientation(&fixed, s_cfg.sink_ctx) : NULL;
     httpd_resp_set_hdr(req, "X-Screen-Orientation", orient ? orient : "portrait");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_type(req, "image/x-readpico-1bpp");
+    // X-Screen-Bpp 与宽高同理要自己的栈缓冲：httpd_resp_set_hdr() 只存指针不复制。
+    // X-Screen-Bpp needs its own stack buffer like width and height: httpd_resp_set_hdr() keeps
+    // the pointer instead of copying.
+    char bpp_value[4];
+    snprintf(bpp_value, sizeof(bpp_value), "%d", bpp);
+    httpd_resp_set_hdr(req, "X-Screen-Bpp", bpp_value);
+    httpd_resp_set_type(req, bpp == 4 ? "image/x-readpico-4bpp" : "image/x-readpico-1bpp");
 
     // 2 KiB 一块，每块让出一次：16 KiB 一块会瞬间填满 socket 发送缓冲，5 s 内抽不干就 EAGAIN。
     // 2 KiB chunks, yielding between them: a 16 KiB chunk fills the socket send buffer at once and
