@@ -161,9 +161,17 @@ M16/M17 那套「横版时钟看板」（左：时间/日期/天气，右：名�
 | --- | --- | --- |
 | 1 | `curl -X PUT --data 'landscape' http://<dev>/orientation` 回 `200 ok landscape`，随后 `GET /state` 的 `orientation` 变为 `landscape` | 真机 + curl |
 | 2 | 非法正文（`sideways`、空、>15 字节）回 `422` 且不改 NVS；切档后断电重启仍保持 | 真机 + curl |
-| 3 | `GET /api/device/screen.png` 返回 PNG，宽高等于设备当前帧（1216×684 或 684×1216），`cache-control: no-store` | 宿主测试 + 浏览器 |
+| 3 | `GET /api/device/screen.png` 返回 PNG，宽高等于设备当前帧（真机实测恒为面板尺寸 1216×684，竖版档下内容在面板坐标里转了 90°），`cache-control: no-store` | 宿主测试 + 真机（2026-12-13 已验） |
 | 4 | 网页点「刷新屏幕」看到设备真实画面与朝向标签；设备离线时给出可判定提示且不崩 | 真机 + 浏览器 |
 | 5 | 不回归：推送、`/state`、`/screen`、听书链路行为不变 | `cd server && npm test` + 真机 |
+
+> 真机验收（2026-12-13，T-044/045/046 已烧录 + 已部署）：三档 PUT 生效且 `/state` 跟随；`square` / 空正文 /
+> 16 字节均 422；大小写与首尾空白（`AUTO `、`echo landscape | curl --data-binary @-`）被接受；同档重复 PUT 不刷屏；
+> 断电重启后档位保持；`/api/device/screen.png` 200 且与 `curl /screen` 手转的 PNG 一致；`{gear:"square"}` 经服务端是 400。
+>
+> **踩到的坑（不是代码问题）**：部署环境的 `push.source = dashboard`（竖版）与设备手动横屏档共存时，
+> 每个推送都因「手动档只收本朝向」而 400、设备一直是空白状态页。改成 `push.source = clock` 后恢复。
+> 远程切朝向后如果忘了把推送内容源改回对应朝向，就会撞上这条。
 
 ## 里程碑
 

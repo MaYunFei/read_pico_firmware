@@ -347,7 +347,7 @@ nothing on screen changes.
 | 响应体 / Body | 面板尺寸的 1bpp：MSB 先、`1` = 白、每行末尾补零，与 `POST /image` 的 1bpp 同构 / panel-sized 1bpp: MSB first, `1` = white, rows zero-padded, the same layout `POST /image` takes |
 | `Content-Type` | `image/x-readpico-1bpp` |
 | `X-Screen-Width` / `X-Screen-Height` | 面板物理尺寸，横放的本机是 `1216` / `684` / the panel's physical size, `1216` / `684` on this board |
-| `X-Screen-Orientation` | `portrait` 或 `landscape`；**这是视角提示**：`landscape` 时响应体可以直接当横图看，`portrait` 时面板内容相对它旋转了 90° / `portrait` or `landscape`; a viewing hint: in landscape the body reads directly as the wide image, in portrait the panel content is rotated 90° relative to it |
+| `X-Screen-Orientation` | `portrait` 或 `landscape`；**这是视角提示**：`landscape` 时响应体可以直接当横图看，`portrait` 时面板内容相对它旋转了 90°（2026-12-13 真机确认：竖版档下宽高仍是 `1216` / `684`，只是画在面板坐标里的内容转了 90°）/ `portrait` or `landscape`; a viewing hint: in landscape the body reads directly as the wide image, in portrait the panel content is rotated 90° relative to it (confirmed on hardware 2026-12-13: in the portrait gear the body is still `1216` / `684`; only the content is drawn rotated) |
 | `Cache-Control` | `no-store` |
 
 传输量约 104 KB（152 × 684）。分块发送，客户端按 chunked 收齐即可。
