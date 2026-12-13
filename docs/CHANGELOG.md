@@ -3,6 +3,11 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-12-13（下午）
+
+- 横版时钟看板（M19.6）：服务器现在能推**横版 1216×684** 的时钟看板——左栏时间 / 日期 / 天气（Open-Meteo，默认保定·徐水，失败保留上次成功值一小时），右栏名言（内置 92 条按日轮换）与今日任务（取清单里未完成且到期 ≤ 今天的，最多 3 条，超出报「还有 N 项」）。时间由设备自己走（帧里那一块留白 + `X-Canvas-Clock`，设备每分钟只刷那一点），所以挂钟不会落后于推送间隔。网页看板栏新增「区块看板 / 时钟看板」切换，预览按朝向显示比例（横版桌面放宽到 760 px），竖版区块看板与照片上传都照旧。天气图标改成矢量/矩形绘制，不再依赖字体字形（容器里只有中文字体，原来的 `☁` 会画成空点）。附带修了中文避头标点：折行不再把句号甩到下一行行首。
+  Landscape clock board (M19.6): the server can now push a **landscape 1216×684** clock board — time / date / weather on the left (Open-Meteo, 保定·徐水 by default, keeping the last good reading for an hour on failure), a daily-rotating quote and today's tasks on the right (unfinished items due today or earlier, at most three, with a count for the rest). The clock ticks on the device itself: that rectangle is left blank in the frame and `X-Canvas-Clock` tells the device to repaint it every minute, so the wall clock never lags behind the push interval. The page's board section gains a Blocks / Clock switch, and the preview takes the aspect ratio of the current source (landscape grows to 760 px on a desktop); the vertical block board, photo upload and everything else stay as they were. Weather icons are now drawn as vector/rect art instead of font glyphs, since the container only ships a CJK family and the old `☁` came out as blank dots. Chinese line-start punctuation is also fixed: a wrapped line no longer begins with a full stop.
+
 ## 2026-12-13
 
 - 网页改版（M19.5）：从「七张卡平铺」改为**顶部四栏**——看板 / 照片 / 书库 / 设备，一次只看看一栏，栏选择写进地址栏 `#`，刷新后停在原栏；分栏上方一行**常驻状态条**（设备状态、上次推送、立即推送、结果），任何一栏都能立刻推。看板栏在宽屏为「左预览 + 右编辑器」，预览按面板真实比例 684:1216 显示并跟着滚动；照片与书库卡大屏拆成「左上传区 + 右列表」。按钮改成「中文主 + 英文小字」，不再在窄容器里折成两三行。同时修掉四处旧问题：未选照片时「设为定时内容 / 立即推送」两个按钮一直可见（`hidden` 被 `.buttons` 的 `display` 压掉）、清单/卡片行把两个输入框挤到 17 px 宽、看板栏两栅在 768–1023 把编辑器压到 288 px，以及容器重启后状态条显示 1970 年时间戳。栏切换可用方向键 / Home / End。
