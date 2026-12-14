@@ -274,7 +274,7 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   // 健康度必须活在 buildApp 作用域：调度器随配置重建，健康度不该跟着清零。
   // Health must live in buildApp's scope: a config change rebuilds the scheduler, and health must
   // not be cleared with it.
-  let health: PushHealth = { consecutiveFailures: 0, lastSuccessAt: 0 };
+  let health: PushHealth = { consecutiveFailures: 0, lastInSyncAt: 0 };
   let started = false;
   let scheduler = newScheduler();
 

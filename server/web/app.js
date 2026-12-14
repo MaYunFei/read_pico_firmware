@@ -134,21 +134,21 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     if (outcome.status === "skipped") return String(outcome.reason);
     return String(outcome.status);
   }
-  // 降级文案：连续失败够多或太久没成功推过时，状态条要说「已经多久没更新」与原因。
+  // 降级文案：连续失败够多或太久没与设备确认同步时，状态条要说「已经多久没更新」与原因。
   // 优先级高于 outcomeText：成功一次就会覆盖上一次的结果，只有这里能留下「好久没更新」。
-  // The degraded line: after enough failures in a row, or no successful push for long, the strip says
+  // The degraded line: after enough failures in a row, or no confirmed sync for long, the strip says
   // how long the device has gone without an update and why. It outranks outcomeText, which a single
   // success would overwrite.
   function degradedText(device, now) {
     var health = (device && device.health) || {};
-    var at = typeof health.lastSuccessAt === "number" ? health.lastSuccessAt : 0;
-    // 服务起来后一次都没推成功：不给分钟数，那会算成 1970 年以来的分钟。健康度跨配置重建保留，
-    // 所以这里只说「还没推过」，不意味着设备从来没被推过。
-    // Nothing has been pushed since the service started: no minute count, which would count from
-    // 1970. Health survives a config rebuild, so this says only that nothing has been pushed yet —
-    // not that the device has never been.
+    var at = typeof health.lastInSyncAt === "number" ? health.lastInSyncAt : 0;
+    // 服务起来后一次都没与设备确认同步：不给分钟数，那会算成 1970 年以来的分钟。健康度跨配置重建保留，
+    // 所以这里只说「服务启动后还没确认过」，不意味着设备从来没被推过。
+    // Nothing has been confirmed in sync since the service started: no minute count, which would count
+    // from 1970. Health survives a config rebuild, so this says only that nothing has been confirmed
+    // since start — not that the device has never been pushed to.
     if (at <= 0)
-      return "设备还没有成功推送过（服务启动后尚未推送） / nothing has been pushed since the service started";
+      return "还没有与设备同步过（服务启动后尚未确认设备状态） / no sync with the device yet (nothing confirmed since the service started)";
     // 至少显示 1 分钟：刚过阈值时「0 分钟」看着像没降级。原因取最后一次真实结果，
     // 所以括号用全角开、全角收。
     // At least one minute: "0 min" just past the threshold reads like no degradation at all. The

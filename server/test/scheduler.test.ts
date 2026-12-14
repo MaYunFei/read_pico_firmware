@@ -314,49 +314,72 @@ test("createScheduler：start 注册 15 s 定时器，回调推一次，stop 调
 // Health is a pure function now: the scheduler no longer holds it; the host (routes.ts) keeps it
 // across rebuilds and moves it with applyOutcome.
 test("applyOutcome：推成功归零，并记下此刻", () => {
-  const before: PushHealth = { consecutiveFailures: 4, lastSuccessAt: 1_000_000 };
+  const before: PushHealth = { consecutiveFailures: 4, lastInSyncAt: 1_000_000 };
   const after = applyOutcome(before, { status: "pushed", pages: 1 }, 2_000_000);
-  assert.deepEqual(after, { consecutiveFailures: 0, lastSuccessAt: 2_000_000 });
+  assert.deepEqual(after, { consecutiveFailures: 0, lastInSyncAt: 2_000_000 });
   // 从零开始时同样只记时刻，失败数仍是 0。
   // Starting from zero only stamps the time too, with the failure run still at zero.
-  assert.deepEqual(applyOutcome({ consecutiveFailures: 0, lastSuccessAt: 0 }, { status: "pushed", pages: 2 }, 5_000_000), {
+  assert.deepEqual(applyOutcome({ consecutiveFailures: 0, lastInSyncAt: 0 }, { status: "pushed", pages: 2 }, 5_000_000), {
     consecutiveFailures: 0,
-    lastSuccessAt: 5_000_000,
+    lastInSyncAt: 5_000_000,
   });
 });
-test("applyOutcome：push_failed 与 render_failed 各加一，最后成功时刻不动", () => {
-  const before: PushHealth = { consecutiveFailures: 1, lastSuccessAt: 1_000_000 };
+test("applyOutcome：push_failed 与 render_failed 各加一，最后同步时刻不动", () => {
+  const before: PushHealth = { consecutiveFailures: 1, lastInSyncAt: 1_000_000 };
   const pushFailed = applyOutcome(
     before,
     { status: "push_failed", reason: "http_error", message: "page 1: 400 400 Bad Request" },
     2_000_000,
   );
-  assert.deepEqual(pushFailed, { consecutiveFailures: 2, lastSuccessAt: 1_000_000 });
+  assert.deepEqual(pushFailed, { consecutiveFailures: 2, lastInSyncAt: 1_000_000 });
   const renderFailed = applyOutcome(
-    { consecutiveFailures: 0, lastSuccessAt: 0 },
+    { consecutiveFailures: 0, lastInSyncAt: 0 },
     { status: "render_failed", message: "字体缺失 / missing font" },
     3_000_000,
   );
-  assert.deepEqual(renderFailed, { consecutiveFailures: 1, lastSuccessAt: 0 });
+  assert.deepEqual(renderFailed, { consecutiveFailures: 1, lastInSyncAt: 0 });
 });
 test("applyOutcome：skipped 的 unreachable / not_canvas 各加一", () => {
   const at = 1_000_000;
-  const first = applyOutcome({ consecutiveFailures: 0, lastSuccessAt: at }, { status: "skipped", reason: "unreachable" }, 2_000_000);
-  assert.deepEqual(first, { consecutiveFailures: 1, lastSuccessAt: at });
+  const first = applyOutcome({ consecutiveFailures: 0, lastInSyncAt: at }, { status: "skipped", reason: "unreachable" }, 2_000_000);
+  assert.deepEqual(first, { consecutiveFailures: 1, lastInSyncAt: at });
   const second = applyOutcome(first, { status: "skipped", reason: "not_canvas" }, 3_000_000);
-  assert.deepEqual(second, { consecutiveFailures: 2, lastSuccessAt: at });
+  assert.deepEqual(second, { consecutiveFailures: 2, lastInSyncAt: at });
 });
-test("applyOutcome：skipped 的 too_soon / unchanged 既不加也不归零", () => {
-  const before: PushHealth = { consecutiveFailures: 2, lastSuccessAt: 1_000_000 };
+test("applyOutcome：skipped 的 unchanged 归零并记下此刻", () => {
+  // `unchanged` 之前已经探活成功（设备可读、在画布页），所以它与一次推送一样解除降级。
+  // An `unchanged` tick already passed the probe (readable, on the canvas page), so it clears the run
+  // just like a push does.
+  const before: PushHealth = { consecutiveFailures: 6, lastInSyncAt: 1_000_000 };
+  const after = applyOutcome(before, { status: "skipped", reason: "unchanged" }, 2_000_000);
+  assert.deepEqual(after, { consecutiveFailures: 0, lastInSyncAt: 2_000_000 });
+});
+test("applyOutcome：skipped 的 too_soon 既不加也不归零（那一拍没接触设备）", () => {
+  const before: PushHealth = { consecutiveFailures: 2, lastInSyncAt: 1_000_000 };
   assert.deepEqual(applyOutcome(before, { status: "skipped", reason: "too_soon" }, 2_000_000), before);
-  assert.deepEqual(applyOutcome(before, { status: "skipped", reason: "unchanged" }, 2_000_000), before);
+});
+test("applyOutcome：失败 3 次后一拍 unchanged 就能解除降级", () => {
+  const interval = 60_000;
+  let health: PushHealth = { consecutiveFailures: 0, lastInSyncAt: 1_000_000 };
+  for (let i = 0; i < 3; i += 1) {
+    health = applyOutcome(health, { status: "skipped", reason: "unreachable" }, 1_100_000 + i);
+  }
+  assert.equal(health.consecutiveFailures, 3);
+  assert.equal(isDegraded(health, 1_200_000, interval), true);
+  // 设备恢复、内容没变：一拍 unchanged 就归零，降级自己消失。
+  // The device comes back with unchanged content: one `unchanged` tick clears it and the degraded
+  // state goes away on its own.
+  health = applyOutcome(health, { status: "skipped", reason: "unchanged" }, 1_200_000);
+  assert.deepEqual(health, { consecutiveFailures: 0, lastInSyncAt: 1_200_000 });
+  assert.equal(isDegraded(health, 1_200_000, interval), false);
 });
 test("applyOutcome：不改入参", () => {
-  const before: PushHealth = { consecutiveFailures: 1, lastSuccessAt: 1_000_000 };
+  const before: PushHealth = { consecutiveFailures: 1, lastInSyncAt: 1_000_000 };
   const snapshot = { ...before };
   applyOutcome(before, { status: "pushed", pages: 1 }, 9_000_000);
   applyOutcome(before, { status: "push_failed", reason: "http_error" }, 9_000_000);
   applyOutcome(before, { status: "skipped", reason: "unreachable" }, 9_000_000);
+  applyOutcome(before, { status: "skipped", reason: "too_soon" }, 9_000_000);
   assert.deepEqual(before, snapshot);
 });
 test("createScheduler：跑完的一拍交给 onOutcome，间隔内那拍连回调都不进", async () => {
@@ -389,30 +412,30 @@ test("createScheduler：跑完的一拍交给 onOutcome，间隔内那拍连回�
 test("isDegraded：连续失败到阈值算降级，差一个不算，阈值可换", () => {
   const now = 10_000_000;
   const at = now;
-  assert.equal(isDegraded({ consecutiveFailures: 2, lastSuccessAt: at }, now, 60_000), false);
-  assert.equal(isDegraded({ consecutiveFailures: 3, lastSuccessAt: at }, now, 60_000), true);
-  assert.equal(isDegraded({ consecutiveFailures: 3, lastSuccessAt: at }, now, 60_000, 5), false);
-  assert.equal(isDegraded({ consecutiveFailures: 5, lastSuccessAt: at }, now, 60_000, 5), true);
+  assert.equal(isDegraded({ consecutiveFailures: 2, lastInSyncAt: at }, now, 60_000), false);
+  assert.equal(isDegraded({ consecutiveFailures: 3, lastInSyncAt: at }, now, 60_000), true);
+  assert.equal(isDegraded({ consecutiveFailures: 3, lastInSyncAt: at }, now, 60_000, 5), false);
+  assert.equal(isDegraded({ consecutiveFailures: 5, lastInSyncAt: at }, now, 60_000, 5), true);
 });
-test("isDegraded：刚起来还没推过，只看失败数", () => {
-  const health: PushHealth = { consecutiveFailures: 0, lastSuccessAt: 0 };
+test("isDegraded：刚起来还没同步过，只看失败数", () => {
+  const health: PushHealth = { consecutiveFailures: 0, lastInSyncAt: 0 };
   assert.equal(isDegraded(health, 10_000_000, 60_000), false);
-  assert.equal(isDegraded({ consecutiveFailures: 2, lastSuccessAt: 0 }, 10_000_000, 60_000), false);
-  assert.equal(isDegraded({ consecutiveFailures: 3, lastSuccessAt: 0 }, 10_000_000, 60_000), true);
+  assert.equal(isDegraded({ consecutiveFailures: 2, lastInSyncAt: 0 }, 10_000_000, 60_000), false);
+  assert.equal(isDegraded({ consecutiveFailures: 3, lastInSyncAt: 0 }, 10_000_000, 60_000), true);
 });
 test("isDegraded：久到五个间隔算降级，差 1 ms 不算；间隔不成立只看失败数", () => {
   const now = 10_000_000;
   const interval = 60_000;
   const stale = now - interval * 5;
-  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: stale + 1 }, now, interval), false);
-  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: stale }, now, interval), true);
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastInSyncAt: stale + 1 }, now, interval), false);
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastInSyncAt: stale }, now, interval), true);
   // staleFactor 可换：两个间隔就报。
   // staleFactor is settable: two intervals already report.
-  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: now - interval * 2 }, now, interval, 3, 2), true);
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastInSyncAt: now - interval * 2 }, now, interval, 3, 2), true);
   // 间隔 <= 0 时没有「太久」可谈。
   // With a non-positive interval there is no "too long".
-  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: 1 }, now, 0), false);
-  assert.equal(isDegraded({ consecutiveFailures: 2, lastSuccessAt: 1 }, now, -1), false);
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastInSyncAt: 1 }, now, 0), false);
+  assert.equal(isDegraded({ consecutiveFailures: 2, lastInSyncAt: 1 }, now, -1), false);
 });
 
 /* ---- 横版时钟 / Landscape clock ---- */

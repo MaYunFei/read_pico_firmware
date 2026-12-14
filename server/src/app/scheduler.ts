@@ -81,20 +81,25 @@ export function isDue(now: number, lastAttemptAt: number, intervalMs: number): b
   return now - lastAttemptAt >= intervalMs;
 }
 
-/// 推送健康度：连续失败拍数与最后一次成功推送的时刻。
-/// Push health: the run of failed ticks and when the last push succeeded.
+/// 推送健康度：连续失败拍数与最后一次「确认与设备内容一致」的时刻。
+/// Push health: the run of failed ticks and when the content was last confirmed in sync.
 export interface PushHealth {
-  /// 连续失败了几拍；推成功一次就归零。/ How many ticks failed in a row; one success clears it.
+  /// 连续失败了几拍；推成功一次或探活确认一次 `unchanged` 就归零。
+  /// How many ticks failed in a row; one successful push or one `unchanged` probe clears it.
   consecutiveFailures: number;
-  /// 0 表示进程起来后还没成功推过。/ 0 means nothing has been pushed since start.
-  lastSuccessAt: number;
+  /// 最后一次确认与设备内容一致的时刻（`pushed` 与 `skipped: unchanged` 都算）；
+  /// 0 表示进程起来后还没确认过。`skipped: too_soon` 不算，那一拍没接触设备。
+  /// When the content was last confirmed in sync (both `pushed` and `skipped: unchanged` count);
+  /// 0 means nothing has been confirmed since start. `skipped: too_soon` does not count, that tick
+  /// never touched the device.
+  lastInSyncAt: number;
 }
 /// 连续失败多少拍算降级。/ How many failures in a row count as degraded.
 const DEGRADED_FAILURES = 3;
-/// 距上次成功多少倍间隔算太久没更新。/ How many intervals without a success count as stale.
+/// 距上次确认同步多少倍间隔算太久没更新。/ How many intervals since the last confirmed sync count as stale.
 const DEGRADED_STALE_FACTOR = 5;
-/// 是否该在网页上报降级：连续失败够多，或太久没成功推过。
-/// Whether the page should report degraded: enough failures in a row, or too long since a push.
+/// 是否该在网页上报降级：连续失败够多，或太久没与设备确认同步。
+/// Whether the page should report degraded: enough failures in a row, or too long since the last sync.
 export function isDegraded(
   health: PushHealth,
   now: number,
@@ -103,32 +108,37 @@ export function isDegraded(
   staleFactor: number = DEGRADED_STALE_FACTOR,
 ): boolean {
   if (health.consecutiveFailures >= failureThreshold) return true;
-  // 刚开机还没推过不算降级；间隔不成立时也没有「太久」可谈，两者都只看失败数。
-  // A process that has pushed nothing yet is not degraded, and without an interval there is no
+  // 刚开机还没确认过不算降级；间隔不成立时也没有「太久」可谈，两者都只看失败数。
+  // A process that has confirmed nothing yet is not degraded, and without an interval there is no
   // "too long", so both cases rest on the failure count alone.
-  if (health.lastSuccessAt <= 0) return false;
+  if (health.lastInSyncAt <= 0) return false;
   if (intervalMs <= 0) return false;
-  return now - health.lastSuccessAt >= intervalMs * staleFactor;
+  return now - health.lastInSyncAt >= intervalMs * staleFactor;
 }
 
 /// 把一拍的结果记到健康度上，返回新的健康度；不改入参。
 /// Applies one tick's outcome to the health and returns the new value; the input is not mutated.
-// 按结局记账：推成功归零并记时刻；真失败与「设备/链路不可达」各加一；`too_soon` / `unchanged`
-// 说明链路通、内容没变，既不算失败也不证明刚推成功，故不动。
-// Records one outcome: a push clears the run and stamps the time; a real failure and an unreachable
-// device or link each add one; `too_soon` / `unchanged` mean the link works and the content has not
-// moved, so they neither count as a failure nor prove a push just succeeded, and change nothing.
+// 按结局记账：推成功与「内容没变的探活成功」都证明设备在线且内容一致，归零并记时刻；真失败与
+// 「设备/链路不可达」各加一；`too_soon` 说明这一拍根本没接触设备，既不算失败也不证明同步，故不动。
+// Records one outcome: a successful push and a successful `unchanged` probe both prove the device is
+// online with the content in sync, so they clear the run and stamp the time; a real failure and an
+// unreachable device or link each add one; `too_soon` never touched the device, so it neither counts
+// as a failure nor proves a sync, and changes nothing.
 export function applyOutcome(health: PushHealth, outcome: RunOutcome, now: number): PushHealth {
-  if (outcome.status === "pushed") return { consecutiveFailures: 0, lastSuccessAt: now };
+  if (outcome.status === "pushed") return { consecutiveFailures: 0, lastInSyncAt: now };
   if (outcome.status === "skipped") {
+    // `unchanged` 之前已经探活成功（设备可读、在画布页），所以它是一份接触成功的证据。
+    // An `unchanged` tick already passed the probe (the device is readable and on the canvas page),
+    // so it is evidence of a successful contact.
+    if (outcome.reason === "unchanged") return { consecutiveFailures: 0, lastInSyncAt: now };
     if (outcome.reason === "unreachable" || outcome.reason === "not_canvas") {
-      return { consecutiveFailures: health.consecutiveFailures + 1, lastSuccessAt: health.lastSuccessAt };
+      return { consecutiveFailures: health.consecutiveFailures + 1, lastInSyncAt: health.lastInSyncAt };
     }
-    // 这一拍不改健康度，原样返回。
-    // This tick changes nothing, so the input comes back as is.
+    // 这一拍不改健康度（`too_soon`），原样返回。
+    // This tick changes nothing (`too_soon`), so the input comes back as is.
     return health;
   }
-  return { consecutiveFailures: health.consecutiveFailures + 1, lastSuccessAt: health.lastSuccessAt };
+  return { consecutiveFailures: health.consecutiveFailures + 1, lastInSyncAt: health.lastInSyncAt };
 }
 /// 跑一拍要用到的注入点。/ The injection points one run needs.
 export interface RunDeps {

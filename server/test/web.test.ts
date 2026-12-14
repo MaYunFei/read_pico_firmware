@@ -142,15 +142,21 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     // Nothing succeeded since start: no minute count, which would count from 1970; health survives a
     // config rebuild, so the line says nothing has been pushed since the service started rather
     // than that the device has never been pushed to.
-    const never = degraded.degradedText({ health: { consecutiveFailures: 3, lastSuccessAt: 0 }, lastOutcome: null }, at);
-    assert.match(never, /设备还没有成功推送过（服务启动后尚未推送）/);
+    // 起来后一次都没与设备确认同步：不给分钟数（那会算成 1970 年以来的分钟）；健康度跨配置重建保留，
+    // 所以只说「服务启动后尚未确认」，不说「设备从来没成功过」。
+    // Nothing has been confirmed in sync since start: no minute count, which would count from 1970;
+    // health survives a config rebuild, so the line says nothing has been confirmed since the service
+    // started rather than that the device has never been pushed to.
+    const never = degraded.degradedText({ health: { consecutiveFailures: 3, lastInSyncAt: 0 }, lastOutcome: null }, at);
+    assert.match(never, /还没有与设备同步过（服务启动后尚未确认设备状态）/);
     assert.doesNotMatch(never, /设备还没成功更新过/);
+    assert.doesNotMatch(never, /设备还没有成功推送过/);
     assert.doesNotMatch(never, /1970/);
     // 40 分钟没更新：N 是 40，原因翻成朝向那句（真机上就是 400 + 横竖屏对不上）。
     // 40 minutes without an update: N is 40 and the reason becomes the gear line (the 400 hit in the field).
     const bad = { status: "push_failed", reason: "http_error", message: "page 1: 400 400 Bad Request" };
     const stale = degraded.degradedText(
-      { health: { consecutiveFailures: 40, lastSuccessAt: at }, lastOutcome: bad },
+      { health: { consecutiveFailures: 40, lastInSyncAt: at }, lastOutcome: bad },
       at + 40 * 60 * 1000,
     );
     assert.match(stale, /设备已 40 分钟未更新/);
@@ -167,7 +173,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     // "the device is offline" rather than "no push record yet".
     const offline = degraded.degradedText(
       {
-        health: { consecutiveFailures: 4, lastSuccessAt: at },
+        health: { consecutiveFailures: 4, lastInSyncAt: at },
         lastOutcome: { status: "skipped", reason: "unreachable" },
       },
       at + 5 * 60 * 1000,
@@ -176,7 +182,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     // 刚过阈值也要说 1 分钟，不说 0。
     // Just past the threshold the line still says one minute, never zero.
     const fresh = degraded.degradedText(
-      { health: { consecutiveFailures: 3, lastSuccessAt: at }, lastOutcome: null },
+      { health: { consecutiveFailures: 3, lastInSyncAt: at }, lastOutcome: null },
       at + 1000,
     );
     assert.match(fresh, /设备已 1 分钟未更新/);
@@ -186,7 +192,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     assert.equal(degraded.degradedReason({ status: "skipped", reason: "not_canvas" }), "not_canvas");
     // 状态条真加了 class，样式表里有那一条着色规则，且用的是现有变量。
     // The strip really takes the class, the stylesheet carries the one colour rule, on the existing var.
-    assert.match(js.body, /设备还没有成功推送过（服务启动后尚未推送）/);
+    assert.match(js.body, /还没有与设备同步过（服务启动后尚未确认设备状态）/);
     // 模板片段：全角开、全角收，中间夹 degradedReason()；半角收尾不该再出现在源码里。
     // The template fragment opens and closes in full width around degradedReason(); the half-width
     // closer must no longer appear anywhere in the source.

@@ -446,7 +446,7 @@ test("健康度跨调度器重建保留：失败 2 次 → 改配置 → 再失�
     assert.deepEqual(await tick(), { status: "skipped", reason: "unreachable" });
 
     type DeviceBody = {
-      health: { consecutiveFailures: number; lastSuccessAt: number };
+      health: { consecutiveFailures: number; lastInSyncAt: number };
       degraded: boolean;
     };
     const before = (await app.inject({ method: "GET", url: "/api/device" })).json() as DeviceBody;
@@ -463,7 +463,7 @@ test("健康度跨调度器重建保留：失败 2 次 → 改配置 → 再失�
     assert.equal(after.health.consecutiveFailures, 3);
     // 一次都没成功过，所以只知道失败拍数，不知道上次成功时刻。
     // Nothing has ever succeeded, so only the failure run is known, not a last success time.
-    assert.equal(after.health.lastSuccessAt, 0);
+    assert.equal(after.health.lastInSyncAt, 0);
     assert.equal(after.degraded, true);
   });
 });
@@ -520,7 +520,7 @@ test("GET /api/device：设备不可达仍是 200 + unreachable", async () => {
       reason: string;
       degraded: boolean;
       lastOutcome: unknown;
-      health: { consecutiveFailures: number; lastSuccessAt: number };
+      health: { consecutiveFailures: number; lastInSyncAt: number };
     };
     assert.equal(body.ok, false);
     assert.equal(body.reason, "unreachable");
