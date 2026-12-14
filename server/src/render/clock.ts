@@ -878,9 +878,9 @@ function drawWeather(painter: Painter, weather: ClockWeather | null, top: number
   let y = top + (rowHeight - weatherStackHeight(painter)) / 2;
   y += painter.lineText(code, CLOCK_BOARD.weatherSize, true, shade(0.08), stackLeft, y, stackWidth, "left");
   y += CLOCK_BOARD.weatherStackGap;
-  y += painter.lineText(range, CLOCK_BOARD.rangeSize, false, shade(0.32), stackLeft, y, stackWidth, "left");
+  y += painter.lineText(range, CLOCK_BOARD.rangeSize, false, shade(0.16), stackLeft, y, stackWidth, "left"); // 加深：温度区间太浅。/ Darkened: the range read too faint.
   y += CLOCK_BOARD.weatherStackGap;
-  painter.lineText(place, CLOCK_BOARD.placeSize, false, shade(0.48), stackLeft, y, stackWidth, "left");
+  painter.lineText(place, CLOCK_BOARD.placeSize, false, shade(0.30), stackLeft, y, stackWidth, "left"); // 加深：地址太浅。/ Darkened: the place read too faint.
 }
 
 /* ---- 右栏几何 / Right column geometry ---- */
@@ -1115,7 +1115,7 @@ function drawAlmanac(painter: Painter, line: AlmanacLine | null, baseline: numbe
       part.text,
       line.size,
       part.bold,
-      shade(0.3),
+      shade(0.16), // 加深：农历行太浅。/ Darkened: the almanac row read too faint.
       left,
       baseline - painter.ascent(line.size, part.bold),
       room,
