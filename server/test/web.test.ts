@@ -155,6 +155,24 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     );
     assert.match(stale, /设备已 40 分钟未更新/);
     assert.match(stale, /朝向与内容源不一致/);
+    // 括号配对：全角开、全角收，整句不留半角右括号。
+    // Brackets pair up: a full-width opener and closer, with no half-width closer in the line.
+    assert.ok(
+      stale.includes("（") && stale.includes("）") && !stale.includes(")"),
+      `括号未配对 / brackets do not pair: ${stale}`,
+    );
+    assert.match(stale, /） \/ no update for 40 min$/);
+    // 真机那一拍的样子：设备离线但已经有健康度，原因要说「设备离线」，不是「还没有推送记录」。
+    // The shape the field hit: the device is offline but health exists, so the reason must read
+    // "the device is offline" rather than "no push record yet".
+    const offline = degraded.degradedText(
+      {
+        health: { consecutiveFailures: 4, lastSuccessAt: at },
+        lastOutcome: { status: "skipped", reason: "unreachable" },
+      },
+      at + 5 * 60 * 1000,
+    );
+    assert.equal(offline, "设备已 5 分钟未更新（设备离线） / no update for 5 min");
     // 刚过阈值也要说 1 分钟，不说 0。
     // Just past the threshold the line still says one minute, never zero.
     const fresh = degraded.degradedText(
@@ -169,6 +187,14 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     // 状态条真加了 class，样式表里有那一条着色规则，且用的是现有变量。
     // The strip really takes the class, the stylesheet carries the one colour rule, on the existing var.
     assert.match(js.body, /设备还没有成功推送过（服务启动后尚未推送）/);
+    // 模板片段：全角开、全角收，中间夹 degradedReason()；半角收尾不该再出现在源码里。
+    // The template fragment opens and closes in full width around degradedReason(); the half-width
+    // closer must no longer appear anywhere in the source.
+    assert.match(
+      js.body,
+      /分钟未更新（"[^;]*degradedReason\(device \? device\.lastOutcome : null\)[^;]*"） \/ no update for " \+/,
+    );
+    assert.doesNotMatch(js.body, /"\) \/ no update for "/);
     assert.match(js.body, /classList\.add\("degraded"\)/);
     assert.match(js.body, /classList\.remove\("degraded"\)/);
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });

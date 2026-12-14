@@ -510,19 +510,32 @@ test("GET /api/device：设备不可达仍是 200 + unreachable", async () => {
     });
     const response = await app.inject({ method: "GET", url: "/api/device" });
     assert.equal(response.statusCode, 200);
-    // 离线分支也带健康度与降级：设备读不到时网页恰恰最需要「已经多久没更新」。
-    // The offline branch carries health and degraded too: an unreadable device is exactly when the
-    // page needs "how long since an update".
+    // 离线分支也带健康度、降级与最后一次真实结果：设备读不到时网页恰恰最需要「已经多久没更新」，
+    // 而原因不能再退成「还没有推送记录」。
+    // The offline branch carries health, degraded and the last real outcome too: an unreadable device
+    // is exactly when the page needs "how long since an update", and the reason must not fall back to
+    // "nothing pushed yet".
     const body = response.json() as {
       ok: boolean;
       reason: string;
       degraded: boolean;
+      lastOutcome: unknown;
       health: { consecutiveFailures: number; lastSuccessAt: number };
     };
     assert.equal(body.ok, false);
     assert.equal(body.reason, "unreachable");
     assert.equal(body.degraded, false);
     assert.equal(body.health.consecutiveFailures, 0);
+    assert.ok("lastOutcome" in body);
+
+    // 推一拍失败后再看：离线分支带的是那一次的结果，不是 undefined。
+    // After one failing tick the offline branch carries that outcome, not undefined.
+    assert.deepEqual((await app.inject({ method: "POST", url: "/api/push" })).json(), {
+      status: "skipped",
+      reason: "unreachable",
+    });
+    const again = (await app.inject({ method: "GET", url: "/api/device" })).json() as typeof body;
+    assert.deepEqual(again.lastOutcome, { status: "skipped", reason: "unreachable" });
   });
 });
 

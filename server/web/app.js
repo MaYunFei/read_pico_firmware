@@ -149,15 +149,17 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     // not that the device has never been.
     if (at <= 0)
       return "设备还没有成功推送过（服务启动后尚未推送） / nothing has been pushed since the service started";
-    // 至少显示 1 分钟：刚过阈值时「0 分钟」看着像没降级。
-    // At least one minute: "0 min" just past the threshold reads like no degradation at all.
+    // 至少显示 1 分钟：刚过阈值时「0 分钟」看着像没降级。原因取最后一次真实结果，
+    // 所以括号用全角开、全角收。
+    // At least one minute: "0 min" just past the threshold reads like no degradation at all. The
+    // reason is the last real outcome; the parentheses open and close in full width.
     var minutes = Math.max(1, Math.round((now - at) / 60000));
     return (
       "设备已 " +
       minutes +
       " 分钟未更新（" +
       degradedReason(device ? device.lastOutcome : null) +
-      ") / no update for " +
+      "） / no update for " +
       minutes +
       " min"
     );

@@ -575,15 +575,17 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.get("/api/device", async () => {
     const state = await readState(deviceTarget());
-    // 健康度两条分支都带：设备读不到时网页恰恰最需要看到「已经多久没更新」，离线不是不给的理由。
-    // Health rides on both branches: an unreadable device is exactly when the page needs "how long
-    // since an update", so being offline is no reason to withhold it.
+    // 健康度与最后一次真实结果都带：设备读不到时网页恰恰最需要看到「已经多久没更新」与真正的原因
+    // （400 朝向不对 / 设备离线），离线不是不给的理由。
+    // Health and the last real outcome both ride on it: an unreadable device is exactly when the page
+    // needs "how long since an update" and the real reason (a 400 for a gear mismatch, or the device
+    // being offline), so being offline is no reason to withhold either.
     const now = (deps.now ?? Date.now)();
     const degraded = isDegraded(health, now, config.push.intervalMs);
     // 读不到只说读不到：地址错、设备关机、不在同一网段对调用方都一样。
     // An unreadable device says just that: a wrong address, a powered-off device and a different
     // subnet all look the same to the caller.
-    if (!state.ok) return { ok: false, reason: "unreachable", health, degraded };
+    if (!state.ok) return { ok: false, reason: "unreachable", lastOutcome, health, degraded };
     return {
       ok: true,
       page: state.page,
