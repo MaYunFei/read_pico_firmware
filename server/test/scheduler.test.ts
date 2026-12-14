@@ -5,15 +5,17 @@
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
  * 定时器的注册与停止、按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → 横版 PNG 且矩形留白并下发
  * 时钟头），以及内容指纹门控（时钟头与帧字节一起进指纹，不变不推、六小时兜底、重启补偿、
- * 探活失败）。渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
+ * 探活失败），另有推送健康度（连续失败与最后成功时刻的记账规则、`isDegraded` 的阈值与边界）。
+ * 渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
  * only when due, the reentry guard, no run after stop, the timer's registration and stop, the
  * branch by content source (dashboard to 1bpp, photo to PNG, clock to a landscape PNG whose clock
  * rectangle stays blank with the clock header sent), and the fingerprint gate (the clock header hashed
  * together with the frame bytes, unchanged skips, the six-hour backstop, the reboot compensation and
- * a failing probe). Rendering, weather, image loading and pushing are fakes; nothing touches the
- * network, the device or a real timer.
+ * a failing probe), plus push health (how the failed run and the last success move, and the
+ * thresholds and edges of `isDegraded`). Rendering, weather, image loading and pushing are fakes;
+ * nothing touches the network, the device or a real timer.
  */
 
 import test from "node:test";
@@ -26,8 +28,8 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 
 import type { AppConfig } from "../src/app/config.js";
 import { defaultConfig, saveConfig } from "../src/app/config.js";
-import type { PushGate, RunDeps, RunOutcome } from "../src/app/scheduler.js";
-import { createScheduler, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
+import type { PushGate, PushHealth, RunDeps, RunOutcome } from "../src/app/scheduler.js";
+import { createScheduler, isDegraded, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
 import type { TaskSnapshot } from "../src/app/tasks.js";
 import { STALE_MS } from "../src/app/tasks.js";
 import { taskPlan } from "../src/app/taskplan.js";
@@ -306,6 +308,127 @@ test("createScheduler：start 注册 15 s 定时器，回调推一次，stop 调
 
   scheduler.stop();
   assert.equal(stops, 1);
+});
+/* ---- 推送健康度 / Push health ---- */
+// 可推进的时钟 + 按次序给结果的假推送；每拍内容都变一下，免得指纹门控把后面的拍挡掉。
+// A steppable clock plus a fake push answering results in order; every tick renders different bytes so
+// the fingerprint gate cannot swallow the later ticks.
+function healthRig(results: PushResult[], intervalMs = 300_000) {
+  const clock = { value: 1_000_000 };
+  let at = 0;
+  const calls: PushCall[] = [];
+  const push: RunDeps["push"] = (target, pages, opts) => {
+    calls.push({ target, pages, opts });
+    const result = results[Math.min(at, results.length - 1)]!;
+    at += 1;
+    return Promise.resolve(result);
+  };
+  let ink = 0;
+  const scheduler = createScheduler({
+    config: testConfig({ intervalMs }),
+    render: () => {
+      ink += 1;
+      return [new Uint8Array([ink])];
+    },
+    push,
+    probe: async () => PROBED_WITH_FRAMES,
+    now: () => clock.value,
+  });
+  return { clock, scheduler, calls, intervalMs };
+}
+test("健康度：推成功归零，并记下此刻", async () => {
+  const rig = healthRig([OK_ONE_PAGE]);
+  assert.deepEqual(rig.scheduler.health(), { consecutiveFailures: 0, lastSuccessAt: 0 });
+  assert.deepEqual(await rig.scheduler.tick(), { status: "pushed", pages: 1 });
+  assert.deepEqual(rig.scheduler.health(), { consecutiveFailures: 0, lastSuccessAt: 1_000_000 });
+});
+test("健康度：push_failed 与 render_failed 各加一，最后成功时刻不动", async () => {
+  const failed = healthRig([
+    OK_ONE_PAGE,
+    { ok: false, reason: "http_error", status: 400, message: "page 1: 400 400 Bad Request" },
+  ]);
+  assert.deepEqual(await failed.scheduler.tick(), { status: "pushed", pages: 1 });
+  failed.clock.value += failed.intervalMs;
+  assert.deepEqual(await failed.scheduler.tick(), {
+    status: "push_failed",
+    reason: "http_error",
+    message: "page 1: 400 400 Bad Request",
+  });
+  assert.deepEqual(failed.scheduler.health(), { consecutiveFailures: 1, lastSuccessAt: 1_000_000 });
+  const broken = createScheduler({
+    config: testConfig({ intervalMs: 300_000 }),
+    render: () => {
+      throw new Error("字体缺失 / missing font");
+    },
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    now: () => 2_000_000,
+  });
+  assert.deepEqual(await broken.tick(), { status: "render_failed", message: "字体缺失 / missing font" });
+  assert.deepEqual(broken.health(), { consecutiveFailures: 1, lastSuccessAt: 0 });
+});
+test("健康度：skipped 的 unreachable / not_canvas 各加一", async () => {
+  const rig = healthRig([
+    OK_ONE_PAGE,
+    { ok: false, reason: "unreachable" },
+    { ok: false, reason: "not_canvas" },
+  ]);
+  await rig.scheduler.tick();
+  rig.clock.value += rig.intervalMs;
+  assert.deepEqual(await rig.scheduler.tick(), { status: "skipped", reason: "unreachable" });
+  assert.deepEqual(rig.scheduler.health(), { consecutiveFailures: 1, lastSuccessAt: 1_000_000 });
+  rig.clock.value += rig.intervalMs;
+  assert.deepEqual(await rig.scheduler.tick(), { status: "skipped", reason: "not_canvas" });
+  assert.deepEqual(rig.scheduler.health(), { consecutiveFailures: 2, lastSuccessAt: 1_000_000 });
+});
+test("健康度：skipped 的 too_soon / unchanged 既不加也不归零", async () => {
+  const clock = { value: 3_000_000 };
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const scheduler = createScheduler({
+    config: testConfig({ intervalMs: 300_000 }),
+    // 每拍画同一份内容：到点的第二拍走指纹门控，结局是 skipped:unchanged。
+    // The same bytes every tick: the second due tick hits the fingerprint gate and ends unchanged.
+    render: () => [new Uint8Array([7])],
+    push,
+    probe: async () => PROBED_WITH_FRAMES,
+    now: () => clock.value,
+  });
+  assert.deepEqual(await scheduler.tick(), { status: "pushed", pages: 1 });
+  // 间隔内再敲：调度器自己拦下，`too_soon` 不动健康度。
+  // Ringing inside the interval is stopped by the scheduler itself; `too_soon` leaves health alone.
+  assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "too_soon" });
+  assert.deepEqual(scheduler.health(), { consecutiveFailures: 0, lastSuccessAt: 3_000_000 });
+  clock.value += 300_000;
+  assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "unchanged" });
+  assert.deepEqual(scheduler.health(), { consecutiveFailures: 0, lastSuccessAt: 3_000_000 });
+  assert.equal(calls.length, 1);
+});
+test("isDegraded：连续失败到阈值算降级，差一个不算，阈值可换", () => {
+  const now = 10_000_000;
+  const at = now;
+  assert.equal(isDegraded({ consecutiveFailures: 2, lastSuccessAt: at }, now, 60_000), false);
+  assert.equal(isDegraded({ consecutiveFailures: 3, lastSuccessAt: at }, now, 60_000), true);
+  assert.equal(isDegraded({ consecutiveFailures: 3, lastSuccessAt: at }, now, 60_000, 5), false);
+  assert.equal(isDegraded({ consecutiveFailures: 5, lastSuccessAt: at }, now, 60_000, 5), true);
+});
+test("isDegraded：刚起来还没推过，只看失败数", () => {
+  const health: PushHealth = { consecutiveFailures: 0, lastSuccessAt: 0 };
+  assert.equal(isDegraded(health, 10_000_000, 60_000), false);
+  assert.equal(isDegraded({ consecutiveFailures: 2, lastSuccessAt: 0 }, 10_000_000, 60_000), false);
+  assert.equal(isDegraded({ consecutiveFailures: 3, lastSuccessAt: 0 }, 10_000_000, 60_000), true);
+});
+test("isDegraded：久到五个间隔算降级，差 1 ms 不算；间隔不成立只看失败数", () => {
+  const now = 10_000_000;
+  const interval = 60_000;
+  const stale = now - interval * 5;
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: stale + 1 }, now, interval), false);
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: stale }, now, interval), true);
+  // staleFactor 可换：两个间隔就报。
+  // staleFactor is settable: two intervals already report.
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: now - interval * 2 }, now, interval, 3, 2), true);
+  // 间隔 <= 0 时没有「太久」可谈。
+  // With a non-positive interval there is no "too long".
+  assert.equal(isDegraded({ consecutiveFailures: 0, lastSuccessAt: 1 }, now, 0), false);
+  assert.equal(isDegraded({ consecutiveFailures: 2, lastSuccessAt: 1 }, now, -1), false);
 });
 
 /* ---- 横版时钟 / Landscape clock ---- */

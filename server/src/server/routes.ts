@@ -38,7 +38,7 @@ import Fastify, { type FastifyInstance, type FastifyPluginCallback, type Fastify
 
 import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.js";
 import type { AppConfig } from "../app/config.js";
-import { createScheduler } from "../app/scheduler.js";
+import { createScheduler, isDegraded } from "../app/scheduler.js";
 import type { RunOutcome, Scheduler } from "../app/scheduler.js";
 import { planFromSnapshot } from "../app/taskplan.js";
 import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
@@ -570,10 +570,16 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.get("/api/device", async () => {
     const state = await readState(deviceTarget());
+    // 健康度两条分支都带：设备读不到时网页恰恰最需要看到「已经多久没更新」，离线不是不给的理由。
+    // Health rides on both branches: an unreadable device is exactly when the page needs "how long
+    // since an update", so being offline is no reason to withhold it.
+    const health = scheduler.health();
+    const now = (deps.now ?? Date.now)();
+    const degraded = isDegraded(health, now, config.push.intervalMs);
     // 读不到只说读不到：地址错、设备关机、不在同一网段对调用方都一样。
     // An unreadable device says just that: a wrong address, a powered-off device and a different
     // subnet all look the same to the caller.
-    if (!state.ok) return { ok: false, reason: "unreachable" };
+    if (!state.ok) return { ok: false, reason: "unreachable", health, degraded };
     return {
       ok: true,
       page: state.page,
@@ -582,6 +588,8 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       frames: state.frames,
       lastOutcome,
       lastAttemptAt: scheduler.lastAttemptAt(),
+      health,
+      degraded,
     };
   });
 

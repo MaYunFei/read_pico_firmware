@@ -464,7 +464,19 @@ test("GET /api/device：设备不可达仍是 200 + unreachable", async () => {
     });
     const response = await app.inject({ method: "GET", url: "/api/device" });
     assert.equal(response.statusCode, 200);
-    assert.deepEqual(response.json(), { ok: false, reason: "unreachable" });
+    // 离线分支也带健康度与降级：设备读不到时网页恰恰最需要「已经多久没更新」。
+    // The offline branch carries health and degraded too: an unreadable device is exactly when the
+    // page needs "how long since an update".
+    const body = response.json() as {
+      ok: boolean;
+      reason: string;
+      degraded: boolean;
+      health: { consecutiveFailures: number; lastSuccessAt: number };
+    };
+    assert.equal(body.ok, false);
+    assert.equal(body.reason, "unreachable");
+    assert.equal(body.degraded, false);
+    assert.equal(body.health.consecutiveFailures, 0);
   });
 });
 

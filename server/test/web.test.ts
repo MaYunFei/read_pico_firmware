@@ -117,6 +117,61 @@ function loadFormatting(source: string): Formatting {
   ].join("\n");
   return new Function(code)() as Formatting;
 }
+/// 降级文案的两个函数：同样在 IIFE 里、不导出，测试只能取源码跑。
+/// The two degraded-line helpers: also inside the IIFE and unexported, so the tests lift the source.
+type Degraded = {
+  degradedReason(outcome: unknown): string;
+  degradedText(device: unknown, now: number): string;
+};
+function loadDegraded(source: string): Degraded {
+  const code = [
+    liftFunction(source, "degradedReason"),
+    liftFunction(source, "degradedText"),
+    "return { degradedReason: degradedReason, degradedText: degradedText };",
+  ].join("\n");
+  return new Function(code)() as Degraded;
+}
+test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向朝向，class 与样式规则都在", async () => {
+  await withApp(async (app) => {
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(js.statusCode, 200);
+    const degraded = loadDegraded(js.body);
+    const at = Date.UTC(2026, 0, 2, 3, 4, 5);
+    // 起来后一次都没成功：不给分钟数（那会算成 1970 年以来的分钟）。
+    // Nothing succeeded since start: no minute count, which would count from 1970.
+    const never = degraded.degradedText({ health: { consecutiveFailures: 3, lastSuccessAt: 0 }, lastOutcome: null }, at);
+    assert.match(never, /设备还没成功更新过/);
+    assert.doesNotMatch(never, /1970/);
+    // 40 分钟没更新：N 是 40，原因翻成朝向那句（真机上就是 400 + 横竖屏对不上）。
+    // 40 minutes without an update: N is 40 and the reason becomes the gear line (the 400 hit in the field).
+    const bad = { status: "push_failed", reason: "http_error", message: "page 1: 400 400 Bad Request" };
+    const stale = degraded.degradedText(
+      { health: { consecutiveFailures: 40, lastSuccessAt: at }, lastOutcome: bad },
+      at + 40 * 60 * 1000,
+    );
+    assert.match(stale, /设备已 40 分钟未更新/);
+    assert.match(stale, /朝向与内容源不一致/);
+    // 刚过阈值也要说 1 分钟，不说 0。
+    // Just past the threshold the line still says one minute, never zero.
+    const fresh = degraded.degradedText(
+      { health: { consecutiveFailures: 3, lastSuccessAt: at }, lastOutcome: null },
+      at + 1000,
+    );
+    assert.match(fresh, /设备已 1 分钟未更新/);
+    // 原因：离线说「设备离线」，认不得的原样透出。
+    // The reason: unreachable says so, and anything unrecognised passes through as is.
+    assert.equal(degraded.degradedReason({ status: "skipped", reason: "unreachable" }), "设备离线");
+    assert.equal(degraded.degradedReason({ status: "skipped", reason: "not_canvas" }), "not_canvas");
+    // 状态条真加了 class，样式表里有那一条着色规则，且用的是现有变量。
+    // The strip really takes the class, the stylesheet carries the one colour rule, on the existing var.
+    assert.match(js.body, /classList\.add\("degraded"\)/);
+    assert.match(js.body, /classList\.remove\("degraded"\)/);
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(css.statusCode, 200);
+    assert.match(css.body, /\.statusline #last-push\.degraded/);
+    assert.match(css.body, /var\(--bad\)/);
+  });
+});
 
 test("GET / 免鉴权，回来的是 HTML", async () => {
   await withApp(async (app) => {

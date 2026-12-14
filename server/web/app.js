@@ -115,6 +115,49 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     }
   }
 
+  // 降级的原因：把最后一次结果翻成一句人话，认不得的照原样透出，不吞信息。
+  // The degraded reason: the last outcome in one line; anything unrecognised is passed through as is
+  // rather than swallowed.
+  function degradedReason(outcome) {
+    if (outcome === null || typeof outcome !== "object") return "还没有推送记录";
+    if (outcome.status === "push_failed") {
+      // 400 基本都是内容源与屏幕朝向对不上：横屏的时钟看板收到了竖屏的位图，反过来也一样。
+      // A 400 is almost always a content source that does not match the screen's gear: the landscape
+      // clock board got a portrait bitmap, or the other way round.
+      if (typeof outcome.message === "string" && outcome.message.indexOf("400") >= 0)
+        return "朝向与内容源不一致：横屏用时钟看板，竖屏用看板/照片";
+      if (typeof outcome.message === "string" && outcome.message !== "") return outcome.message;
+      return String(outcome.reason);
+    }
+    if (outcome.reason === "unreachable" || outcome.status === "unreachable") return "设备离线";
+    if (outcome.status === "render_failed") return String(outcome.message);
+    if (outcome.status === "skipped") return String(outcome.reason);
+    return String(outcome.status);
+  }
+  // 降级文案：连续失败够多或太久没成功推过时，状态条要说「已经多久没更新」与原因。
+  // 优先级高于 outcomeText：成功一次就会覆盖上一次的结果，只有这里能留下「好久没更新」。
+  // The degraded line: after enough failures in a row, or no successful push for long, the strip says
+  // how long the device has gone without an update and why. It outranks outcomeText, which a single
+  // success would overwrite.
+  function degradedText(device, now) {
+    var health = (device && device.health) || {};
+    var at = typeof health.lastSuccessAt === "number" ? health.lastSuccessAt : 0;
+    // 起来后一次都没推成功：不给分钟数，那会算成 1970 年以来的分钟。
+    // Nothing has been pushed since start: no minute count, which would count from 1970.
+    if (at <= 0) return "设备还没成功更新过 / the device has never had a successful update";
+    // 至少显示 1 分钟：刚过阈值时「0 分钟」看着像没降级。
+    // At least one minute: "0 min" just past the threshold reads like no degradation at all.
+    var minutes = Math.max(1, Math.round((now - at) / 60000));
+    return (
+      "设备已 " +
+      minutes +
+      " 分钟未更新（" +
+      degradedReason(device ? device.lastOutcome : null) +
+      ") / no update for " +
+      minutes +
+      " min"
+    );
+  }
   /* ---- 请求 / Requests ---- */
 
   function setResult(text, tone) {
@@ -166,6 +209,18 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     // The three states come from the device's own answer: readable and on the Canvas page,
     // readable but elsewhere, unreadable.
     var offline = device === null || typeof device !== "object" || device.ok !== true;
+    // 降级比「读不到设备」与最后一次结果都优先：读不到设备时服务端照样带着健康度，而这正是最该
+    // 报警的一种；读到的时候也一样，一次成功就会把 outcomeText 盖掉。
+    // Degradation outranks both "unreadable" and the last outcome: the server still sends health when
+    // the device cannot be read, which is exactly the case that needs the alarm, and a single success
+    // would otherwise overwrite outcomeText.
+    var degraded = device !== null && typeof device === "object" && device.degraded === true;
+    if (degraded) {
+      els.lastPush.classList.add("degraded");
+      els.lastPush.textContent = degradedText(device, Date.now());
+    } else {
+      els.lastPush.classList.remove("degraded");
+    }
     if (offline) {
       els.state.dataset.state = "offline";
       els.state.textContent = "离线 / offline";
@@ -173,7 +228,9 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       els.power.textContent = "—";
       els.frames.textContent = "—";
       els.hint.hidden = false;
-      els.lastPush.textContent = "—";
+      // 降级文案比一个破折号有用，留着它。
+      // The degraded line beats a dash, so it stays.
+      if (!degraded) els.lastPush.textContent = "—";
       return;
     }
 
@@ -187,7 +244,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     }
     els.power.textContent = formatPower(device);
     els.frames.textContent = typeof device.frames === "number" ? String(device.frames) : "—";
-    els.lastPush.textContent = outcomeText(device.lastOutcome, device.lastAttemptAt);
+    if (!degraded) els.lastPush.textContent = outcomeText(device.lastOutcome, device.lastAttemptAt);
   }
 
   // 朝向档位的中文名：只在切档的确认文案里用到。

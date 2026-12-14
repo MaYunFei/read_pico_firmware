@@ -244,6 +244,13 @@ body {
 .state[data-state="offline"] {
   color: var(--bad);
 }
+/* 降级时状态条换成错误色：连续失败够多或太久没成功推过，比「最后一次结果」更该先说。
+   In the degraded state the strip takes the error colour: too many failures in a row or no successful
+   push for long outranks the last outcome. */
+.statusline #last-push.degraded {
+  color: var(--bad);
+  font-weight: 700;
+}
 
 .hint {
   margin: 0 0 10px;

@@ -81,6 +81,35 @@ export function isDue(now: number, lastAttemptAt: number, intervalMs: number): b
   return now - lastAttemptAt >= intervalMs;
 }
 
+/// 推送健康度：连续失败拍数与最后一次成功推送的时刻。
+/// Push health: the run of failed ticks and when the last push succeeded.
+export interface PushHealth {
+  /// 连续失败了几拍；推成功一次就归零。/ How many ticks failed in a row; one success clears it.
+  consecutiveFailures: number;
+  /// 0 表示进程起来后还没成功推过。/ 0 means nothing has been pushed since start.
+  lastSuccessAt: number;
+}
+/// 连续失败多少拍算降级。/ How many failures in a row count as degraded.
+const DEGRADED_FAILURES = 3;
+/// 距上次成功多少倍间隔算太久没更新。/ How many intervals without a success count as stale.
+const DEGRADED_STALE_FACTOR = 5;
+/// 是否该在网页上报降级：连续失败够多，或太久没成功推过。
+/// Whether the page should report degraded: enough failures in a row, or too long since a push.
+export function isDegraded(
+  health: PushHealth,
+  now: number,
+  intervalMs: number,
+  failureThreshold: number = DEGRADED_FAILURES,
+  staleFactor: number = DEGRADED_STALE_FACTOR,
+): boolean {
+  if (health.consecutiveFailures >= failureThreshold) return true;
+  // 刚开机还没推过不算降级；间隔不成立时也没有「太久」可谈，两者都只看失败数。
+  // A process that has pushed nothing yet is not degraded, and without an interval there is no
+  // "too long", so both cases rest on the failure count alone.
+  if (health.lastSuccessAt <= 0) return false;
+  if (intervalMs <= 0) return false;
+  return now - health.lastSuccessAt >= intervalMs * staleFactor;
+}
 /// 跑一拍要用到的注入点。/ The injection points one run needs.
 export interface RunDeps {
   /// 当前配置：设备地址、节奏与看板文档。/ Current config: address, cadence and document.
@@ -357,6 +386,9 @@ export interface Scheduler {
   start(): void;
   stop(): void;
   lastAttemptAt(): number;
+  /// 当前健康度的快照，调用方改不到内部状态。
+  /// A snapshot of the current health; the caller cannot reach the internal state.
+  health(): PushHealth;
 }
 
 // 宿主定时器：返回值就是停止函数，与注入的约定一致。
@@ -379,6 +411,27 @@ export function createScheduler(deps: SchedulerDeps, tickMs: number = DEFAULT_TI
   let running = false;
   let stopped = false;
   let stopTimer: (() => void) | null = null;
+  // 连续失败拍数与最后一次成功推送的时刻，两者跨拍保留。
+  // The failed-run counter and the last successful push's time, kept across ticks.
+  let consecutiveFailures = 0;
+  let lastSuccessAt = 0;
+  // 按结局记账：推成功归零并记时刻；真失败与「设备/链路不可达」各加一；`too_soon` / `unchanged`
+  // 说明链路通、内容没变，既不算失败也不证明刚推成功，故不动。
+  // Records one outcome: a push clears the run and stamps the time; a real failure and an unreachable
+  // device or link each add one; `too_soon` / `unchanged` mean the link works and the content has not
+  // moved, so they neither count as a failure nor prove a push just succeeded, and change nothing.
+  function noteHealth(outcome: RunOutcome): void {
+    if (outcome.status === "pushed") {
+      consecutiveFailures = 0;
+      lastSuccessAt = now();
+      return;
+    }
+    if (outcome.status === "skipped") {
+      if (outcome.reason === "unreachable" || outcome.reason === "not_canvas") consecutiveFailures += 1;
+      return;
+    }
+    consecutiveFailures += 1;
+  }
 
   async function tick(): Promise<RunOutcome> {
     // 停过或上一拍还在跑：这一拍什么都不做，`too_soon` 只表示「本次没跑」。
@@ -387,12 +440,17 @@ export function createScheduler(deps: SchedulerDeps, tickMs: number = DEFAULT_TI
     if (!isDue(now(), lastAttempt, deps.config.push.intervalMs)) return skipped();
 
     running = true;
-    // 成败都记这一次尝试，避免弱网时每 15 s 打一次设备。
-    // The attempt counts either way, so a weak link is not hit every 15 s.
-    const outcome = await runOnce(deps, gate).finally(() => {
+    // 成败都记这一次尝试，避免弱网时每 15 s 打一次设备；健康计数与尝试时间同处更新。
+    // The attempt counts either way, so a weak link is not hit every 15 s; health moves with the
+    // attempt time here as well.
+    let outcome: RunOutcome = skipped();
+    try {
+      outcome = await runOnce(deps, gate);
+    } finally {
       running = false;
       lastAttempt = now();
-    });
+      noteHealth(outcome);
+    }
     deps.onOutcome?.(outcome);
     return outcome;
   }
@@ -420,6 +478,9 @@ export function createScheduler(deps: SchedulerDeps, tickMs: number = DEFAULT_TI
     },
     lastAttemptAt(): number {
       return lastAttempt;
+    },
+    health(): PushHealth {
+      return { consecutiveFailures, lastSuccessAt };
     },
   };
 }
