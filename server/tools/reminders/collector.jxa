@@ -2,12 +2,14 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：命令行采集器：按 id 读「提醒事项」里的一个清单，把未完成且有到期日的条目连同本地时区
- * 的到期时间打一行 JSON 到 stdout。本文件只读提醒事项、只写 stdout，不发网络请求、不写文件。
+ * 中文：命令行采集器：按 id 读「提醒事项」里的一个清单，把未完成条目连同本地时区的到期时间与
+ * 全天标记打一行 JSON 到 stdout；没有到期日的条目也保留（due 为 null、allDay 为 false）。
+ * 本文件只读提醒事项、只写 stdout，不发网络请求、不写文件。
  *
  * English: The command-line collector: reads one Reminders list by id and prints one JSON line on
- * stdout, holding the unfinished items that have a due date, each due in local time. This file only
- * reads Reminders and writes stdout; it makes no network request and writes no file.
+ * stdout, holding the unfinished items with their local-time due date and an all-day flag; a row
+ * with no due date is kept too (due null, allDay false). This file only reads Reminders and writes
+ * stdout; it makes no network request and writes no file.
  *
  * 冻结：清单只按 id 定位，不按名字；due 一律本地时区 ISO，不用 toISOString()。
  * Frozen: A list is located by id only, never by name; due is always local-time ISO, never
@@ -105,11 +107,17 @@ const dued = reminders.dueDate();
 const items = [];
 for (let k = 0; k < names.length; k += 1) {
   if (done[k] !== false) continue;
-  // 无到期日的条目不出去：看板上一行会被永久占住。
-  // Items with no due date are skipped: on the board one would hold a row forever.
+  // 无到期日的条目照样出去（due 为 null），看板按「始终显示」处理。
+  // A row with no due date goes out too (due null); the board shows it always.
   const due = dued[k] ? toDate(dued[k]) : null;
-  if (!due) continue;
-  items.push({ text: String(names[k]), due: localIso(due), done: false });
+  items.push({
+    text: String(names[k]),
+    due: due === null ? null : localIso(due),
+    // 本地时、分、秒全为 0 判为全天；无到期日的不算全天。
+    // Local hour, minute and second all zero means all-day; no due date is never all-day.
+    allDay: due !== null && due.getHours() === 0 && due.getMinutes() === 0 && due.getSeconds() === 0,
+    done: false,
+  });
 }
 
 finish(

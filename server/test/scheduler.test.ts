@@ -821,8 +821,8 @@ test("农历行：超出 1900–2100 时没有段可画，帧与不传 almanac �
 // 快照里的两条：一条到期今天、一条到期昨天，todayPlan 两条都算今日任务。
 // The snapshot's two rows: one due today and one due yesterday, both of which todayPlan counts.
 const SNAPSHOT_ITEMS: TaskSnapshot["items"] = [
-  { text: "交报告", due: "2026-01-15", done: false },
-  { text: "还书", due: "2026-01-14", done: false },
+  { text: "交报告", due: "2026-01-15", allDay: false, done: false },
+  { text: "还书", due: "2026-01-14", allDay: false, done: false },
 ];
 
 // 一份快照：条目固定，采集时刻由用例给。

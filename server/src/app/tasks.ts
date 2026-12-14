@@ -35,7 +35,7 @@ export interface TaskSnapshot {
   /// 清单名；null 表示采集器没给。/ The list's name; null when the collector leaves it out.
   listName: string | null;
   /// 条目，可能为空（今天一条都没有）。/ The rows, possibly empty (nothing is due today).
-  items: Array<{ text: string; due: string | null; done: boolean }>;
+  items: Array<{ text: string; due: string | null; allDay: boolean; done: boolean }>;
 }
 
 // 一条任务的形状，从上面那份快照里取，不另起名字。
@@ -83,9 +83,10 @@ function parseCollectedAt(raw: unknown): number {
   throw new TaskBodyError("collectedAt", "collectedAt must be milliseconds or a date string");
 }
 
-// 一条：正文必填且 trim 后非空、不超长；due 可为空；done 缺省 false。多余字段丢掉。
-// One row: the text is required, trimmed and bounded; the due date is optional; done defaults false.
-// Surplus fields are dropped.
+// 一条：正文必填且 trim 后非空、不超长；due 可为空；allDay 缺省 false，没有 due 时恒为 false；
+// done 缺省 false。多余字段丢掉。
+// One row: the text is required, trimmed and bounded; the due date is optional; allDay defaults
+// false and stays false without a due date; done defaults false. Surplus fields are dropped.
 function parseItem(raw: unknown, path: string): TaskItem {
   if (!isRecord(raw)) throw new TaskBodyError(path, `${path} must be an object`);
 
@@ -108,12 +109,19 @@ function parseItem(raw: unknown, path: string): TaskItem {
     dueText = trimmedDue;
   }
 
+  const allDay = raw.allDay;
+  if (allDay !== undefined && typeof allDay !== "boolean") {
+    throw new TaskBodyError(`${path}.allDay`, `${path}.allDay must be a boolean`);
+  }
+
   const done = raw.done;
   if (done !== undefined && typeof done !== "boolean") {
     throw new TaskBodyError(`${path}.done`, `${path}.done must be a boolean`);
   }
 
-  return { text: trimmed, due: dueText, done: done === true };
+  // 没有到期日的条目谈不上全天，一律归 false。
+  // A row without a due date cannot be all-day, so the flag always falls back to false.
+  return { text: trimmed, due: dueText, allDay: dueText !== null && allDay === true, done: done === true };
 }
 
 /// 校验一份快照体；不合法抛 `TaskBodyError`，`code` 指到出问题的位置。

@@ -79,9 +79,9 @@ test("parseTaskSnapshot：合法体照收，trim 过并只留三个字段", () =
     collectedAt: COLLECTED_AT,
     listName: "提醒事项",
     items: [
-      { text: "交报告", due: "2026-01-15 09:00", done: true },
-      { text: "买牛奶", due: null, done: false },
-      { text: "还书", due: null, done: false },
+      { text: "交报告", due: "2026-01-15 09:00", allDay: false, done: true },
+      { text: "买牛奶", due: null, allDay: false, done: false },
+      { text: "还书", due: null, allDay: false, done: false },
     ],
   });
   // 体不是对象。/ The body is not an object.
@@ -148,14 +148,40 @@ test("parseTaskSnapshot：listName 缺省 null，给了必须是字符串", () =
   assert.equal(codeOf(() => parseTaskSnapshot({ collectedAt: COLLECTED_AT, items: [], listName: 7 })), "listName");
 });
 
+// 全天 / 带时刻标记：缺省 false、非布尔报位置、没有到期日一律 false。
+// The all-day flag: absent means false, a non-boolean names its spot, and no due date is always false.
+test("parseTaskSnapshot：allDay 缺省 false，给了必须是布尔", () => {
+  const itemsOf = (item: Record<string, unknown>): TaskSnapshot["items"][number] =>
+    parseTaskSnapshot({ collectedAt: COLLECTED_AT, items: [item] }).items[0]!;
+
+  // 没有 allDay 的旧快照读成带时刻。/ An old snapshot without allDay reads as timed.
+  assert.deepEqual(itemsOf({ text: "交报告", due: "2026-01-15" }), {
+    text: "交报告",
+    due: "2026-01-15",
+    allDay: false,
+    done: false,
+  });
+  // 全天条目照收。/ An all-day row is accepted as given.
+  assert.equal(itemsOf({ text: "交报告", due: "2026-01-15", allDay: true }).allDay, true);
+  // 没有到期日就谈不上全天，allDay 写成 true 也归 false。
+  // Without a due date all-day is meaningless, so a true allDay still falls back to false.
+  assert.equal(itemsOf({ text: "想起来", due: null, allDay: true }).allDay, false);
+  assert.equal(itemsOf({ text: "想起来", allDay: true }).allDay, false);
+  // allDay 位置与 done 分开报。/ The allDay spot is reported apart from done.
+  const one = (item: unknown): string => codeOf(() => parseTaskSnapshot({ collectedAt: COLLECTED_AT, items: [item] }));
+  assert.equal(one({ text: "好", allDay: "yes" }), "items[0].allDay");
+  assert.equal(one({ text: "好", allDay: 1 }), "items[0].allDay");
+  assert.equal(one({ text: "好", allDay: null }), "items[0].allDay");
+});
+
 test("readTasks / writeTasks：落盘再读回一致，父目录自动建", async () => {
   const configPath = await tempConfigPath();
   const snapshot: TaskSnapshot = {
     collectedAt: COLLECTED_AT,
     listName: "提醒事项",
     items: [
-      { text: "交报告", due: "2026-01-15", done: false },
-      { text: "买牛奶", due: null, done: false },
+      { text: "交报告", due: "2026-01-15", allDay: false, done: false },
+      { text: "买牛奶", due: null, allDay: false, done: false },
     ],
   };
   await writeTasks(configPath, snapshot);
@@ -193,14 +219,14 @@ test("writeTasks：覆盖旧快照，旧条目一条不剩", async () => {
   const first: TaskSnapshot = {
     collectedAt: COLLECTED_AT,
     listName: "提醒事项",
-    items: [{ text: "旧的一条", due: "2026-01-15", done: false }],
+    items: [{ text: "旧的一条", due: "2026-01-15", allDay: false, done: false }],
   };
   const second: TaskSnapshot = {
     collectedAt: COLLECTED_AT + STALE_MS,
     // 采集器没报清单名时存的就是 null，读回来必须还是 null，不是错误。
     // A collector that names no list stores null, and reading it back has to yield null, not an error.
     listName: null,
-    items: [{ text: "新的一条", due: "2026-01-16", done: true }],
+    items: [{ text: "新的一条", due: "2026-01-16", allDay: true, done: true }],
   };
   await writeTasks(configPath, first);
   await writeTasks(configPath, second);
@@ -221,7 +247,7 @@ test("POST /api/tasks：合法体 204 且 GET 读回；非法体 400 且不覆�
     const body = {
       collectedAt: COLLECTED_AT,
       listName: "提醒事项",
-      items: [{ text: "交报告", due: "2026-01-15", done: false }],
+      items: [{ text: "交报告", due: "2026-01-15", allDay: false, done: false }],
     };
     const posted = await app.inject({ method: "POST", url: "/api/tasks", payload: body });
     assert.equal(posted.statusCode, 204);
