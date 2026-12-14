@@ -2704,12 +2704,32 @@ static void clock_restore_font(void) {
     } else {
         (void)ttf_font_open(s_clock.previous_font);
     }
+    // 换回字体后旧的解析结果全部作废：放掉一次性门闩，下一拍重新解析；
+    // 名字与命中标记一起清掉，/state 不许再报已经被换走的那款字体。
+    // Restoring invalidates every earlier resolve: drop the one-shot latch so the next tick
+    // resolves again, and clear the name and the match flag so /state never reports the font
+    // that has just been swapped away.
+    s_clock.font_resolved = false;
+    s_clock.font_ok = false;
+    s_clock.font_used[0] = '\0';
 }
 
 // 把时间与日期画进 fb 的矩形；未对时画占位符，不启动走时。
 // Paint the time and date into the fb rectangle; an unsynced RTC paints placeholders only.
 static void clock_paint(uint8_t* fb) {
     if (!s_clock.ready || !s_clock.present || fb == NULL) return;
+    // 幂等自愈：记下来的字体已经不是当前真正在用的那个时（换回阅读字体、别的路径换字），
+    // 画字前重新解析一次，不拿过期状态继续画。只有「记录与实际不一致」才触发；
+    // 已按回退字体报过的情形两者一致，因此不会每拍扫卡。
+    // Idempotent self-heal: when the recorded font is no longer the one actually in use (a
+    // restored reading font, a swap from another path), resolve once before painting instead of
+    // painting on stale state. Only a mismatch between record and reality triggers it, so a font
+    // already reported as the fallback does not rescan on every paint.
+    if (s_clock.font_used[0] == '\0'
+        || strcmp(ttf_font_display_name(), s_clock.font_used) != 0) {
+        s_clock.font_resolved = false;
+        clock_resolve_font();
+    }
     char time_text[16];
     char date_text[64];
     if (!s_clock.synced) {
