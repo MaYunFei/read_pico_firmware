@@ -194,6 +194,15 @@ static int64_t eco_threshold_ms(void) {
 // 时钟文字的字重，与配套端同一个轴值。
 // Weight of the clock text, the same axis value the companion asks for.
 #define CLOCK_TEXT_WEIGHT 700
+// 预览里时钟文字是 700 字重，设备这份可变字体不吃 wght 轴（700 与 800 墨迹逐像素相同），
+// 所以用「同一行再画一遍、横向偏一点点」合成粗体，偏移量按 Skia 伪粗体的 1/24 em 取。
+// The preview paints the clock at weight 700, but the device's variable font ignores the wght
+// axis (700 and 800 give identical ink), so bold is synthesised by drawing the line twice with a
+// small horizontal offset, sized at Skia's faux-bold 1/24 em.
+#define CLOCK_FAUX_BOLD_DIV 24
+// 日期行的灰度：服务器用 shade(0.38)，换算到 4bpp 是 6（0 黑 / 15 白）。
+// The date row's grey: the server paints shade(0.38), which is 6 in 4bpp (0 black, 15 white).
+#define CLOCK_DATE_SHADE 6
 
 // 一帧带下来的时钟几何：矩形与字号都由配套端给出，这里不推导。
 // The clock geometry a frame brings down: the rectangle and sizes all come from the companion.
@@ -2743,10 +2752,13 @@ static void clock_paint(uint8_t* fb) {
     // The ink row height stays as a measurement reference only; the date row is placed from the
     // baseline, see date_top below.
     (void)time_row;
-    ttf_draw_text_px(
-        fb, s_clock.rect.x, s_clock.rect.y + ttf_ascender_px(time_stb),
-        time_stb, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15
-    );
+    // 时间行画两遍，横向偏 1/24 em 合成粗体。
+    // Paint the time row twice, offset by 1/24 em horizontally, to synthesise bold.
+    const int time_bold = ttf_pixel_height_for_em(s_clock.time_px) / CLOCK_FAUX_BOLD_DIV;
+    const int time_dx = time_bold > 0 ? time_bold : 1;
+    const int time_y = s_clock.rect.y + ttf_ascender_px(time_stb);
+    ttf_draw_text_px(fb, s_clock.rect.x, time_y, time_stb, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15);
+    ttf_draw_text_px(fb, s_clock.rect.x + time_dx, time_y, time_stb, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15);
 
     ttf_measure_line_px(date_stb, date_text, &above, &below);
     const int date_row = above + below;
@@ -2767,10 +2779,15 @@ static void clock_paint(uint8_t* fb) {
     // When the glyph row is a few pixels taller than the companion's rectangle, the date row
     // shifts up instead of leaving the rectangle.
     if (date_top + date_row > bottom) date_top = bottom - date_row;
-    ttf_draw_text_px(
-        fb, s_clock.rect.x, date_top + ttf_ascender_px(date_stb),
-        date_stb, date_text, EPD_DRAW_ALIGN_LEFT, 0, 15
-    );
+    // 日期行同样画两遍，并且用灰阶而不是纯黑。
+    // The date row is drawn twice too, and in grey rather than pure black.
+    const int date_bold = date_stb / CLOCK_FAUX_BOLD_DIV;
+    const int date_dx = date_bold > 0 ? date_bold : 1;
+    const int date_y = date_top + ttf_ascender_px(date_stb);
+    ttf_draw_text_px(fb, s_clock.rect.x, date_y, date_stb, date_text, EPD_DRAW_ALIGN_LEFT,
+                     CLOCK_DATE_SHADE, 15);
+    ttf_draw_text_px(fb, s_clock.rect.x + date_dx, date_y, date_stb, date_text,
+                     EPD_DRAW_ALIGN_LEFT, CLOCK_DATE_SHADE, 15);
     ttf_set_weight(weight);
 }
 
