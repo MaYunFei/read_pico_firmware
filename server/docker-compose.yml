@@ -36,7 +36,10 @@ services:
       # 空口令时放行私有网段的开关键，默认关闭。
       # The switch for allowing private ranges while no password is set; off by default.
       READPICO_TRUST_LAN: ${READPICO_TRUST_LAN:-}
-      # READPICO_FONT: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+      # 画中文用的字体文件；空则按内置候选路径找。M24 要求与设备同一份 TTF 时才必填。
+      # The font file used to paint Chinese; empty falls back to the built-in candidate paths.
+      # Required once M24 wants the device and the server on the same TTF.
+      READPICO_FONT: ${READPICO_FONT:-}
     volumes:
       # 宿主目录要先建好并交给 uid 1000：sudo mkdir -p data && sudo chown -R 1000:1000 data
       # 容器内 node 就是 uid 1000，归属不对时写配置/照片/书会 500。
