@@ -1,7 +1,13 @@
 # Mac 提醒事项采集器 / Reminders collector
 
-把 Mac「提醒事项」里**一个**清单（按 id 定位）的未完成、且有到期日的条目，每 5 分钟 POST 到
-服务器 `POST /api/tasks`。看板右栏「今日任务」因此由真实清单驱动（见 `docs/spec.md` 的 M23）。
+把 Mac「提醒事项」里**一个**清单（按 id 定位）的未完成条目，连同本地时区的到期时间与「全天」标记，
+每 5 分钟 POST 到服务器 `POST /api/tasks`。没有到期日的条目也发（`due` 为 `null`）。
+看板右栏「今日任务」因此由真实清单驱动（规则见 `docs/spec.md` 的 M23 及其修订段）。
+
+Pushes the unfinished items of **one** Reminders list (located by id) with their local-time due date
+and an all-day flag every five minutes to `POST /api/tasks`; a row without a due date is sent too
+(`due` null). The board's today's-tasks column is therefore driven by the real list (rules: the
+M23 section of `docs/spec.md` and its revision).
 
 Pushes the unfinished, due-dated items of **one** Reminders list (located by id) to
 `POST /api/tasks` every five minutes, so the board's 「今日任务」 column is driven by the real list
@@ -21,8 +27,8 @@ Pushes the unfinished, due-dated items of **one** Reminders list (located by id)
 bash server/tools/reminders/run.sh --dry-run
 ```
 
-打印一行 JSON。`items` 里只有**未完成且有到期日**的条目，`due` 形如
-`2026-12-14T19:00:00+08:00`（本地时区，不是 UTC）。这一步不联网。
+打印一行 JSON。`items` 里是**未完成**的条目，含没有到期日的（`due` 为 `null`、`allDay` 为 `false`）；
+`due` 形如 `2026-12-14T19:00:00+08:00`（本地时区，不是 UTC）。这一步不联网。
 
 换清单：`READPICO_LIST_ID=<清单 id> bash … --dry-run`。
 
@@ -100,6 +106,21 @@ rm ~/Library/LaunchAgents/local.readpico.reminders.plist
 rm ~/Library/Logs/readpico-reminders.log
 ```
 
+只想临时停用、保留配置：只跑第一行 `bootout`；恢复时 `launchctl bootstrap gui/$(id -u) <plist>`。
+
+卸载后服务器上的 `data/tasks.json` 还在，看板会沿用最后一份快照并在 30 分钟后标「数据过期」。
+想彻底回到手填看板：`rm /opt/readpico-server/data/tasks.json`（容器内路径 `/app/data/tasks.json` 同源）。
+
+### 7. 重启、休眠与登出
+
+- **重启 / 重新登录会自动生效**：`~/Library/LaunchAgents/` 里的 plist 在登录时由 launchd 加载，
+  `RunAtLoad` 让它一登录就跑一次。不需要重装。
+- **必须已登录图形会话**：LaunchAgent 在 `gui/<uid>` 域，开机停在登录窗口时不跑；FileVault 重启后
+  也要先登录。
+- **睡眠期间不跑**：`StartInterval` 在睡眠中不计时，唤醒后 launchd 补跑一次。
+- **授权可能失效**：系统大版本升级后，若无可避免权限被重置，采集器会报
+  `{"error":"reminders_unavailable"}`；到「系统设置 → 隐私与安全性 → 自动化」里重新允许即可。
+
 ## English
 
 ### 1. Dry run first
@@ -108,9 +129,9 @@ rm ~/Library/Logs/readpico-reminders.log
 bash server/tools/reminders/run.sh --dry-run
 ```
 
-It prints one JSON line and touches no network. `items` holds only unfinished entries that have a
-due date, and `due` reads like `2026-12-14T19:00:00+08:00` — local time, never UTC. Use
-`READPICO_LIST_ID=<id>` to point at another list.
+It prints one JSON line and touches no network. `items` holds the unfinished rows, including those
+without a due date (`due` null, `allDay` false); `due` reads like `2026-12-14T19:00:00+08:00` —
+local time, never UTC. Use `READPICO_LIST_ID=<id>` to point at another list.
 
 ### 2. Find the list id
 
