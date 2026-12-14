@@ -61,6 +61,9 @@ const char* ttf_font_display_name(void);
 bool ttf_font_ready(void);
 int ttf_ascender(int size);
 int ttf_ascender_px(int pixel_height);
+/// 把「em 尺寸」换算成 stb 的 pixel_height：pixel_height = em × (ascender − descender) / upem。
+/// Converts an em size to stb's pixel_height: pixel_height = em × (ascender − descender) / upem.
+int ttf_pixel_height_for_em(int em_px);
 
 void ttf_draw_text(
     uint8_t* framebuffer, int x, int y, int size, const char* text,

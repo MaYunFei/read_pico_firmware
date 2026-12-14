@@ -2732,19 +2732,23 @@ static void clock_paint(uint8_t* fb) {
 
     const int weight = ttf_get_weight();
     ttf_set_weight(CLOCK_TEXT_WEIGHT);
+    // 协议里的 time_px / date_px 是 em 尺寸，这里换成 stb 的 pixel_height 再排版。
+    // The protocol's time_px / date_px are em sizes; convert to stb pixel_height before laying out.
+    const int time_stb = ttf_pixel_height_for_em(s_clock.time_px);
+    const int date_stb = ttf_pixel_height_for_em(s_clock.date_px);
     int above = 0, below = 0;
-    ttf_measure_line_px(s_clock.time_px, time_text, &above, &below);
+    ttf_measure_line_px(time_stb, time_text, &above, &below);
     const int time_row = above + below;
     // 墨迹行高只留作测量参考，日期行定位改用基线，见下方 date_top。
     // The ink row height stays as a measurement reference only; the date row is placed from the
     // baseline, see date_top below.
     (void)time_row;
     ttf_draw_text_px(
-        fb, s_clock.rect.x, s_clock.rect.y + ttf_ascender_px(s_clock.time_px),
-        s_clock.time_px, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15
+        fb, s_clock.rect.x, s_clock.rect.y + ttf_ascender_px(time_stb),
+        time_stb, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15
     );
 
-    ttf_measure_line_px(s_clock.date_px, date_text, &above, &below);
+    ttf_measure_line_px(date_stb, date_text, &above, &below);
     const int date_row = above + below;
     const int bottom = s_clock.rect.y + s_clock.rect.height;
     // 日期行贴着矩形底往上挂：位置完全由配套端给的矩形与 date_gap 决定，
@@ -2757,15 +2761,15 @@ static void clock_paint(uint8_t* fb) {
     int date_top = bottom - s_clock.date_gap - date_row;
     // 不许压到时间行：时间基线以下留 4 px。
     // Never ride up onto the time row: keep 4 px below the time baseline.
-    const int floor_top = s_clock.rect.y + ttf_ascender_px(s_clock.time_px) + 4;
+    const int floor_top = s_clock.rect.y + ttf_ascender_px(time_stb) + 4;
     if (date_top < floor_top) date_top = floor_top;
     // 字形行高与配套端量出的矩形略有差异时，日期行整行上移，不越出矩形。
     // When the glyph row is a few pixels taller than the companion's rectangle, the date row
     // shifts up instead of leaving the rectangle.
     if (date_top + date_row > bottom) date_top = bottom - date_row;
     ttf_draw_text_px(
-        fb, s_clock.rect.x, date_top + ttf_ascender_px(s_clock.date_px),
-        s_clock.date_px, date_text, EPD_DRAW_ALIGN_LEFT, 0, 15
+        fb, s_clock.rect.x, date_top + ttf_ascender_px(date_stb),
+        date_stb, date_text, EPD_DRAW_ALIGN_LEFT, 0, 15
     );
     ttf_set_weight(weight);
 }

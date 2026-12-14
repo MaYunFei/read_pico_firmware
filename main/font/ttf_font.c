@@ -50,11 +50,13 @@ static void ttf_free(void* ptr, void* userdata) {
 /* ---- 调参 / Tunables ---- */
 // 光栅化位图 LRU 上限，PSRAM。/ Raster bitmap LRU cap, PSRAM.
 #define TTF_CACHE_LIMIT (1536 * 1024)
-// 字号像素高的上下限：上限要容得下看板钟面（206 px），过低会把时间画小。
-// Pixel-height bounds; the upper one must hold the board's clock face (206 px), or the time
-// comes out smaller than the layout expects.
+// 字号像素高的上下限：时钟按 em 换算后最大到 ~342（协议 em 255 × 1.34 行高比），384 容得下。
+// 提高上限只让大字位图更早被 LRU 淘汰，缓存总量不变，可接受。
+// Pixel-height bounds; the clock converts em to pixel height and can reach ~342 (protocol em
+// 255 × a 1.34 line ratio), so 384 holds it. Raising the cap only makes big bitmaps evict sooner;
+// the cache budget itself is unchanged, which is acceptable.
 #define TTF_PX_MIN 12
-#define TTF_PX_MAX 256
+#define TTF_PX_MAX 384
 // 哈希桶数。/ Hash buckets.
 #define TTF_CACHE_BUCKETS 256
 // 两档字号的像素高，对齐 ui_kit 正文/标题。/ Small/large px, matches ui_kit body/title.
@@ -93,7 +95,10 @@ static const char* const k_font_dirs[] = {
 
 typedef struct glyph_entry {
     uint32_t codepoint;
-    uint8_t size;
+    // 必须是 16 位：em 换算后的 pixel_height 会超过 255，截成 uint8_t 会与小数号撞键。
+    // Must be 16-bit: em-converted pixel heights exceed 255, and truncating to uint8_t would
+    // collide with small sizes.
+    uint16_t size;
     uint16_t weight;
     int16_t width;
     int16_t height;
@@ -1649,7 +1654,7 @@ static void cache_reserve(size_t extra) {
 static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
     unsigned bucket = cache_bucket(codepoint, size);
     for (glyph_entry_t* entry = cache_buckets[bucket]; entry != NULL; entry = entry->hash_next) {
-        if (entry->codepoint == codepoint && entry->size == (uint8_t)size
+        if (entry->codepoint == codepoint && entry->size == (uint16_t)size
             && entry->weight == (uint16_t)current_weight) {
             lru_touch(entry);
             return entry;
@@ -1697,7 +1702,7 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
 
     entry->codepoint = codepoint;
-    entry->size = (uint8_t)pixel_height;
+    entry->size = (uint16_t)pixel_height;
     entry->weight = (uint16_t)current_weight;
     entry->width = (int16_t)width;
     entry->height = (int16_t)height;
@@ -1802,6 +1807,25 @@ int ttf_ascender_px(int pixel_height) {
     return (int)lroundf(
         raw_ascent_units * stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height)
     );
+}
+
+// 服务器按 em 下字号，本机 stb 的 pixel_height 是 em 方框内 ascender−descender 的像素跨度。
+// The companion sizes by em; stb's pixel_height here is the ascender−descender span in pixels.
+int ttf_pixel_height_for_em(int em_px) {
+    if (!font_ready) return em_px;
+    int ascent = 0, descent = 0, gap = 0;
+    stbtt_GetFontVMetrics(&font_info, &ascent, &descent, &gap);
+    // head 表偏移 18 处是 unitsPerEm（uint16，大端）。
+    // unitsPerEm sits at offset 18 of the head table (uint16, big endian).
+    if (font_info.data == NULL || font_info.head <= 0) return em_px;
+    const int upem = (int)be16(font_info.data + font_info.head + 18);
+    if (upem <= 0 || ascent - descent <= 0) return em_px;
+    const int pixel_height = (int)lround(
+        (double)em_px * (double)(ascent - descent) / (double)upem
+    );
+    // 至少 1 px，免得时钟被度量异常吞掉。
+    // Never below 1 px, so a bad metric cannot swallow the clock.
+    return pixel_height < 1 ? 1 : pixel_height;
 }
 
 void ttf_font_cache_clear(void) {
