@@ -1,0 +1,123 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：命令行采集器：按 id 读「提醒事项」里的一个清单，把未完成且有到期日的条目连同本地时区
+ * 的到期时间打一行 JSON 到 stdout。本文件只读提醒事项、只写 stdout，不发网络请求、不写文件。
+ *
+ * English: The command-line collector: reads one Reminders list by id and prints one JSON line on
+ * stdout, holding the unfinished items that have a due date, each due in local time. This file only
+ * reads Reminders and writes stdout; it makes no network request and writes no file.
+ *
+ * 冻结：清单只按 id 定位，不按名字；due 一律本地时区 ISO，不用 toISOString()。
+ * Frozen: A list is located by id only, never by name; due is always local-time ISO, never
+ * toISOString().
+ */
+
+ObjC.import('Foundation');
+ObjC.import('stdlib');
+
+// 缺省清单 id：本机「提醒事项」那一册；用 READPICO_LIST_ID 覆盖。
+// The default list id: the local Reminders list; override with READPICO_LIST_ID.
+const DEFAULT_LIST_ID = 'FA890F99-4098-4FE7-A8BF-81A2B84729BC';
+
+// 清单不存在 / 提醒事项读不到：两种失败分开报，方便日志里分辨。
+// List missing / Reminders unreadable: distinct codes, so the log says which one it was.
+const EXIT_LIST_NOT_FOUND = 2;
+const EXIT_REMINDERS_UNAVAILABLE = 3;
+
+// 读环境变量；没设或设成空串都当没有（stdlib 的 getenv 遇到未设变量会抛，不用它）。
+// Read an environment variable; unset and empty both count as absent (stdlib's getenv throws on
+// an unset name, so it is not used here).
+function env(name) {
+  const dict = ObjC.deepUnwrap($.NSProcessInfo.processInfo.environment);
+  const v = dict[name];
+  return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+// 本地时区 ISO（YYYY-MM-DDTHH:mm:ss±HH:MM），偏移取自 getTimezoneOffset()。
+// Local-time ISO (YYYY-MM-DDTHH:mm:ss±HH:MM) with the offset taken from getTimezoneOffset().
+function localIso(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  return (
+    `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T` +
+    `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` +
+    `${sign}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)}`
+  );
+}
+
+// 一行 JSON 到 stdout，然后以给定码退出；失败只走 stdout 的 error 字段。
+// 这里不用 console.log：osascript 把它写到 stderr，而 run.sh 是把 stdout 交给 curl 的。
+// One JSON line on stdout, then exit with the given code; a failure only uses the error field.
+// console.log is not used: osascript writes it to stderr, while run.sh hands stdout to curl.
+function finish(obj, code) {
+  const text = $.NSString.alloc.initWithUTF8String(JSON.stringify(obj) + '\n');
+  $.NSFileHandle.fileHandleWithStandardOutput.writeData(
+    text.dataUsingEncoding($.NSUTF8StringEncoding)
+  );
+  $.exit(code);
+}
+
+// 提醒事项的日期可能是 JS Date，也可能被桥接成别的对象；统一成 Date。
+// A Reminders date is usually a JS Date but can arrive bridged; reduce it to a Date.
+function toDate(v) {
+  if (v instanceof Date) return v;
+  const d = new Date(String(v));
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/* ---- 读取 / Read ---- */
+
+const LID = env('READPICO_LIST_ID') || DEFAULT_LIST_ID;
+
+let lists;
+try {
+  lists = Application('Reminders').lists();
+} catch (e) {
+  // 多半是 TCC 拒绝 AppleScript 访问；把原因原样交出去，日志里能判断要不要重新授权。
+  // Most likely TCC denied the Apple event; hand the reason over so the log can tell.
+  const msg = String((e && e.message) || e);
+  finish({ error: 'reminders_unavailable', message: msg }, EXIT_REMINDERS_UNAVAILABLE);
+}
+
+let idx = -1;
+for (let k = 0; k < lists.length; k += 1) {
+  if (lists[k].id() === LID) {
+    idx = k;
+    break;
+  }
+}
+if (idx < 0) {
+  finish({ error: 'list_not_found', listId: LID }, EXIT_LIST_NOT_FOUND);
+}
+
+// 逐条取属性会慢到 48 s；批量属性一次拿完，966 条约 13 s。
+// Per-item property reads take 48 s; one batched read of 966 items takes about 13 s.
+const reminders = lists[idx].reminders;
+const names = reminders.name();
+const done = reminders.completed();
+const dued = reminders.dueDate();
+
+/* ---- 过滤 / Filter ---- */
+
+const items = [];
+for (let k = 0; k < names.length; k += 1) {
+  if (done[k] !== false) continue;
+  // 无到期日的条目不出去：看板上一行会被永久占住。
+  // Items with no due date are skipped: on the board one would hold a row forever.
+  const due = dued[k] ? toDate(dued[k]) : null;
+  if (!due) continue;
+  items.push({ text: String(names[k]), due: localIso(due), done: false });
+}
+
+finish(
+  {
+    collectedAt: localIso(new Date()),
+    listId: LID,
+    listName: String(lists[idx].name()),
+    items: items,
+  },
+  0
+);

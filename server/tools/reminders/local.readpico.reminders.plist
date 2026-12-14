@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 mindreset
+  SPDX-License-Identifier: Apache-2.0
+
+  中文：launchd 任务：每 300 秒跑一次 server/tools/reminders/run.sh，把「提醒事项」的任务快照
+  推给服务器。本文件只描述调度与日志位置；采集与转发都在脚本里。
+
+  English: The launchd job that runs server/tools/reminders/run.sh every 300 seconds to push the
+  Reminders snapshot to the server. This file only describes the schedule and the log paths; the
+  collecting and forwarding live in the script.
+
+  冻结：路径是绝对路径（launchd 不展开 ~）；换机器要改下面两处绝对路径。
+  Frozen: Paths are absolute (launchd does not expand ~); another machine edits both below.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.readpico.reminders</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>/Users/yunfei/Developer/Vibe Coding/read_pico_firmware/server/tools/reminders/run.sh</string>
+	</array>
+
+	<key>StartInterval</key>
+	<integer>300</integer>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<key>StandardOutPath</key>
+	<string>/Users/yunfei/Library/Logs/readpico-reminders.log</string>
+
+	<key>StandardErrorPath</key>
+	<string>/Users/yunfei/Library/Logs/readpico-reminders.log</string>
+</dict>
+</plist>
