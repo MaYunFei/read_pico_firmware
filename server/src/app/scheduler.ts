@@ -128,10 +128,15 @@ function skipped(): RunOutcome {
   return { status: "skipped", reason: "too_soon" };
 }
 
-// 一组帧的内容指纹：把每页字节依次拼进同一个 sha1。
-// The content fingerprint of a set: every page's bytes fed into one sha1 in order.
-function fingerprintOf(pages: readonly Uint8Array[]): string {
+// 一组帧的内容指纹：先把头部内容拼进去（没有就是空串，不增一个字节，其余来源的指纹与以前逐位相同），
+// 再把每页字节依次拼进同一个 sha1。时钟头里的几何量与字体名进不了帧，只能靠这里让指纹跟着变。
+// The content fingerprint of a set: the header content first (empty when there is none, which adds
+// no byte and leaves every other source's fingerprint bit-identical), then every page's bytes fed
+// into one sha1 in order. The clock header's geometry and font name never enter a frame, so only
+// this makes the fingerprint follow them.
+function fingerprintOf(pages: readonly Uint8Array[], header?: string): string {
   const hash = createHash("sha1");
+  hash.update(header ?? "");
   for (const page of pages) hash.update(page);
   return hash.digest("hex");
 }
@@ -143,7 +148,11 @@ interface Prepared {
   /// 只有时钟源有：`x,y,w,h,time_px,date_px,date_gap,utc[,font]`。
   /// Only the clock source has it: `x,y,w,h,time_px,date_px,date_gap,utc[,font]`.
   clock?: string;
-  /// 内容指纹（出帧字节的 sha1）：不含时间，因为时间已不画进帧。
+  /// 内容指纹（时钟头的几何量与字体名 + 出帧字节的 sha1）：不含时间，因为时间已不画进帧，
+  /// 头部里的 utc 秒也不进指纹。
+  /// The content fingerprint (the clock header's geometry and font name plus the frame bytes' sha1):
+  /// the time is not in it, because the time is no longer painted into the frame, and neither is
+  /// the header's utc second.
   fingerprint: string;
 }
 
@@ -234,6 +243,14 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   ];
   if (deps.config.clock.deviceFont !== null) clockFields.push(deps.config.clock.deviceFont);
   const clock = clockFields.join(",");
+  // 指纹只吃内容（七段几何量 + 可选字体名），不吃第 8 段的 utc 秒：那一秒每拍都变，喂进去
+  // 门控就每拍必推，设备每 15 s 刷一次整屏。字体名只出现在头部，不喂它改了配置指纹不变。
+  // The fingerprint takes the content (the seven geometry numbers plus the optional font name) and
+  // not segment 8's utc second: it moves every tick, so hashing it would push every tick and refresh
+  // the whole screen every 15 s. The font name lives only in the header, so hashing it is what makes
+  // a config change show up on the device.
+  const utcAt = 7;
+  const clockContent = clockFields.filter((_, at) => at !== utcAt).join(",");
   const frame = paintClockBoard(input);
   // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高写错不会抛错，只会编出一张花屏。
   // Landscape and portrait share the same pixel count, so a wrong size here never throws.
@@ -241,7 +258,10 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   return {
     pages: [{ bytes: new Uint8Array(png), contentType: "image/png" }],
     clock,
-    fingerprint: fingerprintOf([frame]),
+    // 时钟头的内容也进指纹：字体名只出现在这里，不喂它就改了配置指纹不变、设备不换字体。
+    // The clock header's content joins the fingerprint: the font name lives only here, and without
+    // it a config change leaves the fingerprint alone and the device keeps the old font.
+    fingerprint: fingerprintOf([frame], clockContent),
   };
 }
 

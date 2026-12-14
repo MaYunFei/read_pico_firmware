@@ -4,15 +4,16 @@
  *
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
  * 定时器的注册与停止、按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → 横版 PNG 且矩形留白并下发
- * 时钟头），以及内容指纹门控（不变不推、六小时兜底、重启补偿、探活失败）。
- * 渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
+ * 时钟头），以及内容指纹门控（时钟头与帧字节一起进指纹，不变不推、六小时兜底、重启补偿、
+ * 探活失败）。渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
  * only when due, the reentry guard, no run after stop, the timer's registration and stop, the
  * branch by content source (dashboard to 1bpp, photo to PNG, clock to a landscape PNG whose clock
- * rectangle stays blank with the clock header sent), and the fingerprint gate (unchanged skips,
- * the six-hour backstop, the reboot compensation and a failing probe). Rendering, weather, image
- * loading and pushing are fakes; nothing touches the network, the device or a real timer.
+ * rectangle stays blank with the clock header sent), and the fingerprint gate (the clock header hashed
+ * together with the frame bytes, unchanged skips, the six-hour backstop, the reboot compensation and
+ * a failing probe). Rendering, weather, image loading and pushing are fakes; nothing touches the
+ * network, the device or a real timer.
  */
 
 import test from "node:test";
@@ -567,6 +568,55 @@ test("指纹门控：内容一变就推", async () => {
   rig.config.clock.quote = { text: "慢慢来，比较快", author: "手写" };
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
   assert.equal(rig.calls.length, 2);
+});
+
+test("指纹门控：帧字节不变、只改时钟头第九段字体名 → 指纹不同，要推", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  rig.clock.value += 60_000;
+  // 只动 clock.deviceFont：字体名只进时钟头，不进帧。
+  // Only clock.deviceFont moves: the font name goes into the clock header, never into the frame.
+  rig.config.clock.deviceFont = "NotoSansSC-VF";
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+
+  // 两拍的帧字节完全相同，变的只有时钟头：指纹必须靠头部才能看出差别。
+  // The two frames are byte-identical and only the header moved, so the header is the only thing
+  // that can make the fingerprints differ.
+  const first = rig.calls[0]!.pages[0] as PushFrame;
+  const second = rig.calls[1]!.pages[0] as PushFrame;
+  assert.deepEqual(first.bytes, second.bytes);
+  const before = String(rig.calls[0]!.opts?.clock).split(",");
+  const after = String(rig.calls[1]!.opts?.clock).split(",");
+  assert.equal(before.length, 8, `没配字体时时钟头 8 段 / 8 segments without a font: ${before.length}`);
+  assert.equal(after.length, 9, `配上字体后时钟头 9 段 / 9 segments with a font: ${after.length}`);
+  // 前七段几何量不变，只有末尾多了字体段；第 8 段是各自那拍的 utc 秒。
+  // The seven geometry segments hold and only the font segment is appended; segment 8 is each
+  // tick's own utc second.
+  assert.deepEqual(after.slice(0, 7), before.slice(0, 7));
+  assert.equal(after[8], "NotoSansSC-VF");
+});
+
+test("指纹门控：时钟头完全相同 → 指纹相同，仍跳过（utc 秒不进指纹）", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+  rig.config.clock.deviceFont = "NotoSansSC-VF";
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(String(rig.calls[0]!.opts?.clock).split(",")[8], "NotoSansSC-VF");
+
+  // 同一秒再跑一拍：时钟头逐字相同，指纹相同。
+  // The same second again: the header is identical to the character, so the fingerprint is too.
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
+
+  // 60 s 后：头部只有第 8 段的 utc 秒变了，那是时间基准不是内容，指纹不动 → 仍跳过。
+  // 60 s later only segment 8's utc second moved: that is the time base, not content, so the
+  // fingerprint holds and the tick still skips.
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
+  assert.equal(rig.calls.length, 1);
 });
 
 test("指纹门控：内容不变也是 6 h 兜底推一次", async () => {
