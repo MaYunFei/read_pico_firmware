@@ -424,14 +424,16 @@ test("todayPlan：混合清单只留第一个清单区块里今天到期的未�
 
   const today = todayPlan(blocks, NOW, ZONE);
   assert.equal(today.heading, "今日 · 4 项");
-  assert.equal(today.remaining, 1);
+  // 行数上限已经放宽，四条全进计划；筛选与排序规则不变。
+  // The row cap is gone, so all four rows make the plan; the filter and the order are unchanged.
+  assert.equal(today.remaining, 0);
   assert.deepEqual(
     today.shown.map((row) => row.text),
-    ["月末", "上周", "昨天逾期"],
+    ["月末", "上周", "昨天逾期", "今天到期"],
   );
   assert.deepEqual(
     today.shown.map((row) => row.due),
-    ["11-30", "12-6", "12-12"],
+    ["11-30", "12-6", "12-12", "今天"],
   );
   assert.ok(today.shown.every((row) => !row.done));
 
@@ -530,6 +532,89 @@ test("右栏：3 条任务 + 2 条溢出时多出「还有 2 项」那一行", (
   assert.ok(lastFive[0] > lastThree[0], "溢出那一行应画在任务行下面 / the overflow line sits below the rows");
   assert.ok(rowInk(five, lastFive[0], CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft) > 0);
   assertRightColumnInside(five);
+});
+
+// 右栏里最低的有墨行；整栏空白时返回 -1。
+// The lowest row carrying ink in the right column; -1 when the column is blank.
+function rightColumnLowestInk(gray: Uint8Array): number {
+  const width = WIDTH - CLOCK_BOARD.rightLeft;
+  for (let y = HEIGHT - 1; y >= 0; y -= 1) {
+    if (rowInk(gray, y, CLOCK_BOARD.rightLeft, width) > 0) return y;
+  }
+  return -1;
+}
+
+// 右栏里的一切墨迹都不许踩到下边界（高度减两个 margin）。
+// No ink in the right column may cross the bottom boundary (the height minus both margins).
+function assertRightColumnAboveBottom(gray: Uint8Array): void {
+  const lowest = rightColumnLowestInk(gray);
+  assert.ok(lowest >= 0, "右栏没有墨 / no ink in the right column");
+  const bottom = HEIGHT - CLOCK_BOARD.margin;
+  assert.ok(lowest <= bottom, `右栏墨迹踩到 y=${lowest}，超过 ${bottom} / the right column runs past ${bottom}`);
+}
+
+// 七条计划的行文本，每天只变序号。/ Seven task rows; only the number changes per row.
+function taskRows(count: number): ClockTask[] {
+  return Array.from({ length: count }, (_, index) => task(`第 ${index + 1} 条任务`, "今天"));
+}
+
+test("右栏：7 条计划 + 名言 + 农历仍落在下边界以内", () => {
+  const gray = paintClockBoard(
+    input({
+      quote: { text: "学而时习之，不亦说乎。", author: "孔子" },
+      plan: plan(taskRows(7)),
+      almanac: ALMANAC,
+    }),
+  );
+  // 七条都比以前多出来的行，都靠排版把名言压小后挤进 640 以内。
+  // The extra rows beyond the old cap only fit because the layout shrinks the quote; the floor is 640.
+  assertRightColumnAboveBottom(gray);
+  assertRightColumnInside(gray);
+});
+
+test("右栏：12 条计划全部放得下，不出现计数行", () => {
+  const rows = taskRows(12);
+  const gray = paintClockBoard(input({ quote: null, plan: plan(rows) }));
+  const bands = inkBands(gray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+  // 细线 + 小标题 + 12 行：十二条都在版面上，所以没有「还有 N 项」那一行。
+  // Hairline + heading + twelve rows: all twelve fit, so no「还有 N 项」line.
+  assert.equal(bands.length, 2 + rows.length);
+  assertRightColumnAboveBottom(gray);
+  assertRightColumnInside(gray);
+});
+
+test("右栏：计划超过高度时按高度截断，最后一行是「还有 N 项」", () => {
+  // taskplan 的上限是 12 条；手搭 13 条就是安全阀里的那一格，截断只能在这里验证。
+  // taskplan caps at twelve, so a hand-built thirteen is exactly the safety-valve case where the
+  // trim can be seen.
+  const rows = taskRows(13);
+  const gray = paintClockBoard(input({ quote: null, plan: plan(rows) }));
+  const bands = inkBands(gray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+
+  // 细线 + 小标题 + 画出来的 f 行 + 一行「还有 N 项」= f + 3 条带。
+  // Hairline + heading + f painted rows + one count line = f + 3 bands.
+  const paintedRows = bands.length - 3;
+  assert.ok(paintedRows < rows.length, `13 条一条也没截：${paintedRows} 行 / not truncated: ${paintedRows} rows`);
+  assert.ok(paintedRows >= 1, `一行都没画：${bands.length} 条带 / no rows painted: ${bands.length} bands`);
+  assertRightColumnAboveBottom(gray);
+  assertRightColumnInside(gray);
+
+  // 只画前 f 行、不计溢出的那一帧正好少掉最后一条带：多出来的就是「还有 N 项」。
+  // A frame with just the first f rows and no overflow loses exactly the last band: that band is
+  // the「还有 N 项」line.
+  const rowsOnly = paintClockBoard(input({ quote: null, plan: plan(rows.slice(0, paintedRows)) }));
+  const rowsOnlyBands = inkBands(rowsOnly, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+  assert.equal(rowsOnlyBands.length, paintedRows + 2);
+  assert.equal(bands.length, rowsOnlyBands.length + 1);
+});
+
+test("右栏：标题里的「（数据过期）」后缀留着，项数照总数写", () => {
+  const rows = taskRows(3);
+  const plain = paintClockBoard(input({ quote: null, plan: plan(rows) }));
+  const stale = paintClockBoard(input({ quote: null, plan: { ...plan(rows), heading: "今日 · 3 项（数据过期）" } }));
+  // 排版只重写项数，后缀要活到落笔。
+  // The layout rewrites only the count, so the suffix has to reach the canvas.
+  assert.notDeepEqual(stale, plain);
 });
 
 /* ---- 折行避头 / Line-start prohibition ---- */

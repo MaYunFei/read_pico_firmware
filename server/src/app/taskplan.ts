@@ -3,12 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：看板右栏的筛选与排序：快照条目分成「带时刻 / 全天 / 无到期日」三类窗口决定什么时候上
- * 看板，再按时时刻 → 全天 → 无日期排，最多三行，其余计入剩余。只管规则，不排版、不绘图、
- * 不联网、不读系统时钟。
+ * 看板，再按时时刻 → 全天 → 无日期排；行数不在这里按版面砍，只有一个防呆上限，放几行由排版
+ * 按高度定。只管规则，不排版、不绘图、不联网、不读系统时钟。
  *
  * English: The board's right column: snapshot rows fall into three windows (timed, all-day,
- * undated) that decide when they show up, then they sort timed → all-day → undated, at most three
- * rows with the rest counted. Rules only; no layout, no drawing, no network, no system clock.
+ * undated) that decide when they show up, then they sort timed → all-day → undated; the row count
+ * is not cut for the page here, only a sanity cap applies and the layout picks how many fit.
+ * Rules only; no layout, no drawing, no network, no system clock.
  *
  * 冻结：`now` 与 `timezone` 只从调用方来，本文件不取系统时间；日历日与时刻一律按 `timezone`
  * 求，不得用 `getHours()` 或 `toISOString().slice()`——服务器跑在 UTC 容器里。
@@ -23,8 +24,9 @@ import { STALE_MS, type TaskSnapshot } from "./tasks.js";
 /// 带时刻的任务提前多久出现。/ How early a timed task shows up.
 export const LEAD_MS = 10 * 60 * 1000;
 
-// 最多画几行；多出来的换算成剩余数。/ How many rows are painted; the extra ones become the count.
-const SHOWN_LIMIT = 3;
+// 只是安全阀，不是排版依据：正常放几行由 `clock.ts` 的排版按右栏高度定。
+// A safety valve only, never a layout rule: how many rows fit is decided by height in `clock.ts`.
+const PLAN_ROW_LIMIT = 12;
 
 // 到期字串开头的日历日；采集器校验过这个形状，这里只取用不重复校验。
 // The calendar day at the head of a due string; the collector already validated that shape.
@@ -125,10 +127,12 @@ export function taskPlan(
     ...allDay.map((row) => row.task),
     ...undated.map((row) => row.task),
   ];
-  const shown = rows.slice(0, SHOWN_LIMIT);
+  const shown = rows.slice(0, PLAN_ROW_LIMIT);
   if (rows.length === 0) return { heading: "今日", shown: [], remaining: 0 };
+  // 标题写总数，不是写出来几行：看得见几行是排版的事。
+  // The heading counts every row, not the painted ones: how many show is the layout's business.
   return {
-    heading: `今日 · ${shown.length} 项`,
+    heading: `今日 · ${rows.length} 项`,
     shown,
     remaining: Math.max(rows.length - shown.length, 0),
   };

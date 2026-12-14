@@ -147,8 +147,9 @@ export interface ClockRect {
 const STACK_RESERVE = 120;
 // 三行文字的最小宽度，太窄时不再压缩。/ The stack never gets narrower than this.
 const STACK_MIN_WIDTH = 90;
-// 今日任务最多显示三条，其余只报数字。/ At most three tasks are shown; the rest are counted.
-const TASK_LIMIT = 3;
+// 安全阀，不是排版依据：右栏能放几行由 `layout()` 按高度定，这里只防呆。
+// A safety valve, never a layout rule: `layout()` decides by height, this only stops runaway input.
+const TASK_LIMIT = 12;
 // 一天的毫秒数；日序号按它换算。/ Milliseconds in a day, the unit of the day number.
 const DAY_MS = 86_400_000;
 // 日期行底边离矩形底边的间距，设备据此把日期贴着矩形底往上挂。
@@ -449,11 +450,13 @@ export interface ClockTask {
   due: string;
 }
 
-/// 今日任务计划：标题、最多三行、其余计数。/ Today's plan: heading, up to three rows, the rest.
+/// 今日任务计划：标题、要画的行、其余计数；行数由排版按高度再砍。
+/// Today's plan: the heading, the rows to paint and the count of the rest; the layout trims again.
 export interface ClockTaskPlan {
-  /// 小标题，如「今日 · 3 项」。/ The heading, for example「今日 · 3 项」.
+  /// 小标题，如「今日 · 3 项」，项数是总数。/ The heading, for example「今日 · 3 项」; the count is the total.
   heading: string;
-  /// 最多三条。/ At most three rows.
+  /// 准备画的行；实际画几行由排版按高度定。
+  /// The rows to paint; how many actually fit is the layout's decision.
   shown: ClockTask[];
   /// 超出的条数；0 表示没有。/ How many rows are left; 0 means none.
   remaining: number;
@@ -600,6 +603,9 @@ interface ClockLayout {
   quoteLines: string[];
   quoteTop: number;
   tasksTop: number;
+  // 实际要画的任务计划：行数已在排版里按高度砍过。
+  // The plan to paint: its row count has already been trimmed to the height here.
+  plan: ClockTaskPlan;
 }
 
 // 是否有农历行：字段缺省或段全是空文本时都不占行。
@@ -607,6 +613,39 @@ interface ClockLayout {
 function almanacPresent(segments: readonly AlmanacSegment[] | undefined): boolean {
   return segments !== undefined && segments.some((segment) => segment.text !== "");
 }
+// 按高度挑能放下的任务行数：从最长的计划往下试，取第一个连名言最小字号也放得下的。
+// Pick the row count that fits: try the full plan downwards and take the first one where even the
+// quote at its minimum size fits.
+function fitTasks(
+  painter: Painter,
+  input: ClockBoardInput,
+  heading: string,
+  total: number,
+  available: number,
+): ClockTaskPlan {
+  const reservedQuote = quoteHeight(
+    painter,
+    input.quote,
+    wrapQuote(painter, input.quote, CLOCK_BOARD.minimumSize),
+    CLOCK_BOARD.minimumSize,
+  );
+  // 极限情况（连一行都放不下）也只用一份行数而不是原来的计划，免得越界。
+  // The extreme case (not even one row fits) keeps this row-less plan instead of the input one.
+  let chosen: ClockTaskPlan = { heading, shown: [], remaining: total };
+  for (let fit = input.plan.shown.length; fit >= 0; fit -= 1) {
+    const candidate: ClockTaskPlan = {
+      heading,
+      shown: input.plan.shown.slice(0, fit),
+      remaining: total - fit,
+    };
+    if (tasksHeight(painter, candidate) + reservedQuote <= available) {
+      chosen = candidate;
+      break;
+    }
+  }
+  return chosen;
+}
+
 // 排版：矩形与各段落点同源，绘制时不再另算一套。
 // Layout: the rectangle and the segment tops come from the same pass, so painting never recomputes.
 function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
@@ -643,10 +682,17 @@ function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
     ? Math.max(rect.y + rect.height + ALMANAC_MIN_BELOW_RECT, tops[2]! + ALMANAC_ROW)
     : null;
 
-  // 右栏：任务段不缩，名言放不下就按 4 px 步进收到 minimumSize。
-  // Right column: the task segment never shrinks; the quote steps 4 px down to minimumSize.
-  const taskHeight = tasksHeight(painter, input.plan);
+  // 右栏：先按高度定画几行任务，名言再用剩下的空间缩字号；两段用同一个 available。
+  // Right column: the row count comes from the height first, then the quote shrinks into what is
+  // left; both steps share one `available`.
   const available = CLOCK_BOARD.height - CLOCK_BOARD.margin * 2;
+  const total = input.plan.shown.length + input.plan.remaining;
+  const countHeading = total === 0 ? "今日" : `今日 · ${total} 项`;
+  // 只重算标题里的项数，输入自带的「（数据过期）」后缀留着。
+  // Only the count is rewritten in the heading, so a suffix such as（数据过期）survives.
+  const heading = input.plan.heading.replace(/^今日(?: · \d+ 项)?/u, countHeading);
+  const tasks = fitTasks(painter, input, heading, total, available);
+  const taskHeight = tasksHeight(painter, tasks);
   let quoteSize: number = CLOCK_BOARD.quoteSize;
   let quoteLines = wrapQuote(painter, input.quote, quoteSize);
   while (
@@ -671,6 +717,7 @@ function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
     quoteLines,
     quoteTop: rightTops[0]!,
     tasksTop: rightTops[1]!,
+    plan: tasks,
   };
 }
 
@@ -913,8 +960,8 @@ function quoteHeight(painter: Painter, quote: Quote | null, lines: readonly stri
   return height;
 }
 
-// 任务段高度：细线、小标题、最多三行任务与溢出计数行。
-// Task segment height: the hairline, the heading, at most three rows and the overflow count.
+// 任务段高度：细线、小标题、要画的任务行与溢出计数行。
+// Task segment height: the hairline, the heading, the rows to paint and the overflow count.
 function tasksHeight(painter: Painter, plan: ClockTaskPlan): number {
   let height =
     1 +
@@ -961,8 +1008,8 @@ function drawQuote(painter: Painter, quote: Quote | null, size: number, lines: r
   );
 }
 
-// 任务段：细线、`今日 · N 项`、最多三条到期任务，超出只报数字。
-// The task segment: a hairline, `今日 · N 项`, at most three due tasks and a count for the rest.
+// 任务段：细线、`今日 · N 项`、排好的到期任务，超出只报数字。
+// The task segment: a hairline, `今日 · N 项`, the rows that fit and a count for the rest.
 function drawTasks(painter: Painter, plan: ClockTaskPlan, top: number): void {
   painter.box(CLOCK_BOARD.rightLeft, top, rightWidth(), 1, shade(0.72));
   let y = top + CLOCK_BOARD.ruleGap;
@@ -1173,7 +1220,7 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
   drawAlmanac(painter, fitAlmanac(painter, input.almanac), laid.almanacBaseline);
 
   drawQuote(painter, input.quote, laid.quoteSize, laid.quoteLines, laid.quoteTop);
-  drawTasks(painter, input.plan, laid.tasksTop);
+  drawTasks(painter, laid.plan, laid.tasksTop);
 
   return readGray(ctx);
 }

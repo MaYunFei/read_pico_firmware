@@ -98,7 +98,7 @@ test("已完成：勾掉的不进计划", () => {
   assert.deepEqual(taskPlan([rows[0]!], at(12, 14, 19, 0), TZ), { heading: "今日", shown: [], remaining: 0 });
 });
 
-test("排序与截断：时刻升序 → 全天 → 无日期，取前三条，其余计入剩余", () => {
+test("排序：时刻升序 → 全天 → 无日期，五条全显示", () => {
   // 五条：两条时刻（故意倒着给）、一条全天、两条无日期。
   // Five rows: two timed ones given in reverse, one all-day and two without a date.
   const rows: Row[] = [
@@ -112,15 +112,15 @@ test("排序与截断：时刻升序 → 全天 → 无日期，取前三条，�
   const plan = taskPlan(rows, at(12, 14, 21, 0), TZ);
   assert.deepEqual(
     plan.shown.map((row) => row.text),
-    ["早八", "晚八", "全天"],
+    ["早八", "晚八", "全天", "无日期甲", "无日期乙"],
   );
   assert.deepEqual(
     plan.shown.map((row) => row.due),
-    ["08:00", "20:00", "今天"],
+    ["08:00", "20:00", "今天", "", ""],
   );
-  assert.equal(plan.shown.length, 3);
-  assert.equal(plan.remaining, 2);
-  assert.equal(plan.heading, "今日 · 3 项");
+  assert.equal(plan.shown.length, 5);
+  assert.equal(plan.remaining, 0);
+  assert.equal(plan.heading, "今日 · 5 项");
 
   // 无日期之间保持采集顺序，全天排在时刻之后、无日期之前。
   // Undated rows keep the collection order; the all-day row sits after the timed ones and before them.
