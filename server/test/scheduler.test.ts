@@ -29,6 +29,7 @@ import type { PushGate, RunDeps, RunOutcome } from "../src/app/scheduler.js";
 import { createScheduler, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
 import type { TaskSnapshot } from "../src/app/tasks.js";
 import { STALE_MS } from "../src/app/tasks.js";
+import { taskPlan } from "../src/app/taskplan.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
 import type { ClockWeather } from "../src/render/clock.js";
 import { CLOCK_BOARD, clockBoardRect, paintClockBoard, todayPlan } from "../src/render/clock.js";
@@ -818,8 +819,10 @@ test("农历行：超出 1900–2100 时没有段可画，帧与不传 almanac �
 
 /* ---- 任务快照 / The task snapshot ---- */
 
-// 快照里的两条：一条到期今天、一条到期昨天，todayPlan 两条都算今日任务。
-// The snapshot's two rows: one due today and one due yesterday, both of which todayPlan counts.
+// 快照里的两条：一条到期今天（字串只有日期，按本地 0 点算作带时刻），一条到期昨天；
+// 只有到期今天那条落在 taskPlan 的窗口里，昨天那条跨天逾期已经不显示。
+// The snapshot's two rows: one due today (a date-only string, so its deadline is local midnight)
+// and one due yesterday; only today's falls inside taskPlan's window, yesterday's expired.
 const SNAPSHOT_ITEMS: TaskSnapshot["items"] = [
   { text: "交报告", due: "2026-01-15", allDay: false, done: false },
   { text: "还书", due: "2026-01-14", allDay: false, done: false },
@@ -835,16 +838,11 @@ function snapshotAt(collectedAt: number): TaskSnapshot {
   };
 }
 
-// 快照条目该被筛出来的那份计划：直接把同一批条目交给 todayPlan，与调度器同一条规则。
-// The plan the snapshot rows should yield: the same rows go to todayPlan, the same rule the
+// 快照条目该被筛出来的那份计划：直接把同一批条目交给 taskPlan，与调度器同一条规则。
+// The plan the snapshot rows should yield: the same rows go to taskPlan, the same rule the
 // scheduler uses.
-function snapshotPlan(): ReturnType<typeof todayPlan> {
-  // 没有到期日的条目整条不带 due，与调度器拼出来的区块同形。
-  // A row without a due date is sent without one, the block the scheduler assembles.
-  const items = SNAPSHOT_ITEMS.map(({ text, due, done }) =>
-    due === null ? { text, done } : { text, due, done },
-  );
-  return todayPlan([{ type: "list", items }], CLOCK_NOW, "Asia/Shanghai");
+function snapshotPlan(): ReturnType<typeof taskPlan> {
+  return taskPlan(SNAPSHOT_ITEMS, CLOCK_NOW, "Asia/Shanghai");
 }
 
 // 推送帧解成灰度，与 paintClockBoard 的输出同尺寸，便于逐像素比。
@@ -897,10 +895,10 @@ test("任务快照：有快照时看板用快照条目，不看 config.dashboard
   assert.equal(calls.length, 1);
 
   const plan = snapshotPlan();
-  assert.equal(plan.heading, "今日 · 2 项");
+  assert.equal(plan.heading, "今日 · 1 项");
   assert.deepEqual(
     plan.shown.map((row) => row.text),
-    ["还书", "交报告"],
+    ["交报告"],
   );
   await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, plan);
 });
@@ -926,8 +924,8 @@ test("任务快照：collectedAt 超 30 min 标题带「数据过期」，未超
     });
     assert.deepEqual(outcome, { status: "pushed", pages: 1 });
 
-    // 只追加后缀，前缀仍是 todayPlan 自己那一句。
-    // Only the suffix is appended; the prefix stays todayPlan's own line.
+    // 只追加后缀，前缀仍是 taskPlan 自己那一句。
+    // Only the suffix is appended; the prefix stays taskPlan's own line.
     const expected = isStale ? { ...plan, heading: `${plan.heading}（数据过期）` } : plan;
     await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, expected);
   }

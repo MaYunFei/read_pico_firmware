@@ -25,7 +25,7 @@ import type {
   PushResult,
   StateRead,
 } from "../device/client.js";
-import type { DashboardBlock, DashboardDocument } from "../render/document.js";
+import type { DashboardDocument } from "../render/document.js";
 import {
   CLOCK_BOARD,
   clockBoardRect,
@@ -39,6 +39,7 @@ import { quoteOfDay } from "../render/quotes.js";
 import { frameToPng } from "../server/preview.js";
 import type { WeatherCity } from "../weather.js";
 import type { AppConfig } from "./config.js";
+import { taskPlan } from "./taskplan.js";
 import type { TaskSnapshot } from "./tasks.js";
 import { STALE_MS } from "./tasks.js";
 
@@ -172,20 +173,6 @@ async function imagePage(deps: RunDeps): Promise<Prepared> {
   };
 }
 
-// 快照条目 → todayPlan 认的清单区块；没有到期日就整条不带 due，与手填的看板同形。
-// Snapshot rows to the checklist block todayPlan reads; a missing due date is left out entirely,
-// the same shape a hand-filled board uses.
-function listBlockOf(snapshot: TaskSnapshot): DashboardBlock {
-  return {
-    type: "list",
-    items: snapshot.items.map((item) =>
-      item.due === null
-        ? { text: item.text, done: item.done }
-        : { text: item.text, done: item.done, due: item.due },
-    ),
-  };
-}
-
 // source 是 clock 时的一页：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG。
 // 时间与日期不画进帧（矩形留白），改为下发 X-Canvas-Clock，由设备自走时；天气抛错当没有
 // weather，不算失败。
@@ -215,10 +202,15 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
       snapshot = null;
     }
   }
-  const blocks = snapshot === null ? deps.config.dashboard.blocks : [listBlockOf(snapshot)];
-  const raw = todayPlan(blocks, now, CLOCK_TZ);
-  // 快照放久了就标过期：只追加后缀，前缀仍是 todayPlan 给的那一句。
-  // A snapshot left standing is marked stale: the suffix is appended and the prefix stays todayPlan's own.
+  // 有快照走 taskPlan 的三类窗口；没有就退回手填看板的 todayPlan，行为不变。
+  // A snapshot goes through taskPlan's three windows; without one the hand-filled board keeps
+  // todayPlan, so the old behaviour stands.
+  const raw =
+    snapshot === null
+      ? todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ)
+      : taskPlan(snapshot.items, now, CLOCK_TZ);
+  // 快照放久了就标过期：只追加后缀，前缀仍是 raw 给的那一句。
+  // A snapshot left standing is marked stale: the suffix is appended and the prefix stays raw's own.
   const stale = snapshot !== null && now - snapshot.collectedAt > STALE_MS;
   const plan = stale ? { ...raw, heading: `${raw.heading}（数据过期）` } : raw;
   // 时间与日期留给设备自己画：帧里那块矩形留白，七个几何量加 utc 走 X-Canvas-Clock。
