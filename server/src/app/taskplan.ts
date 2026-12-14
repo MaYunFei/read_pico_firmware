@@ -18,6 +18,7 @@
  */
 
 import type { ClockTask, ClockTaskPlan } from "../render/clock.js";
+import { STALE_MS, type TaskSnapshot } from "./tasks.js";
 
 /// 带时刻的任务提前多久出现。/ How early a timed task shows up.
 export const LEAD_MS = 10 * 60 * 1000;
@@ -131,4 +132,16 @@ export function taskPlan(
     shown,
     remaining: Math.max(rows.length - shown.length, 0),
   };
+}
+
+/// 快照 → 看板计划；超过 STALE_MS 未更新时标题追加「数据过期」。
+/// Snapshot to the board plan; a snapshot older than STALE_MS gets the stale suffix.
+export function planFromSnapshot(snapshot: TaskSnapshot, now: number, timezone: string): ClockTaskPlan {
+  const plan = taskPlan(snapshot.items, now, timezone);
+  // 只追加后缀，前缀仍是 taskPlan 给的那一句；边界那一刻算新。
+  // Only the suffix is appended and the prefix stays taskPlan's own; the boundary moment counts as fresh.
+  if (now - snapshot.collectedAt > STALE_MS) {
+    return { ...plan, heading: `${plan.heading}（数据过期）` };
+  }
+  return plan;
 }

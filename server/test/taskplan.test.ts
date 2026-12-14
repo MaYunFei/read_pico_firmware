@@ -15,7 +15,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { taskPlan } from "../src/app/taskplan.js";
+import { planFromSnapshot, taskPlan } from "../src/app/taskplan.js";
+import { STALE_MS } from "../src/app/tasks.js";
+import type { TaskSnapshot } from "../src/app/tasks.js";
 
 // 东八区。/ The board's zone.
 const TZ = "Asia/Shanghai";
@@ -143,4 +145,30 @@ test("排序与截断：时刻升序 → 全天 → 无日期，取前三条，�
 
 test("空输入：标题是「今日」，没有行也没有剩余", () => {
   assert.deepEqual(taskPlan([], at(12, 14, 21, 0), TZ), { heading: "今日", shown: [], remaining: 0 });
+});
+
+test("planFromSnapshot：未超时无后缀，超时带后缀，边界那一刻算新", () => {
+  const rows: Row[] = [timed("吃藥", "2026-12-14T19:00:00+08:00")];
+  const now = at(12, 14, 19, 0);
+  const fresh: TaskSnapshot = { collectedAt: now - 1, listName: null, items: rows };
+
+  // 刚采回来：与 taskPlan 逐字相同。/ Just collected: byte for byte what taskPlan gives.
+  assert.deepEqual(planFromSnapshot(fresh, now, TZ), taskPlan(rows, now, TZ));
+
+  // 边界：恰好 STALE_MS，仍算新。/ On the boundary, exactly STALE_MS old, still fresh.
+  const edge: TaskSnapshot = { ...fresh, collectedAt: now - STALE_MS };
+  assert.deepEqual(planFromSnapshot(edge, now, TZ), taskPlan(rows, now, TZ));
+  assert.equal(planFromSnapshot(edge, now, TZ).heading, "今日 · 1 项");
+
+  // 多一毫秒就过期：只追加后缀，前缀不动。/ One millisecond past it is stale: suffix only, prefix kept.
+  const stale: TaskSnapshot = { ...fresh, collectedAt: now - STALE_MS - 1 };
+  assert.deepEqual(planFromSnapshot(stale, now, TZ), {
+    heading: "今日 · 1 项（数据过期）",
+    shown: [{ text: "吃藥", done: false, due: "19:00" }],
+    remaining: 0,
+  });
+
+  // 空计划同样带后缀：过期跟数据空不空无关。/ An empty plan gains it too: stale is about the clock.
+  const emptyStale: TaskSnapshot = { ...fresh, items: [], collectedAt: now - STALE_MS - 1 };
+  assert.deepEqual(planFromSnapshot(emptyStale, now, TZ), { heading: "今日（数据过期）", shown: [], remaining: 0 });
 });

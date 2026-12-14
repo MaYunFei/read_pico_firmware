@@ -40,6 +40,7 @@ import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.
 import type { AppConfig } from "../app/config.js";
 import { createScheduler } from "../app/scheduler.js";
 import type { RunOutcome, Scheduler } from "../app/scheduler.js";
+import { planFromSnapshot } from "../app/taskplan.js";
 import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
 import { pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
 import type { DeviceTarget } from "../device/client.js";
@@ -513,7 +514,15 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       const now = (deps.now ?? Date.now)();
       const weather = await getWeather(config.clock.city);
       const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
-      const plan = todayPlan(config.dashboard.blocks, now, CLOCK_TZ);
+      // 与调度器同一份任务数据：有快照走快照，没有才用配置看板，过期后缀也照显示。取快照失败
+      // （readTasks 自己已经把坏文件当没有）按无快照处理。
+      // The same task data the scheduler uses: a snapshot wins, the configured board only stands in
+      // without one, and the stale suffix shows too. A failed read counts as no snapshot.
+      const snapshot = await readTasks(deps.configPath);
+      const plan =
+        snapshot === null
+          ? todayPlan(config.dashboard.blocks, now, CLOCK_TZ)
+          : planFromSnapshot(snapshot, now, CLOCK_TZ);
       // 农历行与调度器同一套算法，网页看到的就是推上去的那一行。
       // The lunar line uses the same computation as the scheduler, so the page shows the pushed line.
       const today = clockDay(now);
