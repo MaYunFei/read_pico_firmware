@@ -59,6 +59,10 @@ const ttf_font_item_t* ttf_font_item(int index);
 const char* ttf_font_path(void);
 const char* ttf_font_display_name(void);
 bool ttf_font_ready(void);
+/// 别的使用者（时钟）暂时占用了全局字体，主循环在此期间不要抢回去。
+/// Another user (the clock) has borrowed the global font; the main loop must not take it back.
+void ttf_font_borrow(bool borrowed);
+bool ttf_font_borrowed(void);
 int ttf_ascender(int size);
 int ttf_ascender_px(int pixel_height);
 /// 把「em 尺寸」换算成 stb 的 pixel_height：pixel_height = em × (ascender − descender) / upem。

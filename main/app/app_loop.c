@@ -211,6 +211,10 @@ static void debounce_touch(
 }
 
 static bool try_load_saved_sd_font(bool allow_probe) {
+    // 时钟正借走全局字体：它自己会在离页时换回，这里抢回来只会两边每几秒互相覆盖。
+    // The clock has borrowed the global font and swaps back on leaving; taking it back here only
+    // makes the two overwrite each other every few seconds.
+    if (ttf_font_borrowed()) return false;
     const char* path = app_settings_font_path();
     if (ttf_font_path_is_builtin(path)) return false;
     if (ttf_font_ready() && !ttf_font_is_builtin()

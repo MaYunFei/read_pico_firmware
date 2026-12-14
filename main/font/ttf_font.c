@@ -169,6 +169,7 @@ static uint32_t work_loca_off;
 static uint32_t work_glyf_off;
 static stbtt_fontinfo font_info;
 static bool font_ready;
+static bool font_borrowed; // 别的使用者暂时占用全局字体。/ Another user has borrowed the global font.
 static bool sd_suspended; // 字体传输期间仅允许内置字体。/ Only built-in fonts while transferring font files.
 static ttf_size_metrics_t size_metrics[2];
 static int raw_ascent_units;
@@ -616,6 +617,16 @@ static int open_font_file(const char* preferred) {
 
 const char* ttf_font_path(void) {
     return font_path;
+}
+
+// 借用标记只管「现在谁说了算」，不影响打开/关闭行为。
+// The borrow flag only tracks who owns the font right now; it changes no open/close behavior.
+void ttf_font_borrow(bool borrowed) {
+    font_borrowed = borrowed;
+}
+
+bool ttf_font_borrowed(void) {
+    return font_borrowed;
 }
 
 bool ttf_font_path_is_builtin(const char* path) {

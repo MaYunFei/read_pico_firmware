@@ -2682,6 +2682,9 @@ static void clock_resolve_font(void) {
             ESP_LOGW(TAG, "clock font %s open failed", s_clock.font);
             break;
         }
+        // 换字成功即置借用：主循环的阅读字体在这里让路，直到离页换回。
+        // A successful swap marks the borrow so the reading font yields until the page is left.
+        ttf_font_borrow(true);
         copy_str(s_clock.font_used, sizeof(s_clock.font_used), s_clock.font);
         s_clock.font_ok = true;
         return;
@@ -2704,6 +2707,9 @@ static void clock_restore_font(void) {
     } else {
         (void)ttf_font_open(s_clock.previous_font);
     }
+    // 已经换回原字体，借用到此结束。
+    // The original font is back, so the borrow ends here.
+    ttf_font_borrow(false);
     // 换回字体后旧的解析结果全部作废：放掉一次性门闩，下一拍重新解析；
     // 名字与命中标记一起清掉，/state 不许再报已经被换走的那款字体。
     // Restoring invalidates every earlier resolve: drop the one-shot latch so the next tick
