@@ -13,6 +13,7 @@
  * Frozen: Pure functions only; no network and no file system.
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -110,11 +111,44 @@ static void test_size_and_space(void) {
     check(read_pico_font_store_check_space(0, 1 << 30) == READ_PICO_FONT_STORE_BAD_REQUEST, "empty body is 400");
 }
 
+// 删除判定：remove() 的返回值映射成判定，判定值就是状态码。
+// Remove verdicts: remove()'s result maps to a verdict, and the verdict value is the status code.
+static void test_remove_verdict(void) {
+    errno = 0;
+    check(read_pico_font_store_remove_verdict(0) == READ_PICO_FONT_STORE_ACCEPT, "removed file accepted");
+    errno = ENOENT;
+    check(read_pico_font_store_remove_verdict(-1) == READ_PICO_FONT_STORE_NOT_FOUND, "missing font is 404");
+    errno = EACCES;
+    check(read_pico_font_store_remove_verdict(-1) == READ_PICO_FONT_STORE_INTERNAL, "refused remove is 500");
+    errno = EPERM;
+    check(read_pico_font_store_remove_verdict(-1) == READ_PICO_FONT_STORE_INTERNAL, "another errno is 500");
+    // 成功时不看 errno：残留的 ENOENT 不能把删除报成 404。
+    // Success never looks at errno: a stale ENOENT must not turn a delete into 404.
+    errno = ENOENT;
+    check(read_pico_font_store_remove_verdict(0) == READ_PICO_FONT_STORE_ACCEPT, "success ignores errno");
+    check((int)READ_PICO_FONT_STORE_NOT_FOUND == 404 && (int)READ_PICO_FONT_STORE_INTERNAL == 500,
+          "delete verdicts are 404 and 500");
+}
+
+// 删除路径沿用同一套白名单：上跳、路径与别的扩展名都删不到。
+// The delete path shares the whitelist: parent hops, paths and other extensions are not deletable.
+static void test_delete_names_refused(void) {
+    static const char* const bad[] = {"../x.ttf", "a/b.ttf", "x.png"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        if (read_pico_font_store_check_name(bad[i]) == READ_PICO_FONT_STORE_ACCEPT)
+            fprintf(stderr, "  deletable illegal name: [%s]\n", bad[i]);
+        check(read_pico_font_store_check_name(bad[i]) == READ_PICO_FONT_STORE_BAD_REQUEST,
+              "delete name refused");
+    }
+}
+
 int main(void) {
     test_names_accepted();
     test_names_rejected();
     test_decode();
     test_size_and_space();
+    test_remove_verdict();
+    test_delete_names_refused();
     if (failures) {
         fprintf(stderr, "%d font-store host checks failed\n", failures);
         return 1;

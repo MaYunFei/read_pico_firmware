@@ -3,13 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：画布传输实现。经 read_pico_net 建立 AP 或 STA，开唯一的 HTTP 服务，
- * 提供 POST /image、统一 GET /state 与字体入库的 PUT /fonts，并把听书组件的章节与
+ * 提供 POST /image、统一 GET /state 与字体入库 / 删除的 PUT / DELETE /fonts，并把听书组件的章节与
  * WebSocket 路由挂到同一实例。图片正文交给 sink；字体文件读写全部在
  * read_pico_font_store 里，这里只转交请求。mDNS 由网络组件注册。
  *
  * English: Canvas transport implementation. Uses read_pico_net for AP or STA, opens
  * the single HTTP server that serves POST /image, the unified GET /state and the font
- * intake route PUT /fonts, and hosts the listen component's chapter and WebSocket
+ * intake / delete routes PUT / DELETE /fonts, and hosts the listen component's chapter and WebSocket
  * routes on the same instance. Image bodies go to the sink; every font file operation
  * belongs to read_pico_font_store and this file only forwards the request. mDNS is
  * registered by the networking component.
@@ -490,6 +490,12 @@ static esp_err_t font_handler(httpd_req_t* req) {
     return err;
 }
 
+// 字体删除：只转交；删除不是入库，所以不调 on_font_stored。
+// Font delete: forward only; a delete is not an intake, so on_font_stored stays untouched.
+static esp_err_t font_delete_handler(httpd_req_t* req) {
+    return read_pico_font_store_delete(req);
+}
+
 static esp_err_t image_handler(httpd_req_t* req) {
     if (!s_cfg.sink) return send_error(req, "503 Service Unavailable");
 
@@ -693,6 +699,7 @@ esp_err_t read_pico_canvas_start(const read_pico_canvas_cfg_t* cfg) {
         { .uri = "/screen", .method = HTTP_GET, .handler = screen_handler },
         { .uri = "/orientation", .method = HTTP_PUT, .handler = orientation_handler },
         { .uri = "/fonts", .method = HTTP_PUT, .handler = font_handler },
+        { .uri = "/fonts", .method = HTTP_DELETE, .handler = font_delete_handler },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]);

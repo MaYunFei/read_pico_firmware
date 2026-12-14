@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -32,6 +33,8 @@ typedef enum {
     READ_PICO_FONT_STORE_BAD_REQUEST = 400, ///< 名字或长度不合法 / bad name or length
     READ_PICO_FONT_STORE_TOO_LARGE = 413,   ///< 超过单次上限 / over the per-upload limit
     READ_PICO_FONT_STORE_NO_SPACE = 507,    ///< 卡上空间不足 / not enough room on the card
+    READ_PICO_FONT_STORE_NOT_FOUND = 404,   ///< 要删的字体不存在 / the font to delete is not there
+    READ_PICO_FONT_STORE_INTERNAL = 500,    ///< 文件系统拒绝 / the file system refused
 } read_pico_font_store_verdict_t;
 
 // 十六进制半字节；非十六进制返回 -1。/ One hex nibble; -1 for a non-hex character.
@@ -114,4 +117,12 @@ static inline read_pico_font_store_verdict_t read_pico_font_store_check_space(si
     if (length != READ_PICO_FONT_STORE_ACCEPT) return length;
     if (free_bytes < (uint64_t)total + READ_PICO_FONT_STORE_MARGIN_BYTES) return READ_PICO_FONT_STORE_NO_SPACE;
     return READ_PICO_FONT_STORE_ACCEPT;
+}
+
+/// 把 remove() 的返回值映射成判定：0 通过、ENOENT 找不到、其余一律内部错误。
+/// Maps remove()'s return value to a verdict: 0 accepted, ENOENT not found, anything else internal.
+static inline read_pico_font_store_verdict_t read_pico_font_store_remove_verdict(int remove_result) {
+    if (remove_result == 0) return READ_PICO_FONT_STORE_ACCEPT;
+    if (errno == ENOENT) return READ_PICO_FONT_STORE_NOT_FOUND;
+    return READ_PICO_FONT_STORE_INTERNAL;
 }

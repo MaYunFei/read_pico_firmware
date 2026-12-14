@@ -4,17 +4,20 @@
  *
  * 中文：字体入库实现。处理 `PUT /fonts`：校验 Host 同源、字体名白名单、长度上限与
  * 卡上空间，正文写进 `<name>.part` 后改名为正式文件；同名覆盖必须先带 `overwrite=1`。
+ * `DELETE /fonts` 同构：取名字、过白名单、动文件、映射状态码。
  * 判定规则在 font_store_policy.h，那里没有 ESP 依赖，宿主测试和固件共用。
  *
  * English: Font intake. It serves `PUT /fonts`: same-origin Host check, name whitelist,
  * length cap and card space, then the body goes into `<name>.part` and is renamed into
- * place; replacing an existing name needs `overwrite=1`. The rules live in
+ * place; replacing an existing name needs `overwrite=1`. `DELETE /fonts` has the same shape:
+ * take the name, pass the whitelist, touch the file, map the status. The rules live in
  * font_store_policy.h with no ESP dependency, shared by host tests and firmware.
  *
- * 冻结：只写 `/sdcard/fonts` 一层；失败必须删掉自己的 `.part`，不留垃圾；不碰书、
- * 阅读进度与 WiFi 凭据。
- * Frozen: Writes the flat `/sdcard/fonts` directory only; a failure must remove its own
- * `.part` and leave no junk; never touches books, reading progress or WiFi credentials.
+ * 冻结：写与删都只限 `/sdcard/fonts` 一层；失败必须删掉自己的 `.part`，不留垃圾；
+ * 不碰书、阅读进度与 WiFi 凭据。
+ * Frozen: Writes and deletes stay in the flat `/sdcard/fonts` directory only; a failure must
+ * remove its own `.part` and leave no junk; never touches books, reading progress or WiFi
+ * credentials.
  */
 
 #include "read_pico_font_store.h"
@@ -263,5 +266,40 @@ esp_err_t read_pico_font_store_put(httpd_req_t* req) {
     ESP_LOGI(TAG, "font stored name=%s bytes=%u", name, (unsigned)total);
     char body[288];
     snprintf(body, sizeof(body), "{\"ok\":true,\"name\":\"%s\",\"bytes\":%u}", name, (unsigned)total);
+    return respond(req, "200 OK", body);
+}
+
+esp_err_t read_pico_font_store_delete(httpd_req_t* req) {
+    if (req == NULL) return ESP_ERR_INVALID_ARG;
+    if (req->method != HTTP_DELETE) return respond(req, "405 Method Not Allowed", "{\"error\":\"只接受 DELETE\"}");
+    // 删这一层的文件，与写一样只认设备自己的地址：跨站删除回 403。
+    // Removing a file in that layer takes the same Host rule as writing: a cross-site delete answers 403.
+    if (!same_origin(req)) return respond(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址删除字体\"}");
+
+    char name[READ_PICO_FONT_STORE_NAME_MAX + 1] = {0};
+    // request_name() 已经内含 check_name()：缺名字与名字不合法都是 400。
+    // request_name() already runs check_name(), so a missing and an illegal name are both 400.
+    if (!read_pico_font_store_request_name(req, name))
+        return respond(req, "400 Bad Request", "{\"error\":\"缺少字体名 name 或名字不合法\"}");
+
+    char path[288];
+    if (snprintf(path, sizeof(path), "%s/%s", READ_PICO_FONT_STORE_DIR, name) >= (int)sizeof(path))
+        return respond(req, "400 Bad Request", "{\"error\":\"字体名过长\"}");
+
+    // remove() 之后立刻取 errno，中间不插别的 libc 调用。
+    // Take errno right after remove(), with no other libc call in between.
+    const read_pico_font_store_verdict_t verdict = read_pico_font_store_remove_verdict(remove(path));
+    if (verdict == READ_PICO_FONT_STORE_NOT_FOUND) {
+        ESP_LOGW(TAG, "font missing name=%s", name);
+        return respond(req, "404 Not Found", "{\"error\":\"卡上没有这份字体\"}");
+    }
+    if (verdict != READ_PICO_FONT_STORE_ACCEPT) {
+        ESP_LOGW(TAG, "font delete failed name=%s", name);
+        return respond(req, "500 Internal Server Error", "{\"error\":\"删除字体失败，卡上未改动\"}");
+    }
+
+    ESP_LOGI(TAG, "font deleted name=%s", name);
+    char body[288];
+    snprintf(body, sizeof(body), "{\"ok\":true,\"name\":\"%s\"}", name);
     return respond(req, "200 OK", body);
 }
