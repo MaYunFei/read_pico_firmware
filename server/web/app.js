@@ -142,9 +142,13 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   function degradedText(device, now) {
     var health = (device && device.health) || {};
     var at = typeof health.lastSuccessAt === "number" ? health.lastSuccessAt : 0;
-    // 起来后一次都没推成功：不给分钟数，那会算成 1970 年以来的分钟。
-    // Nothing has been pushed since start: no minute count, which would count from 1970.
-    if (at <= 0) return "设备还没成功更新过 / the device has never had a successful update";
+    // 服务起来后一次都没推成功：不给分钟数，那会算成 1970 年以来的分钟。健康度跨配置重建保留，
+    // 所以这里只说「还没推过」，不意味着设备从来没被推过。
+    // Nothing has been pushed since the service started: no minute count, which would count from
+    // 1970. Health survives a config rebuild, so this says only that nothing has been pushed yet —
+    // not that the device has never been.
+    if (at <= 0)
+      return "设备还没有成功推送过（服务启动后尚未推送） / nothing has been pushed since the service started";
     // 至少显示 1 分钟：刚过阈值时「0 分钟」看着像没降级。
     // At least one minute: "0 min" just past the threshold reads like no degradation at all.
     var minutes = Math.max(1, Math.round((now - at) / 60000));

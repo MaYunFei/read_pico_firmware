@@ -38,8 +38,8 @@ import Fastify, { type FastifyInstance, type FastifyPluginCallback, type Fastify
 
 import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.js";
 import type { AppConfig } from "../app/config.js";
-import { createScheduler, isDegraded } from "../app/scheduler.js";
-import type { RunOutcome, Scheduler } from "../app/scheduler.js";
+import { applyOutcome, createScheduler, isDegraded } from "../app/scheduler.js";
+import type { PushHealth, RunOutcome, Scheduler } from "../app/scheduler.js";
 import { planFromSnapshot } from "../app/taskplan.js";
 import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
 import { pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
@@ -271,6 +271,10 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
 
   let config = await loadOrSeedConfig(deps.configPath);
   let lastOutcome: RunOutcome | null = null;
+  // 健康度必须活在 buildApp 作用域：调度器随配置重建，健康度不该跟着清零。
+  // Health must live in buildApp's scope: a config change rebuilds the scheduler, and health must
+  // not be cleared with it.
+  let health: PushHealth = { consecutiveFailures: 0, lastSuccessAt: 0 };
   let started = false;
   let scheduler = newScheduler();
 
@@ -308,6 +312,7 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       now: deps.now,
       onOutcome: (outcome) => {
         lastOutcome = outcome;
+        health = applyOutcome(health, outcome, (deps.now ?? Date.now)());
       },
     });
   }
@@ -573,7 +578,6 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     // 健康度两条分支都带：设备读不到时网页恰恰最需要看到「已经多久没更新」，离线不是不给的理由。
     // Health rides on both branches: an unreadable device is exactly when the page needs "how long
     // since an update", so being offline is no reason to withhold it.
-    const health = scheduler.health();
     const now = (deps.now ?? Date.now)();
     const degraded = isDegraded(health, now, config.push.intervalMs);
     // 读不到只说读不到：地址错、设备关机、不在同一网段对调用方都一样。

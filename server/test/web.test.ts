@@ -137,10 +137,14 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     assert.equal(js.statusCode, 200);
     const degraded = loadDegraded(js.body);
     const at = Date.UTC(2026, 0, 2, 3, 4, 5);
-    // 起来后一次都没成功：不给分钟数（那会算成 1970 年以来的分钟）。
-    // Nothing succeeded since start: no minute count, which would count from 1970.
+    // 起来后一次都没成功：不给分钟数（那会算成 1970 年以来的分钟）；健康度跨配置重建保留，
+    // 所以只说「服务启动后尚未推送」，不说「设备从来没成功过」。
+    // Nothing succeeded since start: no minute count, which would count from 1970; health survives a
+    // config rebuild, so the line says nothing has been pushed since the service started rather
+    // than that the device has never been pushed to.
     const never = degraded.degradedText({ health: { consecutiveFailures: 3, lastSuccessAt: 0 }, lastOutcome: null }, at);
-    assert.match(never, /设备还没成功更新过/);
+    assert.match(never, /设备还没有成功推送过（服务启动后尚未推送）/);
+    assert.doesNotMatch(never, /设备还没成功更新过/);
     assert.doesNotMatch(never, /1970/);
     // 40 分钟没更新：N 是 40，原因翻成朝向那句（真机上就是 400 + 横竖屏对不上）。
     // 40 minutes without an update: N is 40 and the reason becomes the gear line (the 400 hit in the field).
@@ -164,6 +168,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     assert.equal(degraded.degradedReason({ status: "skipped", reason: "not_canvas" }), "not_canvas");
     // 状态条真加了 class，样式表里有那一条着色规则，且用的是现有变量。
     // The strip really takes the class, the stylesheet carries the one colour rule, on the existing var.
+    assert.match(js.body, /设备还没有成功推送过（服务启动后尚未推送）/);
     assert.match(js.body, /classList\.add\("degraded"\)/);
     assert.match(js.body, /classList\.remove\("degraded"\)/);
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });

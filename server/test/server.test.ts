@@ -422,6 +422,52 @@ test("改 push.intervalMs 会重建调度器：紧接着推一拍成功，然后
   }
 });
 
+test("健康度跨调度器重建保留：失败 2 次 → 改配置 → 再失败 1 次，仍是 3 且降级", async () => {
+  await withApp({ auth: NO_PASSWORD, now: clockNow }, async ({ app }) => {
+    // 端口 1 上没有人听：每一拍都是 skipped:unreachable，正好算一次失败。
+    // Nothing listens on port 1, so every tick is skipped:unreachable, which counts as one failure.
+    const save = (intervalMs: number) =>
+      app.inject({
+        method: "PUT",
+        url: "/api/config",
+        headers: JSON_HEADERS,
+        payload: JSON.stringify(configBody(intervalMs, 1)),
+      });
+    assert.equal((await save(60000)).statusCode, 200);
+
+    // 每拍先跨过 client 的 60 s 限频窗口：上一用例的成功推送会把模块级限频表推到现在。
+    // Each tick first steps past the client's 60 s rate-limit window: the previous case's successful
+    // push left the module-level table at the current clock.
+    const tick = async (): Promise<unknown> => {
+      advance(60000);
+      return (await app.inject({ method: "POST", url: "/api/push" })).json();
+    };
+    assert.deepEqual(await tick(), { status: "skipped", reason: "unreachable" });
+    assert.deepEqual(await tick(), { status: "skipped", reason: "unreachable" });
+
+    type DeviceBody = {
+      health: { consecutiveFailures: number; lastSuccessAt: number };
+      degraded: boolean;
+    };
+    const before = (await app.inject({ method: "GET", url: "/api/device" })).json() as DeviceBody;
+    assert.equal(before.health.consecutiveFailures, 2);
+    assert.equal(before.degraded, false);
+
+    // 改一格配置就会重建调度器；健康度不该跟着清零，这是本用例的核心。
+    // One changed setting rebuilds the scheduler; health must not be cleared with it, which is what
+    // this case is about.
+    assert.equal((await save(120000)).statusCode, 200);
+    assert.deepEqual(await tick(), { status: "skipped", reason: "unreachable" });
+
+    const after = (await app.inject({ method: "GET", url: "/api/device" })).json() as DeviceBody;
+    assert.equal(after.health.consecutiveFailures, 3);
+    // 一次都没成功过，所以只知道失败拍数，不知道上次成功时刻。
+    // Nothing has ever succeeded, so only the failure run is known, not a last success time.
+    assert.equal(after.health.lastSuccessAt, 0);
+    assert.equal(after.degraded, true);
+  });
+});
+
 test("并发两次 POST /api/push：一拍在跑，另一拍直接跳过", async () => {
   const device = await startFakeDevice();
   try {
