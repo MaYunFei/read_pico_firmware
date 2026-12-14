@@ -1716,6 +1716,28 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     cache_buckets[bucket] = entry;
     cache_bytes += bitmap_bytes + sizeof(*entry);
     lru_touch(entry);
+
+    // 大字才打覆盖率分布，免得刷屏；用来区分「取错字形」和「字重没生效」。
+    // Only large sizes report the coverage histogram, keeping the log quiet enough to read.
+    // 位图是每像素一字节的覆盖率（0..255），所以直接按字节数。
+    // The bitmap is one coverage byte per pixel (0..255), so counting bytes is enough.
+    if (pixel_height >= 200) {
+        unsigned count_a255 = 0;
+        unsigned count_a128 = 0;
+        unsigned count_a0 = 0;
+        for (size_t i = 0; i < entry->bitmap_bytes; i++) {
+            const uint8_t alpha = entry->bitmap[i];
+            if (alpha == 255) count_a255++;
+            if (alpha >= 128) count_a128++;
+            if (alpha == 0) count_a0++;
+        }
+        ESP_LOGI(
+            TAG, "glyph cp=%u size=%d wght=%d box=%dx%d bytes=%u a255=%u a128=%u a0=%u",
+            (unsigned)codepoint, pixel_height, current_weight,
+            (int)entry->width, (int)entry->height, (unsigned)entry->bitmap_bytes,
+            count_a255, count_a128, count_a0
+        );
+    }
     return entry;
 }
 
@@ -1934,6 +1956,22 @@ static esp_err_t load_opened_font(void) {
     }
 
     font_ready = true;
+    // 打开成功时报出实际解析到的轴范围，字重没生效时先看这一行。
+    // Report the parsed axis range on success; it is the first thing to check when weight lapses.
+    // upem 在 head 表偏移 18（uint16，大端），取不到就报 0。
+    // upem sits at offset 18 of the head table (uint16, big endian); 0 when unavailable.
+    const int upem = (font_info.data != NULL && font_info.head > 0)
+        ? (int)be16(font_info.data + font_info.head + 18)
+        : 0;
+    // 没有 fvar/gvar 时三项都报 -1，区分「轴范围是真的」与「只是编译期默认值」。
+    // Without fvar/gvar all three are -1, separating a real axis range from a build default.
+    ESP_LOGI(
+        TAG, "font opened %s upem=%d axes wght min=%d def=%d max=%d",
+        font_path, upem,
+        gvar_ready ? wght_min : -1,
+        gvar_ready ? wght_def : -1,
+        gvar_ready ? wght_max : -1
+    );
     ESP_LOGI(
         TAG, "%s %s, %d glyphs, glyf %u KB%s, gvar %u KB%s, working %u KB",
         glyf_ram != NULL ? "mapped" : "stream",

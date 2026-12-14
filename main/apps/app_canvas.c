@@ -2739,6 +2739,9 @@ static void clock_paint(uint8_t* fb) {
     // The protocol's time_px / date_px are em sizes; convert to stb pixel_height before laying out.
     const int time_stb = ttf_pixel_height_for_em(s_clock.time_px);
     const int date_stb = ttf_pixel_height_for_em(s_clock.date_px);
+    // 时钟落字的实际字重与行高：设备偏细时先确认这里是不是预期值。
+    // The clock's effective weight and row heights; check here first when the device looks thin.
+    ESP_LOGI(TAG, "clock text weight=%d time_stb=%d date_stb=%d", ttf_get_weight(), time_stb, date_stb);
     int above = 0, below = 0;
     ttf_measure_line_px(time_stb, time_text, &above, &below);
     const int time_row = above + below;
