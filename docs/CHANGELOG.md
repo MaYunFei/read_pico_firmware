@@ -3,6 +3,42 @@
 按日期和作者简述对用户可见的功能变化；详细实现历史见 Git。使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by date and author; Git retains implementation history. See [README](../README.md) for usage.
 
+## 2026-12-14
+
+- 今日任务接 Apple 提醒事项（M23）：Mac 上的采集器每 5 分钟把「提醒事项」里指定那一册读出来，POST 到
+  服务器的 `/api/tasks` 落成快照，看板右栏因此由真实清单驱动。显示规则：带时刻的提前 10 分钟出现、当天
+  逾期保留到 23:59、只有日期的当天 0 点起、没有到期日的常驻；排序是 时刻 → 全天 → 无日期，条数按右栏
+  可用高度自适应（实测最多 7 条，其余折成「还有 N 项」），标题写总数。浏览器预览与推给设备的是同一份数据。
+  采集器装在 launchd 里，登录自启、5 分钟一轮，读不到时服务器 30 分钟后在看板标题上标「数据过期」。
+  Today's tasks now come from Apple Reminders (M23): a Mac collector reads one Reminders list every five
+  minutes and POSTs it to `/api/tasks`, so the board's right column follows the real list. A timed reminder
+  shows ten minutes ahead, an overdue one stays until its own midnight, a date-only one shows from that
+  day's 00:00, and one without a due date always shows; rows sort timed → all-day → undated and the count
+  adapts to the column's height (up to seven, the rest fold into "N more"), with the heading naming the
+  total. The browser preview and the pushed frame share that data. The collector runs from launchd, starts
+  at login, and the board marks the heading "data stale" when nothing arrives for thirty minutes.
+- 时钟与预览终于一致（M24）：服务器与设备改用**同一份**字体（`clock.deviceFont` 把卡上的字体名随
+  `X-Canvas-Clock` 下发），`time_px` / `date_px` 改按 em 解释，日期改用灰阶，农历行与天气的温度区间、
+  地址也加深了。设备端顺带修了三处：换字体后不再被主循环抢回去（此前两边每 3 秒互相覆盖，**面板肉眼可见
+  地闪**）、字体被换走能自愈、`/state` 的 `clock_font` 不再报过期值。实测时间墨迹高 151 px vs 预览 147 px。
+  The clock finally matches the preview (M24): server and device share **one** font file (the card's font name
+  rides in `X-Canvas-Clock` via `clock.deviceFont`), `time_px` / `date_px` are em sizes on both sides, the
+  date row is grey, and the lunar line plus the weather's range and place are darker. Three device-side fixes
+  came with it: the clock's font is no longer taken back by the main loop (**the panel used to flicker every
+  three seconds**), a swapped-away font heals itself, and `/state`'s `clock_font` no longer reports a stale
+  name. Measured: 151 px of ink on the device against 147 px in the preview.
+- 推送出问题会在网页上报出来：连续三拍失败、或连续五个间隔没和设备确认同步，状态条变成红色并写
+  「设备已 N 分钟未更新」，原因翻成人话（`400` → 「朝向与内容源不一致：横屏用时钟看板，竖屏用看板/照片」）。
+  起因是一次内容源切换让看板静默停摆四十分钟——屏幕一切正常，只是不再更新。
+  Push trouble is now visible on the page: three failed ticks in a row, or five intervals without a confirmed
+  sync, turns the status strip red with "no update for N minutes" and a plain-language reason (`400` becomes
+  "the content source does not match the screen's orientation"). It came from a forty-minute silent stall
+  after a content-source switch — the panel looked perfect, it had simply stopped updating.
+- 杂项：`DELETE /fonts?name=` 可以清掉卡上的字体（只限 `fonts/` 一层与名字白名单）；`READPICO_FONT` 改由
+  `.env` 提供，仓库里不留机器相关路径。
+  Also: `DELETE /fonts?name=` removes a font from the card (one flat directory, name whitelist); `READPICO_FONT`
+  now comes from `.env`, so no machine-specific path sits in the repository.
+
 ## 2026-12-13（深夜）
 
 > 本节的时钟看板策略**取代**上一节（12-13 夜）的「时间与日期由服务器画」「推送降到 60 秒」两条。
