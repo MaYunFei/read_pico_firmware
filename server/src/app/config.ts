@@ -64,6 +64,10 @@ export interface AppConfig {
     city: WeatherCity;
     /// 固定名言；null 表示按日轮换内置池。/ A fixed quote; null rotates the built-in pool.
     quote: Quote | null;
+    /// 设备画时钟时该用的卡上字体名（不含 .ttf）；null 表示不发字体段，设备用当前阅读字体。
+    /// The card font name (without .ttf) the device paints the clock with; null sends no font segment
+    /// and the device uses its current reading font.
+    deviceFont: string | null;
   };
 }
 
@@ -108,7 +112,7 @@ export function defaultConfig(): AppConfig {
     device: { host: DEFAULT_HOST, port: DEFAULT_PORT },
     push: { intervalMs: DEFAULT_INTERVAL_MS, persist: false, source: DEFAULT_PUSH_SOURCE, image: null },
     dashboard: parseDashboard({ title: DEFAULT_TITLE, blocks: [] }),
-    clock: { city: DEFAULT_CITY, quote: null },
+    clock: { city: DEFAULT_CITY, quote: null, deviceFont: null },
   };
 }
 
@@ -163,13 +167,37 @@ function parsePush(raw: unknown): AppConfig["push"] {
   return { intervalMs, persist, source, image };
 }
 
-// clock 段：city 缺省保定·徐水，quote 缺省 null；给了就必须是形状正确的对象。
-// The clock section: city defaults to 保定·徐水 and quote to null; when given they must be
-// well-shaped objects.
+// clock 段：city 缺省保定·徐水，quote 缺省 null，deviceFont 缺省 null；
+// 给了就必须是形状正确的对象。
+// The clock section: city defaults to 保定·徐水, quote and deviceFont to null; when given they
+// must be well-shaped objects.
 function parseClock(raw: unknown): AppConfig["clock"] {
-  if (raw === undefined) return { city: DEFAULT_CITY, quote: null };
+  if (raw === undefined) return { city: DEFAULT_CITY, quote: null, deviceFont: null };
   if (!isRecord(raw)) throw new ConfigError("clock", "clock must be an object");
-  return { city: parseClockCity(raw.city), quote: parseClockQuote(raw.quote) };
+  return {
+    city: parseClockCity(raw.city),
+    quote: parseClockQuote(raw.quote),
+    deviceFont: parseClockDeviceFont(raw.deviceFont),
+  };
+}
+// deviceFont 缺省 null；给了就要求是 trim 后非空的卡上字体名，不含分段用的半角逗号，
+// 最长 31 个字符（设备的 READ_PICO_CANVAS_FONT_MAX 是 32，含结尾的 0）。
+// deviceFont defaults to null; when given it must be a non-empty after trim on-card font name
+// without the comma that splits segments, at most 31 characters (the device's
+// READ_PICO_CANVAS_FONT_MAX is 32 including the trailing NUL).
+function parseClockDeviceFont(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "string" || raw.trim() === "") {
+    throw new ConfigError("clock.deviceFont", "clock.deviceFont must be a non-empty string");
+  }
+  const name = raw.trim();
+  if (name.includes(",")) {
+    throw new ConfigError("clock.deviceFont", "clock.deviceFont must not contain a comma");
+  }
+  if (name.length > 31) {
+    throw new ConfigError("clock.deviceFont", "clock.deviceFont must be at most 31 characters");
+  }
+  return name;
 }
 // city 缺省 DEFAULT_CITY；给了就要求名字非空、经纬度落在合法区间且都是有限数字。
 // City defaults to DEFAULT_CITY; when given, the name must be non-empty and both coordinates
@@ -288,12 +316,16 @@ function itemToJson(item: DashboardItem): Record<string, unknown> {
   return { text: item.text, detail: item.detail, status: item.status, done: item.done, due: item.due };
 }
 
-// clock 段回写键名与 parseClock 对称：city 的三个字段都写，quote 原样写。
-// The clock section mirrors parseClock: city writes all three fields and quote goes out as is.
+// clock 段回写键名与 parseClock 对称：city 的三个字段都写，quote 原样写；
+// deviceFont 为 null 时写 undefined，让 JSON.stringify 直接省掉这个键，老文件形状不变。
+// The clock section mirrors parseClock: city writes all three fields and quote goes out as is;
+// a null deviceFont goes out as undefined so JSON.stringify drops the key and old files keep
+// their shape.
 function clockSectionToJson(clock: AppConfig["clock"]): Record<string, unknown> {
   return {
     city: { name: clock.city.name, latitude: clock.city.latitude, longitude: clock.city.longitude },
     quote: clock.quote === null ? null : { text: clock.quote.text, author: clock.quote.author },
+    deviceFont: clock.deviceFont === null ? undefined : clock.deviceFont,
   };
 }
 function clockToJson(clock: DashboardDeviceClock): Record<string, unknown> {

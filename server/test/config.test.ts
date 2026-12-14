@@ -13,7 +13,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -56,7 +56,11 @@ function fullConfig(): AppConfig {
     device: { host: "192.168.1.20", port: 8080 },
     push: { intervalMs: 600000, persist: true, source: "image", image: "sunset.png" },
     dashboard,
-    clock: { city: { name: "上海", latitude: 31.23, longitude: 121.47 }, quote: { text: "学而时习之。", author: "孔子" } },
+    clock: {
+      city: { name: "上海", latitude: 31.23, longitude: 121.47 },
+      quote: { text: "学而时习之。", author: "孔子" },
+      deviceFont: "SourceHanSansSC",
+    },
   };
 }
 
@@ -143,9 +147,53 @@ test("clock 段写回后不丢：城市三字段与固定名言原样往返", as
     assert.deepEqual((await loadConfig(path)).clock, {
       city: { name: "上海", latitude: 31.23, longitude: 121.47 },
       quote: { text: "温故而知新。" },
+      deviceFont: null,
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+test("clock.deviceFont 缺省为 null，且写回时不出现在文件里", async () => {
+  const dir = await tempDir();
+  try {
+    const path = join(dir, "config.json");
+    const config = parseConfig(rawWithClock({}));
+    assert.equal(config.clock.deviceFont, null);
+    await saveConfig(path, config);
+    const saved = JSON.parse(await readFile(path, "utf8")) as { clock: Record<string, unknown> };
+    assert.equal(
+      "deviceFont" in saved.clock,
+      false,
+      `缺省的 deviceFont 不该写回 / a default deviceFont must not be written: ${JSON.stringify(saved.clock)}`,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test("clock.deviceFont 往返：两端空白被 trim，读回与写前相等", async () => {
+  const dir = await tempDir();
+  try {
+    const path = join(dir, "config.json");
+    const config = parseConfig(rawWithClock({ deviceFont: "  SourceHanSansSC  " }));
+    assert.equal(config.clock.deviceFont, "SourceHanSansSC");
+    await saveConfig(path, config);
+    assert.deepEqual((await loadConfig(path)).clock, {
+      city: DEFAULT_CITY,
+      quote: null,
+      deviceFont: "SourceHanSansSC",
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test("clock.deviceFont 空串 / 纯空格 / 含逗号 / 32 字符 / 非字符串 → ConfigError clock.deviceFont", () => {
+  const bad: unknown[] = ["", "   ", "Song,ti", "a".repeat(32), 1, {}];
+  for (const deviceFont of bad) {
+    assert.throws(
+      () => parseConfig(rawWithClock({ deviceFont })),
+      (error: unknown) => error instanceof ConfigError && error.code === "clock.deviceFont",
+      `deviceFont ${JSON.stringify(deviceFont)} should be rejected`,
+    );
   }
 });
 test("saveConfig → loadConfig 往返相等，且父目录被创建、没有 .tmp 残留", async () => {

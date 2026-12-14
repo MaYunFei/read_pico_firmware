@@ -467,6 +467,36 @@ test("source=clock：没接 weather → 仍推送，一页 PNG，时钟头照旧
   assert.deepEqual(segments.slice(0, 7), [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String));
 });
 
+test("source=clock：配了 clock.deviceFont → 时钟头 9 段，最后一段是该字体名", async () => {
+  const config = testConfig({ source: "clock" });
+  config.clock.deviceFont = "SourceHanSansSC";
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => CLOCK_NOW,
+    weather: async () => FAKE_WEATHER,
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
+  const header = calls[0]!.opts?.clock;
+  assert.equal(typeof header, "string");
+  const segments = (header as string).split(",");
+  assert.equal(
+    segments.length,
+    9,
+    `带上字体时时钟头应为 9 段 / a font takes the clock header to 9 segments: ${String(header)}`,
+  );
+  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  assert.deepEqual(
+    segments.slice(0, 7),
+    [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String),
+  );
+  assert.equal(segments[7], String(Math.floor(CLOCK_NOW / 1000)));
+  assert.equal(segments[8], "SourceHanSansSC");
+});
+
 test("source=dashboard / image 不发时钟头（回归）", async () => {
   for (const source of ["dashboard", "image"] as const) {
     const config = testConfig({ source, image: source === "image" ? "sunset.png" : null });

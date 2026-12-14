@@ -140,7 +140,8 @@ function fingerprintOf(pages: readonly Uint8Array[]): string {
 // What one tick prepared: the frames, an optional clock header and the content fingerprint.
 interface Prepared {
   pages: PushFrame[];
-  /// 只有时钟源有：`x,y,w,h,time_px,date_px,date_gap,utc`。
+  /// 只有时钟源有：`x,y,w,h,time_px,date_px,date_gap,utc[,font]`。
+  /// Only the clock source has it: `x,y,w,h,time_px,date_px,date_gap,utc[,font]`.
   clock?: string;
   /// 内容指纹（出帧字节的 sha1）：不含时间，因为时间已不画进帧。
   fingerprint: string;
@@ -209,10 +210,11 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
       ? todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ)
       : planFromSnapshot(snapshot, now, CLOCK_TZ);
   // 时间与日期留给设备自己画：帧里那块矩形留白，七个几何量加 utc 走 X-Canvas-Clock。
-  // 不带字体段，设备用当前阅读字体。
+  // 配置了 clock.deviceFont 就在后面追加第九段字体名，没配就不发，设备用当前阅读字体。
   // The time and date are left to the device: the rect stays blank in the frame and its seven
-  // geometry numbers plus the utc travel in X-Canvas-Clock. No font segment: the device uses the
-  // reading font it already has.
+  // geometry numbers plus the utc travel in X-Canvas-Clock. A configured clock.deviceFont appends
+  // the font name as a ninth segment; without one nothing is appended and the device keeps using
+  // the reading font it already has.
   // 农历行按东八区的那一天算；它变了帧字节就变，指纹门控因此在跨日那一拍自然推送。
   // The lunar line follows the UTC+8 day; when it changes the frame bytes change, so the fingerprint
   // gate pushes on the day boundary on its own.
@@ -220,7 +222,7 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
   const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false, almanac };
   const rect = clockBoardRect(input);
-  const clock = [
+  const clockFields: (string | number)[] = [
     rect.x,
     rect.y,
     rect.width,
@@ -229,7 +231,9 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
     rect.datePx,
     rect.dateGap,
     Math.floor(now / 1000),
-  ].join(",");
+  ];
+  if (deps.config.clock.deviceFont !== null) clockFields.push(deps.config.clock.deviceFont);
+  const clock = clockFields.join(",");
   const frame = paintClockBoard(input);
   // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高写错不会抛错，只会编出一张花屏。
   // Landscape and portrait share the same pixel count, so a wrong size here never throws.
