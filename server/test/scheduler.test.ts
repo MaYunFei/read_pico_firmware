@@ -27,6 +27,8 @@ import type { AppConfig } from "../src/app/config.js";
 import { defaultConfig, saveConfig } from "../src/app/config.js";
 import type { PushGate, RunDeps, RunOutcome } from "../src/app/scheduler.js";
 import { createScheduler, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
+import type { TaskSnapshot } from "../src/app/tasks.js";
+import { STALE_MS } from "../src/app/tasks.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
 import type { ClockWeather } from "../src/render/clock.js";
 import { CLOCK_BOARD, clockBoardRect, paintClockBoard, todayPlan } from "../src/render/clock.js";
@@ -811,5 +813,151 @@ test("农历行：超出 1900–2100 时没有段可画，帧与不传 almanac �
         assert.fail(`第 ${row} 行第 ${column} 列不同 / differs at ${column},${row}`);
       }
     }
+  }
+});
+
+/* ---- 任务快照 / The task snapshot ---- */
+
+// 快照里的两条：一条到期今天、一条到期昨天，todayPlan 两条都算今日任务。
+// The snapshot's two rows: one due today and one due yesterday, both of which todayPlan counts.
+const SNAPSHOT_ITEMS: TaskSnapshot["items"] = [
+  { text: "交报告", due: "2026-01-15", done: false },
+  { text: "还书", due: "2026-01-14", done: false },
+];
+
+// 一份快照：条目固定，采集时刻由用例给。
+// One snapshot: fixed rows, with the collection moment supplied by the case.
+function snapshotAt(collectedAt: number): TaskSnapshot {
+  return {
+    collectedAt,
+    listName: "提醒事项",
+    items: SNAPSHOT_ITEMS.map((item) => ({ ...item })),
+  };
+}
+
+// 快照条目该被筛出来的那份计划：直接把同一批条目交给 todayPlan，与调度器同一条规则。
+// The plan the snapshot rows should yield: the same rows go to todayPlan, the same rule the
+// scheduler uses.
+function snapshotPlan(): ReturnType<typeof todayPlan> {
+  // 没有到期日的条目整条不带 due，与调度器拼出来的区块同形。
+  // A row without a due date is sent without one, the block the scheduler assembles.
+  const items = SNAPSHOT_ITEMS.map(({ text, due, done }) =>
+    due === null ? { text, done } : { text, due, done },
+  );
+  return todayPlan([{ type: "list", items }], CLOCK_NOW, "Asia/Shanghai");
+}
+
+// 推送帧解成灰度，与 paintClockBoard 的输出同尺寸，便于逐像素比。
+// Decodes a pushed frame into gray at paintClockBoard's size, so pixels can be compared.
+async function grayOfBytes(bytes: Uint8Array): Promise<Uint8Array> {
+  const data = await pixelsOf(bytes);
+  const gray = new Uint8Array(CLOCK_BOARD.width * CLOCK_BOARD.height);
+  for (let at = 0; at < gray.length; at += 1) gray[at] = data[at * 4]!;
+  return gray;
+}
+
+// 两张灰度帧里不同的像素数：0 表示逐像素相同。
+// How many pixels differ between two gray frames; 0 means they match pixel for pixel.
+function differingPixels(left: Uint8Array, right: Uint8Array): number {
+  let count = 0;
+  for (let at = 0; at < left.length; at += 1) if (left[at] !== right[at]) count += 1;
+  return count;
+}
+
+// 断言推送帧与「同一份输入 + 这份 plan」画出来的一帧逐像素相同：标题与任务行因此被锁住。
+// Asserts the pushed frame matches the frame painted from the same input with this plan, which pins
+// the heading and the task rows.
+async function assertPlanPainted(frame: PushFrame, config: AppConfig, plan: ReturnType<typeof todayPlan>): Promise<void> {
+  const expected = paintClockBoard({ ...clockInput(config, CLOCK_NOW, FAKE_WEATHER), plan });
+  const actual = await grayOfBytes(frame.bytes);
+  assert.equal(
+    differingPixels(actual, expected),
+    0,
+    "帧应与期望的计划逐像素相同 / the frame should match the expected plan pixel for pixel",
+  );
+}
+
+test("任务快照：有快照时看板用快照条目，不看 config.dashboard", async () => {
+  const config = testConfig({ source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  // 配置里放一份不相干的清单：帧里的计划若来自它，下面的逐像素比对就过不了。
+  // The config carries an unrelated checklist: a plan taken from it would fail the comparison below.
+  config.dashboard.blocks = [{ type: "list", items: [{ text: "配置里的活", due: "2026-01-15" }] }];
+
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push,
+    now: () => CLOCK_NOW,
+    weather: async () => FAKE_WEATHER,
+    tasks: async () => snapshotAt(CLOCK_NOW),
+  });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
+
+  const plan = snapshotPlan();
+  assert.equal(plan.heading, "今日 · 2 项");
+  assert.deepEqual(
+    plan.shown.map((row) => row.text),
+    ["还书", "交报告"],
+  );
+  await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, plan);
+});
+
+test("任务快照：collectedAt 超 30 min 标题带「数据过期」，未超不带", async () => {
+  const config = testConfig({ source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  const plan = snapshotPlan();
+
+  for (const [age, isStale] of [
+    [10 * 60 * 1000, false],
+    [STALE_MS, false],
+    [STALE_MS + 1, true],
+  ] as const) {
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce({
+      config,
+      render: () => assert.fail("render 不该被调用 / render must not be called"),
+      push,
+      now: () => CLOCK_NOW,
+      weather: async () => FAKE_WEATHER,
+      tasks: async () => snapshotAt(CLOCK_NOW - age),
+    });
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+
+    // 只追加后缀，前缀仍是 todayPlan 自己那一句。
+    // Only the suffix is appended; the prefix stays todayPlan's own line.
+    const expected = isStale ? { ...plan, heading: `${plan.heading}（数据过期）` } : plan;
+    await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, expected);
+  }
+});
+
+test("任务快照：tasks 抛错、返回 null 或未注入时退回 config.dashboard", async () => {
+  const config = testConfig({ source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  config.dashboard.blocks = [{ type: "list", items: [{ text: "配置里的活", due: "2026-01-15", done: false }] }];
+  const plan = todayPlan(config.dashboard.blocks, CLOCK_NOW, "Asia/Shanghai");
+  assert.equal(plan.heading, "今日 · 1 项");
+
+  const injected: Array<RunDeps["tasks"]> = [
+    async () => {
+      throw new Error("EACCES: 读不了 / unreadable");
+    },
+    async () => null,
+    undefined,
+  ];
+  for (const tasks of injected) {
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce({
+      config,
+      render: () => assert.fail("render 不该被调用 / render must not be called"),
+      push,
+      now: () => CLOCK_NOW,
+      weather: async () => FAKE_WEATHER,
+      tasks,
+    });
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+    await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, plan);
   }
 });

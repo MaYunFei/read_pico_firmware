@@ -294,6 +294,69 @@ M20.4 之后看板仍是「每分钟一次整屏 GL16」。改成：时间与日
 | M20.4 | 镜像清晰度：固件 `/screen?bpp=4` + 服务端展开 16 级灰并转正竖版 + 网页去缩放损失 |
 | M21 | 省电推送：帧里时间留白 + `X-Canvas-Clock`，设备自己走时只 DU 时间矩形；服务器按内容指纹门控，6 h 兜底校准 |
 | M22 | 农历与节日：`冬月初三 · 大雪 · 距圣诞 12 天` 画在时钟矩形下方（A2 单行），跨日必推一次 |
+| M23 | 任务源接入：Mac 采集「提醒事项」→ 服务器快照 → 看板「今日任务」由真实清单驱动，数据过期可辨 |
+
+## M23：任务源接入 —— Apple 提醒事项
+
+状态：已确认（2026-12-14 开工）
+
+### 背景
+
+M19.6 起看板右栏有「今日任务」，但内容只能由网页手填进 `dashboard.blocks`。真实任务在
+Apple「提醒事项」里，需要一条自动通道。
+
+实测结论（2026-12-14，本机 probe 记录见下）：
+
+- **iCloud CalDAV 是死路**。`caldav.icloud.com` 能认证、能枚举集合，`提醒 ⚠️` / `家庭 ⚠️` 两个
+  集合的 `supported-calendar-component-set` 确实是纯 `VTODO`，但 `REPORT calendar-query` 只回
+  Apple 那两条演示残留；App 里真实存在的条目（`Reminders` 4 条、`云飞` 4 条）在 CalDAV 侧
+  完全不可见。即升级后的提醒事项换了后台，CalDAV 只剩空壳。
+- **AppleScript 可读**。`osascript -l JavaScript` 通过 `Application('Reminders')` 批量取属性，
+  966 条清单约 13 s，输出可直接成 JSON。
+- **launchd 下可跑**。临时 LaunchAgent 实测 `exit code = 0`，TCC 未静默拒绝。
+- **不需要写 Mac App**。5 分钟轮询足够；EventKit 变更通知、免授权、脱机独立都不在本轮。
+
+### 目标
+
+1. 服务器提供 `POST /api/tasks`，接收 Mac 采集器推来的任务快照并落盘 `data/tasks.json`。
+2. 看板「今日任务」优先用该快照，按既有 `todayPlan()` 规则筛「未完成且到期 ≤ 今天」，
+   最多 3 行 + 剩余计数。快照不存在时退回 `config.dashboard` 的旧行为，不改变现有部署。
+3. 快照超过 30 分钟未更新时，标题标注「数据过期」，让采集器静默失败可见。
+4. Mac 侧采集器只读**一个**清单（按 id 定位，不按名字——UI 显示中文「提醒事项」，
+   AppleScript 里的名字是英文 `Reminders`），只取有到期日的未完成条目。
+5. 采集器由 launchd 每 5 分钟触发一次，不需要常驻进程，也不需要用户手动开 App。
+
+### 非目标
+
+- 不做看板端勾选回写、不做双向同步。
+- 不做实时（EventKit 变更通知）；5 分钟轮询即可。
+- 不读其它清单，不聚合 `云飞` / `家庭`。
+- 不显示无到期日的任务（会永久占一行）。
+- 不改固件；任务行沿用 M19.6 已经画好的排版。
+- 不引入 iCal 解析库，不做 CalDAV。
+
+### 数据通路
+
+```
+Mac launchd（每 5 分钟）
+  └─ osascript -l JavaScript：按 id 读「提醒事项」→ 未完成且有到期日 → JSON
+       └─ curl POST → yf-server /api/tasks（带 collectedAt 时间戳）→ data/tasks.json
+
+yf-server 每 60 s 一拍
+  └─ 读快照 → todayPlan() → 渲染 → DU 推设备
+```
+
+云端或 Mac 掉线时，看板继续用最后一次快照显示，30 分钟后标「数据过期」。
+
+### 验收标准
+
+| # | 标准 | 怎么验证 |
+| --- | --- | --- |
+| 1 | `POST /api/tasks` 合法体落盘并 204；非法体（条目超限、`due` 非 `YYYY-MM-DD` 开头、`collectedAt` 不可解析）400 且不覆盖旧快照 | 宿主测试 |
+| 2 | 有快照时看板右栏由快照驱动；无快照退回 `config.dashboard` | 宿主测试 |
+| 3 | 快照 `collectedAt` 超 30 min，标题带「数据过期」；未超不带 | 宿主测试 |
+| 4 | 采集器 `--dry-run` 只打印 JSON 不 POST；正常模式 POST 后 `GET /api/tasks` 能读到 4 条 | 真机（架构师） |
+| 5 | 真机：launchd 装好后 5 分钟内看板出现今日任务；停掉采集器 35 分钟后标「数据过期」 | 真机目视 |
 
 ## 附：M18 状态
 

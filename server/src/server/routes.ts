@@ -40,6 +40,7 @@ import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.
 import type { AppConfig } from "../app/config.js";
 import { createScheduler } from "../app/scheduler.js";
 import type { RunOutcome, Scheduler } from "../app/scheduler.js";
+import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
 import { pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
 import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
@@ -134,6 +135,9 @@ const IMAGE_LIST_LIMIT = 100;
 const BOOK_PATH = "/api/book";
 const BOOKS_PATH = "/api/books";
 const BOOKS_SYNC_PATH = "/api/books/sync";
+
+/// 任务快照的两条路由：采集器投递、回读。/ The task snapshot's two routes: post and read back.
+const TASKS_PATH = "/api/tasks";
 
 /// multipart 里书那一段的字段名，与照片同名。/ The field name a book arrives under, the same as a photo's.
 const BOOK_FIELD = "file";
@@ -292,6 +296,10 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // Weather goes through the cache built once here, so an hour passes between fetches and a
       // failure keeps the last good reading.
       weather: (city) => getWeather(city),
+      // 任务快照走配置文件旁边那份 tasks.json；读失败/没有都是 null，调度器自己退回看板配置。
+      // The task snapshot comes from tasks.json next door; a missing or broken file is null and the
+      // scheduler falls back to the configured blocks itself.
+      tasks: () => readTasks(deps.configPath),
       // 内容没变的那一拍探活一次，看设备是不是刚重启（重启后屏上还是状态页）。
       // The tick with unchanged content probes once for a device that has just rebooted, whose
       // screen is still the status view.
@@ -638,6 +646,34 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     if (written.ok) return { ok: true, gear: written.gear };
     const status = written.reason === "not_canvas" ? 409 : 502;
     return reply.code(status).send({ code: "device", message: written.reason });
+  });
+
+  // 任务快照：Mac 采集器把「提醒事项」当前状态整份投递过来，落盘在配置文件旁边的 tasks.json，
+  // 供「今日任务」那一栏使用。体不合法一律 400 且不碰盘上那份：一份坏快照不会盖掉上一份好快照。
+  // The task snapshot: the Mac collector posts the whole current state of its Reminders list, which
+  // lands in tasks.json beside the config for today's tasks. An invalid body answers 400 and leaves
+  // the file alone, so a bad snapshot never eats the last good one.
+  app.post(TASKS_PATH, async (request, reply) => {
+    let snapshot: ReturnType<typeof parseTaskSnapshot>;
+    try {
+      snapshot = parseTaskSnapshot(request.body);
+    } catch (error) {
+      if (error instanceof TaskBodyError) {
+        return reply.code(400).send({ error: error.code, message: error.message });
+      }
+      throw error;
+    }
+    await writeTasks(deps.configPath, snapshot);
+    return reply.code(204).send();
+  });
+
+  // 回读快照：采集器自检与网页都用它；还没投递过就是 404，不是空快照。
+  // Reads the snapshot back, for the collector's own check and the page; before the first post it is
+  // a 404 rather than an empty snapshot.
+  app.get(TASKS_PATH, async (_request, reply) => {
+    const snapshot = await readTasks(deps.configPath);
+    if (snapshot === null) return reply.code(404).send({ error: "no_snapshot" });
+    return snapshot;
   });
 
   // 收一本书：名字先清洗再落盘，扩展名不是 `.txt` / `.epub` 就 415 且一个字节不写。同名同大小
