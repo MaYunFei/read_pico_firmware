@@ -25,7 +25,6 @@
  * creates a new scheduler; it is never mutated in place.
  */
 
-import { createHash } from "node:crypto";
 import { access, mkdir, readFile, readdir, stat, unlink, writeFile } from "node:fs/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { createRequire } from "node:module";
@@ -38,6 +37,17 @@ import Fastify, { type FastifyInstance, type FastifyPluginCallback, type Fastify
 
 import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.js";
 import type { AppConfig } from "../app/config.js";
+import {
+  PHOTO_MAX_BYTES,
+  PHOTO_MIME,
+  PhotoStoreError,
+  deletePhoto,
+  imagesDir,
+  listPhotos,
+  photoPreview,
+  readPhoto,
+  storePhoto,
+} from "../app/photo_store.js";
 import { applyOutcome, buildClockSnapshot, createScheduler, isDegraded } from "../app/scheduler.js";
 import type { PushHealth, RunOutcome, Scheduler } from "../app/scheduler.js";
 import { planFromSnapshot } from "../app/taskplan.js";
@@ -51,7 +61,7 @@ import { CLOCK_BOARD } from "../render/clock.js";
 import type { ClockWeather } from "../render/clock.js";
 import { almanacFor, almanacSegments } from "../render/lunar.js";
 import { renderClockPreviewFrame } from "../render/clock_preview.js";
-import { PhotoError, photoToFrame, quantize16 } from "../render/photo.js";
+import { photoToFrame, quantize16 } from "../render/photo.js";
 import type { PhotoFit } from "../render/photo.js";
 import { checkAuth, WWW_AUTHENTICATE } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
@@ -112,24 +122,12 @@ const IMAGES_PATH = "/api/images";
 /// multipart 里照片那一段的字段名。/ The field name the photo arrives under in the multipart body.
 const IMAGE_FIELD = "file";
 
-/// 单张照片上限 8 MiB：手机直出的照片够用，也不至于把内存吃穿。
-/// 8 MiB per photo: enough for a phone's own output without eating the memory.
-const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+/// 单批最多收 20 个文件。/ At most 20 files per batch.
+const PHOTO_MAX_FILES = 20;
 
-/// 只收这三种 MIME，扩展名跟着它走；网页的 `accept` 必须与这里一致。
-/// Only these three MIME types, and the extension follows; the page's `accept` must match.
-const IMAGE_EXTENSIONS: Record<string, string> = {
-  "image/png": "png",
-  "image/jpeg": "jpg",
-  "image/webp": "webp",
-};
-
-/// 存下的照片一律叫 `<sha1 前 12 位>.<后缀>`；列目录时据此认自己存的东西。
-/// A stored photo is always `<12 hex of sha1>.<ext>`; the listing recognises its own that way.
-const IMAGE_NAME = /^[0-9a-f]{12}\.(png|jpg|jpeg|webp)$/;
-
-/// 清单最多回 100 条，够网页挑，不做分页。/ The listing answers at most 100 rows; no paging.
-const IMAGE_LIST_LIMIT = 100;
+/// 照片的二进制应答路径：原图、缩略图与大图（均 GET）。
+/// Binary photo response paths: original, thumb and view (all GET).
+const PHOTO_BINARY_PATH = /^\/api\/image\/[^/]+(?:\/(?:thumb|view))?$/;
 
 /// 书库的四条路由：上传 / 删除一本，列书库，把缺的书推给设备。
 /// The library's four routes: upload and delete one book, list the library, push what is missing.
@@ -243,13 +241,13 @@ const multipart = createRequire(import.meta.url)(
 export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   const app = Fastify({ bodyLimit: BODY_LIMIT_BYTES });
 
-  // 照片是二进制、可达 8 MiB，与 64 KiB 的 JSON 体上限不是一回事：插件按流解析并自带单文件上限，
-  // JSON 那一条继续按 64 KiB 拦。多余的文件段由路由自己读掉丢弃。
-  // A photo is binary and up to 8 MiB, nothing like the 64 KiB JSON cap: the plugin parses it as a
-  // stream with its own per-file limit, while JSON keeps the 64 KiB check. Surplus file parts are
-  // drained and dropped by the route itself.
+  // 照片是二进制、可达 50 MiB，与 64 KiB 的 JSON 体上限不是一回事：插件按流解析并自带单文件上限，
+  // JSON 那一条继续按 64 KiB 拦。单次最多 20 个文件，多余的文件段由路由自己读掉丢弃。
+  // A photo is binary and up to 50 MiB, nothing like the 64 KiB JSON cap: the plugin parses it as a
+  // stream with its own per-file limit, while JSON keeps the 64 KiB check. At most 20 files per
+  // request; surplus file parts are drained and dropped by the route itself.
   await app.register(multipart, {
-    limits: { fileSize: IMAGE_MAX_BYTES, files: 8, fields: 16, parts: 32 },
+    limits: { fileSize: PHOTO_MAX_BYTES, files: PHOTO_MAX_FILES, fields: 16, parts: 48 },
   });
 
   // 天气一小时一次；失败保留上次值。缓存必须活在 buildApp 作用域，不能每拍新建。
@@ -346,14 +344,15 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     scheduler.stop();
   });
 
-  // `/api` 的响应都是 JSON，统一在这里定内容类型，省得每条路由各写一遍。静态文件、PNG 预览与
-  // 设备画面代理自带正确的类型，在这里让路，否则 .css 会被标成 JSON。
+  // `/api` 的响应都是 JSON，统一在这里定内容类型，省得每条路由各写一遍。静态文件、PNG 预览、
+  // 设备画面代理与照片的二进制应答自带正确的类型，在这里让路，否则 .css 会被标成 JSON。
   // Every `/api` response is JSON, so the content type is set once here instead of per route.
-  // Static files, the PNG preview and the device-screen proxy carry their own type and are let
-  // through here, or a .css file would be labelled JSON.
+  // Static files, the PNG preview, the device-screen proxy and binary photo answers carry their
+  // own type and are let through here, or a .css file would be labelled JSON.
   app.addHook("onSend", async (request, reply, payload) => {
     const path = pathOf(request.url);
     if (!path.startsWith(API_PREFIX) || path === PREVIEW_PATH || path === DEVICE_SCREEN_PATH) return payload;
+    if (request.method === "GET" && PHOTO_BINARY_PATH.test(path)) return payload;
     reply.header("content-type", "application/json; charset=utf-8");
     return payload;
   });
@@ -389,11 +388,11 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
 
   app.post("/api/push", async () => scheduler.tick(true));
 
-  // 收一张照片：先解一次再落盘，解不开的字节永远进不了目录。文件名取内容的 sha1 前 12 位，
-  // 同一张图重复上传因此落在同一个名字上，第二次直接复用。
-  // Takes one photo: it is decoded first and only then written, so bytes no decoder accepts never
-  // reach the directory. The name is the sha1's first 12 characters, so re-uploading one photo lands
-  // on the same name and the second upload reuses the file.
+  // 收照片：可一次收多张（最多 20 个同名字段 `file`），每个文件独立嗅探/解码/落盘，一个失败不
+  // 影响其它。只收到一个文件时保持旧网页的响应形状；多个文件回 `results` 数组。
+  // Takes photos: one or more (up to 20 `file` parts), each sniffed, decoded and stored on its own,
+  // so one failure never affects the others. A single file keeps the old page's response shape; a
+  // batch answers with `results`.
   app.post(IMAGE_PATH, async (request, reply) => {
     if (!request.isMultipart()) {
       return reply
@@ -405,9 +404,10 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     try {
       upload = await readPhotoUpload(request.parts());
     } catch (error) {
-      // 超限是插件在流里抛的，与解码无关，先认它。
-      // An oversize part is thrown from inside the stream rather than by the decoder, so it goes first.
+      // 超限与文件数超限都是插件在流里抛的，先认它们。
+      // Oversize parts and the file-count limit are thrown from inside the stream, so they go first.
       if (isFileTooLarge(error)) return reply.code(413).send(tooLargeBody());
+      if (isFilesLimit(error)) return reply.code(422).send(tooManyBody());
       return reply.code(400).send({
         code: "multipart",
         message: `这个表单读不出来 / the form cannot be read: ${describe(error)}`,
@@ -415,56 +415,100 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     }
     if (!upload.ok) return reply.code(upload.status).send({ code: upload.code, message: upload.message });
 
-    // 落盘前先在内存里解一次：解不开的字节只回 422，一个字节都不写。
-    // Decoded once in memory before anything is written: bytes no decoder accepts answer 422 and
-    // not one byte reaches the disk.
-    try {
-      await photoToFrame(upload.bytes, { fit: upload.fit, rotate: upload.rotate });
-    } catch (error) {
-      if (error instanceof PhotoError) {
-        const tooLarge = error.code === "too_large";
-        return reply.code(tooLarge ? 413 : 422).send({ code: error.code, message: error.message });
+    type PhotoResult =
+      | { file: string; ok: true; id: string; bytes: number; width: number; height: number }
+      | { file: string; ok: false; status: number; code: string; message: string };
+    const results: PhotoResult[] = [];
+    for (const item of upload.files) {
+      // 结果的 file 用原名标识，没给原名就回字段名。
+      // The result's file identifies by original name, falling back to the field name.
+      const file = item.filename === "" ? item.fieldname : item.filename;
+      try {
+        const stored = await storePhoto(deps.configPath, item.bytes, { fit: upload.fit, rotate: upload.rotate });
+        results.push({ file, ok: true, id: stored.id, bytes: stored.bytes, width: CANVAS_WIDTH, height: CANVAS_HEIGHT });
+      } catch (error) {
+        if (error instanceof PhotoStoreError) {
+          results.push({ file, ok: false, status: error.status, code: error.code, message: error.message });
+        } else {
+          results.push({ file, ok: false, status: 500, code: "io", message: describe(error) });
+        }
       }
-      throw error;
     }
 
-    const id = `${createHash("sha1").update(upload.bytes).digest("hex").slice(0, 12)}.${upload.extension}`;
-    await mkdir(imagesDir(deps.configPath), { recursive: true });
-    try {
-      // wx：同名文件已存在就不再写，重复上传同一张图因此是幂等的。
-      // wx: an existing file is left alone, so re-uploading one photo is idempotent.
-      await writeFile(imagePath(deps.configPath, id), upload.bytes, { flag: "wx" });
-    } catch (error) {
-      if (!isAlreadyThere(error)) throw error;
+    // 旧网页只传一个文件：成功回 { id, bytes, width, height }，失败按错误状态回 code/message。
+    // The old page sends one file: success answers { id, bytes, width, height }, failure answers
+    // code/message with the error's status.
+    if (results.length === 1) {
+      const only = results[0]!;
+      if (only.ok) return { id: only.id, bytes: only.bytes, width: only.width, height: only.height };
+      return reply.code(only.status).send({ code: only.code, message: only.message });
     }
-    return { id, bytes: upload.bytes.length, width: CANVAS_WIDTH, height: CANVAS_HEIGHT };
+    return { results };
   });
 
-  // 已存照片的清单：只认 sha1 命名的那些，按修改时间倒序，最多 100 条。目录不存在是空表而非 500。
-  // The stored photos: only the sha1-named files, newest first, at most 100 rows. A missing
-  // directory is an empty list, not a 500.
-  app.get(IMAGES_PATH, async () => {
-    const dir = imagesDir(deps.configPath);
-    let names: string[];
+  // 已存照片的清单：按修改时间倒序、最多 1000 条。目录不存在是空表而非 500。
+  // The stored photos: newest first, at most 1000 rows. A missing directory is an empty list, not
+  // a 500.
+  app.get(IMAGES_PATH, async () => ({ images: await listPhotos(deps.configPath) }));
+
+  // 删一张照片；若删的正是当前内容源，就把 push.image 换成剩余里最新的一张（没有则 null），
+  // 写回配置并重建调度器。不是当前源就不动配置。
+  // Deletes one photo; when it is the current source, push.image moves to the newest remaining one
+  // (null when none is left), then the config is saved and the scheduler rebuilt. Otherwise the
+  // config is left alone.
+  app.delete(`${IMAGE_PATH}/:id`, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    let deleted: boolean;
     try {
-      names = await readdir(dir);
-    } catch {
-      return { images: [] };
+      deleted = await deletePhoto(deps.configPath, id);
+    } catch (error) {
+      if (error instanceof PhotoStoreError) return sendPhotoError(reply, error);
+      throw error;
     }
-    const images: { id: string; bytes: number; modified: number }[] = [];
-    for (const name of names) {
-      if (!IMAGE_NAME.test(name)) continue;
+    if (!deleted) {
+      return reply.code(404).send({ code: "not_found", message: `照片不存在 / no such photo: ${id}` });
+    }
+    let image = config.push.image;
+    if (image === id) {
+      const remaining = await listPhotos(deps.configPath);
+      image = remaining.length > 0 ? remaining[0]!.id : null;
+      const next: AppConfig = { ...config, push: { ...config.push, image } };
+      await saveConfig(deps.configPath, next);
+      rebuild(next);
+    }
+    return { deleted: id, image };
+  });
+
+  // 缩略图（最长边 320）与大图（最长边 1600）：统一 JPEG，可公开缓存 1 小时。
+  // The thumbnail (longest edge 320) and the view image (longest edge 1600): JPEG either way,
+  // publicly cacheable for an hour.
+  for (const [suffix, maxEdge] of [["thumb", 320], ["view", 1600]] as const) {
+    app.get(`${IMAGE_PATH}/:id/${suffix}`, async (request, reply) => {
+      const { id } = request.params as { id: string };
       try {
-        const info = await stat(join(dir, name));
-        if (!info.isFile()) continue;
-        images.push({ id: name, bytes: info.size, modified: Math.round(info.mtimeMs) });
-      } catch {
-        // 正好被删掉：跳过这一条。/ Removed in between: skip this row.
-        continue;
+        const jpeg = await photoPreview(deps.configPath, id, maxEdge);
+        return reply
+          .header("cache-control", "public, max-age=3600")
+          .type("image/jpeg")
+          .send(jpeg);
+      } catch (error) {
+        if (error instanceof PhotoStoreError) return sendPhotoError(reply, error);
+        throw error;
       }
+    });
+  }
+
+  // 原图字节：类型按存盘扩展名给。/ The original bytes, typed by the stored extension.
+  app.get(`${IMAGE_PATH}/:id`, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    try {
+      const bytes = await readPhoto(deps.configPath, id);
+      const extension = id.slice(id.lastIndexOf(".") + 1);
+      return reply.type(PHOTO_MIME[extension] ?? "application/octet-stream").send(bytes);
+    } catch (error) {
+      if (error instanceof PhotoStoreError) return sendPhotoError(reply, error);
+      throw error;
     }
-    images.sort((left, right) => right.modified - left.modified);
-    return { images: images.slice(0, IMAGE_LIST_LIMIT) };
   });
 
   // 预览图：服务端渲染出来的那一帧，给人看。灰阶是默认；`mono=1` 按设备阈值压成黑白再展开。
@@ -853,12 +897,6 @@ function rotateCw(
 
 /* ---- 照片 / Photos ---- */
 
-// 照片目录跟着配置文件走：`data/config.json` 的照片在 `data/images/`。
-// The photo directory follows the config file: `data/config.json` keeps its photos in `data/images/`.
-function imagesDir(configPath: string): string {
-  return join(dirname(configPath), "images");
-}
-
 // 文件名先过 basename 再拼，`../` 这类名字走不出目录。
 // The name goes through basename before it is joined, so a `../` name cannot leave the directory.
 function imagePath(configPath: string, name: string): string {
@@ -887,35 +925,54 @@ function isFileTooLarge(error: unknown): boolean {
   );
 }
 
-function isAlreadyThere(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "EEXIST";
+// 插件把「文件数超过 files 上限」报成这个错误码，由路由折成 422 too_many。
+// The plugin reports exceeding the `files` limit with this code; the route folds it into 422 too_many.
+function isFilesLimit(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "FST_FILES_LIMIT";
 }
 
 function tooLargeBody(): { code: string; message: string } {
   return {
     code: "too_large",
-    message: `照片上限 ${IMAGE_MAX_BYTES} 字节 / photos are capped at ${IMAGE_MAX_BYTES} bytes`,
+    message: `照片上限 ${PHOTO_MAX_BYTES} 字节 / photos are capped at ${PHOTO_MAX_BYTES} bytes`,
   };
+}
+
+function tooManyBody(): { code: string; message: string } {
+  return {
+    code: "too_many",
+    message: `一次最多上传 ${PHOTO_MAX_FILES} 个文件 / at most ${PHOTO_MAX_FILES} files per upload`,
+  };
+}
+
+// 照片库错误 → 统一 JSON 错误应答。/ Photo store error to the uniform JSON error answer.
+function sendPhotoError(reply: FastifyReply, error: PhotoStoreError): FastifyReply {
+  return reply.code(error.status).send({ code: error.code, message: error.message });
 }
 
 /// 一组 multipart 段的读入结局。/ What reading one set of multipart parts concludes.
 type MultipartParts = ReturnType<FastifyRequest["parts"]>;
 
-/// 收下的照片与选项，或该回给调用方的失败。
-/// The photo and options that were accepted, or the failure the caller should answer with.
+/// 收下的一批照片与共用选项，或该回给调用方的失败。
+/// A batch of accepted photos with shared options, or the failure the caller should answer with.
 type PhotoUpload =
-  | { ok: true; bytes: Buffer; extension: string; fit: PhotoFit; rotate: 0 | 90 | 180 | 270 }
+  | {
+      ok: true;
+      files: { fieldname: string; filename: string; bytes: Buffer }[];
+      fit: PhotoFit;
+      rotate: 0 | 90 | 180 | 270;
+    }
   | { ok: false; status: number; code: string; message: string };
 
-// 读一整组 multipart 段：`fit` / `rotate` 在文件前后都算，多出来的文件读掉丢弃。每段都读到尾 ——
-// 提前 return 会让请求流悬着，连接收不了尾。
-// Reads the whole set of multipart parts: `fit` and `rotate` count on either side of the file, and a
-// surplus file is drained and dropped. Every part is read to its end — returning early leaves the
-// request stream hanging and the connection never finishes.
+// 读一整组 multipart 段：收集全部名为 `file` 的文件段（最多 20 个），`fit` / `rotate` 在文件前后
+// 都算；剩下的文件读掉丢弃。每段都读到尾 —— 提前 return 会让请求流悬着，连接收不了尾。
+// Reads the whole set of multipart parts: collects every file part named `file` (up to 20) and
+// `fit` / `rotate` count on either side of the files; surplus files are drained and dropped. Every
+// part is read to its end — returning early leaves the request stream hanging and the connection
+// never finishes.
 async function readPhotoUpload(parts: MultipartParts): Promise<PhotoUpload> {
   let failure: { status: number; code: string; message: string } | null = null;
-  let bytes: Buffer | null = null;
-  let extension = "";
+  const files: { fieldname: string; filename: string; bytes: Buffer }[] = [];
   let fit: PhotoFit = "contain";
   let rotate: 0 | 90 | 180 | 270 = 0;
 
@@ -945,31 +1002,27 @@ async function readPhotoUpload(parts: MultipartParts): Promise<PhotoUpload> {
       continue;
     }
 
-    // 文件段：只收第一个叫作 `file` 的，其余读掉丢弃。
-    // A file part: only the first one named `file` is taken; the rest are drained and dropped.
-    if (bytes !== null || failure !== null || part.fieldname !== IMAGE_FIELD) {
+    // 文件段：只收字段名是 `file` 的，超出 20 个回 422 too_many；其余读掉丢弃。
+    // A file part: only those named `file` are taken, more than 20 answers 422 too_many; the rest
+    // are drained and dropped.
+    if (failure !== null || part.fieldname !== IMAGE_FIELD) {
       await drainPart(part.file);
       continue;
     }
-    const partExtension = IMAGE_EXTENSIONS[part.mimetype];
-    if (partExtension === undefined) {
-      failure = {
-        status: 415,
-        code: "type",
-        message: `只收 PNG / JPEG / WebP，收到 ${part.mimetype || "空"} / only PNG, JPEG and WebP, got ${part.mimetype || "none"}`,
-      };
+    if (files.length >= PHOTO_MAX_FILES) {
+      failure = { ...tooManyBody(), status: 422 };
       await drainPart(part.file);
       continue;
     }
-    bytes = await part.toBuffer();
-    extension = partExtension;
+    const bytes = await part.toBuffer();
+    files.push({ fieldname: part.fieldname, filename: part.filename, bytes });
   }
 
   if (failure !== null) return { ok: false, ...failure };
-  if (bytes === null) {
+  if (files.length === 0) {
     return { ok: false, status: 400, code: "file", message: `缺少文件字段 ${IMAGE_FIELD} / missing the ${IMAGE_FIELD} field` };
   }
-  return { ok: true, bytes, extension, fit, rotate };
+  return { ok: true, files, fit, rotate };
 }
 
 // 读空一个不用的文件段：不做这一步，剩下的请求体没人读，连接就收不了尾。

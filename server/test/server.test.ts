@@ -15,7 +15,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -26,6 +26,7 @@ import { createCanvas, loadImage } from "@napi-rs/canvas";
 import type { FastifyInstance } from "fastify";
 
 import { loadConfig, parseConfig } from "../src/app/config.js";
+import { PHOTO_MAX_BYTES, PhotoStoreError, storePhoto } from "../src/app/photo_store.js";
 import { buildClockSnapshot } from "../src/app/scheduler.js";
 import { planFromSnapshot } from "../src/app/taskplan.js";
 import { renderClockPreviewFrame } from "../src/render/clock_preview.js";
@@ -73,16 +74,27 @@ function basicHeader(user: string, password: string): string {
   return `Basic ${Buffer.from(`${user}:${password}`, "utf8").toString("base64")}`;
 }
 
-/// 现画一张 PNG：仓库里不放测试图片。
-/// Paints a PNG on the spot: no test image sits in the repo.
-function samplePng(width = 240, height = 320): Buffer {
+/// 现画一张 PNG（可指定内块颜色）：仓库里不放测试图片。
+/// Paints a PNG (with an optional inner colour): no test image sits in the repo.
+function samplePng(width = 240, height = 320, fill = "#2a3b8f"): Buffer {
+  const canvas = createCanvas(width, height);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, width, height);
+  context.fillStyle = fill;
+  context.fillRect(10, 10, width - 20, height - 20);
+  return canvas.toBuffer("image/png");
+}
+
+/// 现画一张 JPEG。/ Paints a JPEG on the spot.
+function sampleJpeg(width = 240, height = 320): Buffer {
   const canvas = createCanvas(width, height);
   const context = canvas.getContext("2d");
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, width, height);
   context.fillStyle = "#2a3b8f";
   context.fillRect(10, 10, width - 20, height - 20);
-  return canvas.toBuffer("image/png");
+  return canvas.toBuffer("image/jpeg", 80);
 }
 
 /// multipart 的一段：字段或文件。/ One multipart part: a field or a file.
@@ -560,6 +572,7 @@ test("POST /api/image：合法 PNG 200，id 存在，文件真的在 data/images
     assert.equal(answer.width, 684);
     assert.equal(answer.height, 1216);
     assert.ok(answer.bytes > 100, `只有 ${answer.bytes} 字节 / too small`);
+    assert.deepEqual(Object.keys(answer).sort(), ["bytes", "height", "id", "width"]);
 
     // 落盘检查：目录与文件都真的在，字节数与应答一致。
     // The write check: directory and file both exist and the size matches the answer.
@@ -589,44 +602,55 @@ test("POST /api/image：同一张图再传一次回到同一个 id，目录里�
   });
 });
 
-test("POST /api/image：application/octet-stream 415；声明 image/png 的垃圾字节 422 且不落盘", async () => {
+test("POST /api/image：按内容嗅探，非图片字节 415 type 且不落盘；PNG 字节配 octet-stream 成功", async () => {
   await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
-    const wrongType = multipartPayload([
-      { name: "file", filename: "photo.bin", type: "application/octet-stream", value: samplePng() },
-    ]);
-    const refused = await app.inject({
-      method: "POST",
-      url: "/api/image",
-      headers: wrongType.headers,
-      payload: wrongType.payload,
-    });
-    assert.equal(refused.statusCode, 415);
-    assert.equal((refused.json() as { code: string }).code, "type");
-
     const garbage = multipartPayload([
       { name: "file", filename: "photo.png", type: "image/png", value: Buffer.from("not an image at all", "utf8") },
     ]);
-    const undecodable = await app.inject({
+    const refused = await app.inject({
       method: "POST",
       url: "/api/image",
       headers: garbage.headers,
       payload: garbage.payload,
     });
-    assert.equal(undecodable.statusCode, 422);
-    assert.equal((undecodable.json() as { code: string }).code, "decode");
-
-    // 解不开就一个字节都不写：目录要么不存在，要么还是空的。
-    // Not one byte is written: the directory is either missing or still empty.
+    assert.equal(refused.statusCode, 415);
+    assert.equal((refused.json() as { code: string }).code, "type");
     await assert.rejects(stat(imagesDirOf(configPath)));
-    const listing = await app.inject({ method: "GET", url: "/api/images" });
-    assert.deepEqual(listing.json(), { images: [] });
+
+    const sniffed = multipartPayload([
+      { name: "file", filename: "photo.bin", type: "application/octet-stream", value: samplePng() },
+    ]);
+    const accepted = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: sniffed.headers,
+      payload: sniffed.payload,
+    });
+    assert.equal(accepted.statusCode, 200);
+    assert.match((accepted.json() as { id: string }).id, /^[0-9a-f]{12}\.png$/);
   });
 });
 
-test("POST /api/image：超过 8 MiB → 413", async () => {
+test("POST /api/image：PNG 魔数但内容解不开 → 422 decode 且不落盘", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const corrupt = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("broken", "utf8")]);
+    const upload = multipartPayload([{ name: "file", filename: "bad.png", type: "image/png", value: corrupt }]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(response.statusCode, 422);
+    assert.equal((response.json() as { code: string }).code, "decode");
+    await assert.rejects(stat(imagesDirOf(configPath)));
+  });
+});
+
+test("POST /api/image：超过 50 MiB → 413", async () => {
   await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
     const oversize = multipartPayload([
-      { name: "file", filename: "huge.png", type: "image/png", value: Buffer.alloc(9 * 1024 * 1024, 0x41) },
+      { name: "file", filename: "huge.png", type: "image/png", value: Buffer.alloc(PHOTO_MAX_BYTES + 1, 0x41) },
     ]);
     const response = await app.inject({
       method: "POST",
@@ -655,6 +679,26 @@ test("GET /api/images：目录不存在时空数组，传一张后有一条", as
     assert.equal(body.images[0]!.id, id);
     assert.equal(typeof body.images[0]!.bytes, "number");
     assert.equal(typeof body.images[0]!.modified, "number");
+  });
+});
+
+test("GET /api/images：超过旧 100 条上限，返回全部且最多 1000 条", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const dir = imagesDirOf(configPath);
+    await mkdir(dir, { recursive: true });
+    const written: string[] = [];
+    for (let index = 0; index < 1005; index += 1) {
+      const id = `${index.toString(16).padStart(12, "0")}.png`;
+      written.push(id);
+      await writeFile(join(dir, id), Buffer.from("x"));
+    }
+    const listing = await app.inject({ method: "GET", url: "/api/images" });
+    assert.equal(listing.statusCode, 200);
+    const images = (listing.json() as { images: { id: string }[] }).images;
+    assert.equal(images.length, 1000);
+    assert.equal(new Set(images.map((row) => row.id)).size, 1000);
+    const known = new Set(written);
+    for (const row of images) assert.equal(known.has(row.id), true);
   });
 });
 
@@ -726,7 +770,7 @@ test("上传照片但内容源仍是默认 clock：预览是横版时钟，不�
   });
 });
 
-test("照片两条路由也在口令后面：设了口令后不带 Basic 一律 401", async () => {
+test("照片路由都在口令后面：设了口令后不带 Basic 一律 401", async () => {
   await withApp({ auth: WITH_PASSWORD }, async ({ app }) => {
     const listing = await app.inject({ method: "GET", url: "/api/images" });
     assert.equal(listing.statusCode, 401);
@@ -739,6 +783,11 @@ test("照片两条路由也在口令后面：设了口令后不带 Basic 一律 
       payload: upload.payload,
     });
     assert.equal(refused.statusCode, 401);
+
+    const thumbRefused = await app.inject({ method: "GET", url: "/api/image/0123456789ab.png/thumb" });
+    assert.equal(thumbRefused.statusCode, 401);
+    const deleteRefused = await app.inject({ method: "DELETE", url: "/api/image/0123456789ab.png" });
+    assert.equal(deleteRefused.statusCode, 401);
 
     const allowed = await app.inject({
       method: "GET",
@@ -768,6 +817,247 @@ test("POST /api/image：fit / rotate 写在文件之后也认，且真的改变�
     assert.equal(response.statusCode, 200);
     assert.match((response.json() as { id: string }).id, /^[0-9a-f]{12}\.png$/);
   });
+});
+
+test("POST /api/image：多文件一次传 2 张得到 results 两条 ok", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const upload = multipartPayload([
+      { name: "file", filename: "a.png", type: "image/png", value: samplePng(240, 320, "#2a3b8f") },
+      { name: "file", filename: "b.png", type: "image/png", value: samplePng(240, 320, "#b83b2a") },
+    ]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(response.statusCode, 200);
+    const body = response.json() as {
+      results: { file: string; ok: boolean; id: string; bytes: number; width: number; height: number }[];
+    };
+    assert.equal(body.results.length, 2);
+    assert.deepEqual(
+      body.results.map((row) => [row.file, row.ok, row.width, row.height]),
+      [
+        ["a.png", true, 684, 1216],
+        ["b.png", true, 684, 1216],
+      ],
+    );
+    assert.match(body.results[0]!.id, /^[0-9a-f]{12}\.png$/);
+    assert.match(body.results[1]!.id, /^[0-9a-f]{12}\.png$/);
+    assert.notEqual(body.results[0]!.id, body.results[1]!.id);
+  });
+});
+
+test("POST /api/image：多文件里一个坏字节不影响另一张，200 且一 ok 一失败", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const upload = multipartPayload([
+      { name: "file", filename: "good.png", type: "image/png", value: samplePng() },
+      { name: "file", filename: "bad.txt", type: "text/plain", value: Buffer.from("nope", "utf8") },
+    ]);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(response.statusCode, 200);
+    const body = response.json() as {
+      results: (
+        | { file: string; ok: true; id: string; bytes: number; width: number; height: number }
+        | { file: string; ok: false; status: number; code: string; message: string }
+      )[];
+    };
+    assert.equal(body.results.length, 2);
+    assert.equal(body.results[0]!.file, "good.png");
+    assert.equal(body.results[0]!.ok, true);
+    assert.equal(body.results[1]!.file, "bad.txt");
+    assert.equal(body.results[1]!.ok, false);
+    const failed = body.results[1] as { status: number; code: string; message: string };
+    assert.equal(failed.status, 415);
+    assert.equal(failed.code, "type");
+    assert.equal(typeof failed.message, "string");
+  });
+});
+
+test("POST /api/image：超过 20 个文件 → 422 too_many", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const png = samplePng();
+    const parts = Array.from({ length: 21 }, (_, index) => ({
+      name: "file",
+      filename: `photo-${index}.png`,
+      type: "image/png",
+      value: png,
+    }));
+    const upload = multipartPayload(parts);
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(response.statusCode, 422);
+    assert.equal((response.json() as { code: string }).code, "too_many");
+  });
+});
+
+test("POST /api/image：JPEG 嗅探为 jpg，原图 Content-Type 是 image/jpeg", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const jpeg = sampleJpeg();
+    const upload = multipartPayload([
+      { name: "file", filename: "photo.bin", type: "application/octet-stream", value: jpeg },
+    ]);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(created.statusCode, 200);
+    const id = (created.json() as { id: string }).id;
+    assert.match(id, /^[0-9a-f]{12}\.jpg$/);
+
+    const original = await app.inject({ method: "GET", url: `/api/image/${id}` });
+    assert.equal(original.statusCode, 200);
+    assert.match(String(original.headers["content-type"]), /^image\/jpeg/);
+    assert.ok(original.rawPayload.equals(jpeg));
+  });
+});
+
+test("DELETE /api/image/:id：删除成功文件消失，不存在 404 not_found", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const upload = pngUpload();
+    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+    const id = (created.json() as { id: string }).id;
+
+    const removed = await app.inject({ method: "DELETE", url: `/api/image/${id}` });
+    assert.equal(removed.statusCode, 200);
+    assert.deepEqual(removed.json(), { deleted: id, image: null });
+    await assert.rejects(stat(join(imagesDirOf(configPath), id)));
+
+    const again = await app.inject({ method: "DELETE", url: `/api/image/${id}` });
+    assert.equal(again.statusCode, 404);
+    assert.equal((again.json() as { code: string }).code, "not_found");
+  });
+});
+
+test("DELETE /api/image/:id：删当前源自动换最新剩余，删最后一张变 null", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
+    const firstUpload = multipartPayload([
+      { name: "file", filename: "a.png", type: "image/png", value: samplePng(240, 320, "#2a3b8f") },
+    ]);
+    const first = await app.inject({ method: "POST", url: "/api/image", headers: firstUpload.headers, payload: firstUpload.payload });
+    const firstId = (first.json() as { id: string }).id;
+    const secondUpload = multipartPayload([
+      { name: "file", filename: "b.png", type: "image/png", value: samplePng(240, 320, "#b83b2a") },
+    ]);
+    const second = await app.inject({ method: "POST", url: "/api/image", headers: secondUpload.headers, payload: secondUpload.payload });
+    const secondId = (second.json() as { id: string }).id;
+
+    // 明确让 second 的修改时间更新。/ Make the second photo clearly the newest.
+    const nowSec = Date.now() / 1000;
+    await utimes(join(imagesDirOf(configPath), firstId), nowSec - 100, nowSec - 100);
+    await utimes(join(imagesDirOf(configPath), secondId), nowSec, nowSec);
+
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(imageConfigBody(firstId)),
+    });
+    assert.equal(saved.statusCode, 200);
+
+    const removedFirst = await app.inject({ method: "DELETE", url: `/api/image/${firstId}` });
+    assert.equal(removedFirst.statusCode, 200);
+    assert.deepEqual(removedFirst.json(), { deleted: firstId, image: secondId });
+    const configAfter = await app.inject({ method: "GET", url: "/api/config" });
+    assert.equal((configAfter.json() as { push: { image: string | null } }).push.image, secondId);
+
+    const removedLast = await app.inject({ method: "DELETE", url: `/api/image/${secondId}` });
+    assert.equal(removedLast.statusCode, 200);
+    assert.deepEqual(removedLast.json(), { deleted: secondId, image: null });
+    const configLast = await app.inject({ method: "GET", url: "/api/config" });
+    assert.equal((configLast.json() as { push: { image: string | null } }).push.image, null);
+  });
+});
+
+test("GET /api/image/:id 原图类型正确，thumb 与 view 都是 JPEG 且缩略图小于大图", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const pixels = samplePng(1200, 1600);
+    const upload = multipartPayload([{ name: "file", filename: "big.png", type: "image/png", value: pixels }]);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    assert.equal(created.statusCode, 200);
+    const id = (created.json() as { id: string }).id;
+
+    const original = await app.inject({ method: "GET", url: `/api/image/${id}` });
+    assert.equal(original.statusCode, 200);
+    assert.match(String(original.headers["content-type"]), /^image\/png/);
+    assert.ok(original.rawPayload.equals(pixels));
+
+    const thumb = await app.inject({ method: "GET", url: `/api/image/${id}/thumb` });
+    assert.equal(thumb.statusCode, 200);
+    assert.match(String(thumb.headers["content-type"]), /^image\/jpeg/);
+    assert.equal(thumb.headers["cache-control"], "public, max-age=3600");
+    assert.deepEqual([...thumb.rawPayload.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    const thumbImage = await loadImage(thumb.rawPayload);
+    assert.equal(Math.max(thumbImage.width, thumbImage.height), 320);
+
+    const view = await app.inject({ method: "GET", url: `/api/image/${id}/view` });
+    assert.equal(view.statusCode, 200);
+    assert.match(String(view.headers["content-type"]), /^image\/jpeg/);
+    assert.equal(view.headers["cache-control"], "public, max-age=3600");
+    assert.deepEqual([...view.rawPayload.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    const viewImage = await loadImage(view.rawPayload);
+    assert.equal(Math.max(viewImage.width, viewImage.height), 1600);
+    assert.ok(thumb.rawPayload.length < view.rawPayload.length, "缩略图应小于大图 / thumbnail should be smaller than view");
+  });
+});
+
+test("照片按 id 取/删/预览：非法 id 400，合法但不存在的 id 404", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const bad = await app.inject({ method: "GET", url: "/api/image/zzz.png" });
+    assert.equal(bad.statusCode, 400);
+    assert.equal((bad.json() as { code: string }).code, "id");
+
+    const traversal = await app.inject({ method: "GET", url: "/api/image/..%2Fx/thumb" });
+    assert.equal(traversal.statusCode, 400);
+    assert.equal((traversal.json() as { code: string }).code, "id");
+
+    const missing = await app.inject({ method: "GET", url: "/api/image/0123456789ab.png" });
+    assert.equal(missing.statusCode, 404);
+    assert.equal((missing.json() as { code: string }).code, "not_found");
+
+    const deleteBad = await app.inject({ method: "DELETE", url: "/api/image/zzz.png" });
+    assert.equal(deleteBad.statusCode, 400);
+    assert.equal((deleteBad.json() as { code: string }).code, "id");
+
+    const viewBad = await app.inject({ method: "GET", url: "/api/image/zzz.png/view" });
+    assert.equal(viewBad.statusCode, 400);
+    assert.equal((viewBad.json() as { code: string }).code, "id");
+  });
+});
+
+test("storePhoto：假 HEIC 只过嗅探不过解码 → 422 decode 且不落盘", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "readpico-photo-store-"));
+  const configPath = join(dir, "data", "config.json");
+  try {
+    const fakeHeic = Buffer.alloc(64, 0);
+    fakeHeic.write("ftyp", 4, "ascii");
+    fakeHeic.write("heic", 8, "ascii");
+    await assert.rejects(
+      storePhoto(configPath, fakeHeic),
+      (error: unknown) =>
+        error instanceof PhotoStoreError && error.code === "decode" && error.status === 422,
+    );
+    await assert.rejects(stat(imagesDirOf(configPath)));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 /* ---- 书库 / Books ---- */

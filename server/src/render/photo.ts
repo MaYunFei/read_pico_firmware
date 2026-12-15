@@ -227,6 +227,57 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
   return readGray(ctx, targetWidth, targetHeight);
 }
 
+/// 把任意支持的图片缩成最长边不超过 `maxEdge` 的 JPEG 预览（白底、不裁切、不放大）。
+/// Scales any supported image down to a JPEG preview whose longest edge fits `maxEdge`
+/// (white ground, no cropping, no upscaling).
+export async function imageToJpegPreview(bytes: Uint8Array, maxEdge: number): Promise<Buffer> {
+  if (!Number.isInteger(maxEdge) || maxEdge <= 0) {
+    throw new PhotoError(
+      "decode",
+      `maxEdge 必须是正整数，收到 ${String(maxEdge)} / maxEdge must be a positive integer, got ${String(maxEdge)}`,
+    );
+  }
+  if (bytes.length === 0) {
+    throw new PhotoError("empty", "图片字节为空 / image bytes are empty");
+  }
+
+  // HEIC 先转成 JPEG 字节；其它格式原样交给 loadImage。
+  // HEIC is transcoded to JPEG bytes first; other formats go to loadImage as they are.
+  const source = sniffImageFormat(bytes) === "heic" ? await heicToJpeg(bytes) : bytes;
+  let image: Awaited<ReturnType<typeof loadImage>>;
+  try {
+    image = await loadImage(source);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new PhotoError("decode", `图片解码失败 / image decode failed: ${message}`);
+  }
+  const sourceWidth = image.width;
+  const sourceHeight = image.height;
+  if (!(sourceWidth > 0) || !(sourceHeight > 0)) {
+    throw new PhotoError(
+      "decode",
+      `图片尺寸无效 ${sourceWidth}x${sourceHeight} / invalid image size ${sourceWidth}x${sourceHeight}`,
+    );
+  }
+
+  // 最长边超过 maxEdge 才缩，否则保持原尺寸；白底、不裁切。
+  // Only shrink when the longest edge exceeds maxEdge; otherwise keep the size, on white, uncropped.
+  const scale = Math.min(1, maxEdge / Math.max(sourceWidth, sourceHeight));
+  const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
+  const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
+  try {
+    const canvas = createCanvas(targetWidth, targetHeight);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = WHITE;
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(image, 0, 0, targetWidth, targetHeight);
+    return canvas.toBuffer("image/jpeg", 80);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new PhotoError("decode", `JPEG 预览生成失败 / JPEG preview failed: ${message}`);
+  }
+}
+
 // 设备只认 16 级灰；量化到 17 的倍数，让服务端预览与设备显示完全一致。
 // The device takes 16 levels only; quantising onto multiples of 17 makes the server preview and
 // the device show exactly the same image.
