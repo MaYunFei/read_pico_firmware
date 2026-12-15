@@ -204,9 +204,9 @@ static int64_t eco_threshold_ms(void) {
 // 与客户端时间相差超过它才写 RTC；每分钟一写没有意义。
 // Only write the RTC when the client's time is off by more than this; a per-minute write is noise.
 #define CLOCK_SYNC_TOLERANCE_SEC 5
-// 时钟文字的字重，与配套端同一个轴值。
-// Weight of the clock text, the same axis value the companion asks for.
-#define CLOCK_TEXT_WEIGHT 700
+// 预览（Skia）按 700 渲染的时钟比设备 stb 700 更粗，设备用 800 贴近预览，仍在可变字体 wght 轴内。
+// Skia at wght 700 renders a heavier clock than stb at 700; the device uses 800 to match, still within the variable wght axis.
+#define CLOCK_TEXT_WEIGHT 800
 // 日期行的灰度：服务器用 shade(0.38)，换算到 4bpp 是 6（0 黑 / 15 白）。
 // The date row's grey: the server paints shade(0.38), which is 6 in 4bpp (0 black, 15 white).
 #define CLOCK_DATE_SHADE 6
