@@ -74,6 +74,7 @@ async function withApp(run: (app: FastifyInstance) => Promise<void>): Promise<vo
   const app = await buildApp({
     configPath: join(directory, "dashboard.json"),
     auth: { password: PASSWORD, trustLocalhost: false, trustLan: false },
+    weather: async () => null,
   });
   try {
     await run(app);
@@ -321,31 +322,27 @@ test("GET /api/preview.png 未带口令 → 401；带正确 Basic → 200 且是
   });
 });
 
-test("GET /api/preview.png?page=2 越界与 page=-1 不合法都报 page", async () => {
+test("GET /api/preview.png：默认 clock 源忽略 page 参数，page=2 与 page=-1 仍 200 横版", async () => {
   await withApp(async (app) => {
-    // 缺省看板是空 blocks，正好 1 页：第 2 页一定越界。
-    // The default dashboard has empty blocks and paints exactly one page, so page 2 is out of range.
-    const outOfRange = await app.inject({
-      method: "GET",
-      url: "/api/preview.png?page=2",
-      remoteAddress: REMOTE_ADDRESS,
-      headers: { authorization: basicAuth(PASSWORD) },
-    });
-    assert.equal(outOfRange.statusCode, 400);
-    assert.equal((outOfRange.json() as { code: string }).code, "page");
-
-    const negative = await app.inject({
-      method: "GET",
-      url: "/api/preview.png?page=-1",
-      remoteAddress: REMOTE_ADDRESS,
-      headers: { authorization: basicAuth(PASSWORD) },
-    });
-    assert.equal(negative.statusCode, 400);
-    assert.equal((negative.json() as { code: string }).code, "page");
+    // 横版时钟只有一个页面，page 不参与：越界或负值都直接忽略。
+    // The landscape clock has one page and page plays no part, so out-of-range and negative values
+    // are ignored.
+    for (const page of ["2", "-1"]) {
+      const response = await app.inject({
+        method: "GET",
+        url: `/api/preview.png?page=${page}`,
+        remoteAddress: REMOTE_ADDRESS,
+        headers: { authorization: basicAuth(PASSWORD) },
+      });
+      assert.equal(response.statusCode, 200);
+      assert.match(String(response.headers["content-type"]), /image\/png/);
+      assert.equal(response.rawPayload.readUInt32BE(16), 1216);
+      assert.equal(response.rawPayload.readUInt32BE(20), 684);
+    }
   });
 });
 
-test("GET /api/preview.png?mono=1 回黑白 PNG", async () => {
+test("GET /api/preview.png?mono=1 在默认 clock 源下仍 200 PNG（横版）", async () => {
   await withApp(async (app) => {
     const response = await app.inject({
       method: "GET",
@@ -357,6 +354,8 @@ test("GET /api/preview.png?mono=1 回黑白 PNG", async () => {
     assert.equal(response.statusCode, 200);
     assert.match(String(response.headers["content-type"]), /image\/png/);
     assert.deepEqual([...response.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    assert.equal(response.rawPayload.readUInt32BE(16), 1216);
+    assert.equal(response.rawPayload.readUInt32BE(20), 684);
     assert.ok(response.rawPayload.length > 1000, `PNG 只有 ${response.rawPayload.length} 字节 / too small`);
   });
 });

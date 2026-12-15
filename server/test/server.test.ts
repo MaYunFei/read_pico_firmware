@@ -27,7 +27,7 @@ import type { FastifyInstance } from "fastify";
 
 import { loadConfig, parseConfig } from "../src/app/config.js";
 import { buildClockSnapshot } from "../src/app/scheduler.js";
-import { todayPlan } from "../src/render/clock.js";
+import { planFromSnapshot } from "../src/app/taskplan.js";
 import { renderClockPreviewFrame } from "../src/render/clock_preview.js";
 import { almanacFor, almanacSegments } from "../src/render/lunar.js";
 import { quoteOfDay } from "../src/render/quotes.js";
@@ -316,10 +316,10 @@ test("首次启动落一份缺省配置：GET /api/config 能直接读到 snake_
     await access(configPath);
     const response = await app.inject({ method: "GET", url: "/api/config" });
     assert.equal(response.statusCode, 200);
-    const body = response.json() as { device: { host: string }; push: { intervalMs: number }; dashboard: { font_size: string } };
+    const body = response.json() as { device: { host: string }; push: { intervalMs: number; source: string } };
     assert.equal(body.device.host, "127.0.0.1");
     assert.equal(body.push.intervalMs, 300000);
-    assert.equal(body.dashboard.font_size, "standard");
+    assert.equal(body.push.source, "clock");
   });
 });
 
@@ -347,40 +347,11 @@ test("PUT /api/config 合法：200、已落盘，重新 loadConfig 读回相等"
       payload: JSON.stringify(payload),
     });
     assert.equal(response.statusCode, 200);
-    // 应答是盘上那份 JSON（snake_case），不是内存模型；模型再读回应与它相等。
-    // The answer is the JSON on disk (snake_case), not the model; reading it back must match the model.
-    assert.equal((response.json() as { dashboard: { font_size: string } }).dashboard.font_size, "standard");
+    // 应答是盘上那份 JSON，不是内存模型；模型再读回应与它相等，默认 source 是 clock。
+    // The answer is the JSON on disk, not the model; reading it back must match the model, and
+    // the default source is clock.
+    assert.equal((response.json() as { push: { source: string } }).push.source, "clock");
     assert.deepEqual(await loadConfig(configPath), parseConfig(payload));
-  });
-});
-
-test("PUT /api/dashboard：合法则只换 dashboard 段，非法 JSON 形状 400", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app, configPath }) => {
-    const before = await loadConfig(configPath);
-
-    const bad = await app.inject({
-      method: "PUT",
-      url: "/api/dashboard",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify({ title: 5 }),
-    });
-    assert.equal(bad.statusCode, 400);
-    assert.equal((bad.json() as { code: string }).code, "title");
-
-    // 设备段必须原地不动：网页编辑器不该顺手改掉地址。
-    // The device section must stay untouched: a web editor never rewrites the address.
-    const good = await app.inject({
-      method: "PUT",
-      url: "/api/dashboard",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify({ title: "本周", font_size: "large", blocks: [] }),
-    });
-    assert.equal(good.statusCode, 200);
-    const after = await loadConfig(configPath);
-    assert.deepEqual(after.device, before.device);
-    assert.deepEqual(after.push, before.push);
-    assert.equal(after.dashboard.title, "本周");
-    assert.equal(after.dashboard.fontSize, "large");
   });
 });
 
@@ -738,20 +709,20 @@ test("push.image 带 ../ 走不出图片目录：预览 500 且 code 是 image",
   });
 });
 
-test("上传照片但内容源仍是看板：预览还是看板，不是照片", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+test("上传照片但内容源仍是默认 clock：预览是横版时钟，不是照片", async () => {
+  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
     const upload = pngUpload();
     const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
     assert.equal(created.statusCode, 200);
 
     const config = await app.inject({ method: "GET", url: "/api/config" });
-    assert.equal((config.json() as { push: { source: string } }).push.source, "dashboard");
+    assert.equal((config.json() as { push: { source: string } }).push.source, "clock");
 
-    // 看板缺省是空 blocks，正好 1 页；照片那张不是看板排出来的样子，用页码越界区分开。
-    // The default dashboard paints exactly one page, so asking for page 2 tells the two apart.
+    // 默认源是横版时钟：page 参数被忽略，仍是 1216×684 的时钟预览。
+    // The default source is the landscape clock: page is ignored and the preview stays 1216x684.
     const preview = await app.inject({ method: "GET", url: "/api/preview.png?page=2" });
-    assert.equal(preview.statusCode, 400);
-    assert.equal((preview.json() as { code: string }).code, "page");
+    assert.equal(preview.statusCode, 200);
+    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
   });
 });
 
@@ -1240,15 +1211,14 @@ test("POST /api/books/sync：一次最多 10 本，剩下的报 remaining，下�
 
 /* ---- 横版时钟看板的预览 / Clock-board preview ---- */
 
-// 内容源换成 clock 的一份配置：其余段与 configBody 相同，clock 段走缺省（保定·徐水、按日轮换）。
-// A config whose content source is clock: the other sections match configBody and the clock section
-// keeps its defaults (保定·徐水, the rotating quote).
-function clockConfigBody(source: "dashboard" | "clock"): Record<string, unknown> {
+// 内容源是 clock 的一份配置：clock 段走缺省（保定·徐水、按日轮换），只换字体。
+// A config whose content source is clock: the clock section keeps its defaults (保定·徐水, the
+// rotating quote) and only the font is overridden.
+function clockConfigBody(): Record<string, unknown> {
   return {
     device: { host: "127.0.0.1", port: 80 },
-    push: { intervalMs: 300000, persist: false, source },
+    push: { intervalMs: 300000, persist: false, source: "clock" },
     clock: { deviceFont: "SourceHanSansSC" },
-    dashboard: dashboardBody(),
   };
 }
 
@@ -1268,7 +1238,7 @@ test("push.source=clock：预览是横版 1216×684 的 PNG，page/mode 不参�
       method: "PUT",
       url: "/api/config",
       headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody("clock")),
+      payload: JSON.stringify(clockConfigBody()),
     });
     assert.equal(saved.statusCode, 200);
 
@@ -1286,29 +1256,37 @@ test("push.source=clock：预览是横版 1216×684 的 PNG，page/mode 不参�
   });
 });
 
-test("push.source=dashboard：预览仍是竖版 684×1216", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 200);
-    assert.deepEqual(pngSize(preview.rawPayload), { width: 684, height: 1216 });
-  });
-});
-
-test("PUT 把 source 从 dashboard 改成 clock：预览立刻变横版，能读回 clock 段，切回又是竖版", async () => {
+test("PUT 切源 clock ↔ image：预览立刻在横版时钟与照片间切换", async () => {
   await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
     const before = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.deepEqual(pngSize(before.rawPayload), { width: 684, height: 1216 });
+    assert.equal(before.statusCode, 200);
+    assert.deepEqual(pngSize(before.rawPayload), { width: 1216, height: 684 });
 
+    const upload = pngUpload();
+    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
+    const id = (created.json() as { id: string }).id;
     const saved = await app.inject({
       method: "PUT",
       url: "/api/config",
       headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody("clock")),
+      payload: JSON.stringify(imageConfigBody(id)),
     });
     assert.equal(saved.statusCode, 200);
 
-    // 不重启、不建新 app：同一实例上立刻换成本横版。
-    // No restart and no second app: the same instance switches to landscape at once.
+    // 不重启、不建新 app：同一实例上立刻切成照片预览。
+    // No restart and no second app: the same instance switches to the photo preview at once.
+    const photo = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(photo.statusCode, 200);
+    assert.match(String(photo.headers["content-type"]), /image\/png/);
+    assert.deepEqual([...photo.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+    const restored = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody()),
+    });
+    assert.equal(restored.statusCode, 200);
     const after = await app.inject({ method: "GET", url: "/api/preview.png" });
     assert.equal(after.statusCode, 200);
     assert.deepEqual(pngSize(after.rawPayload), { width: 1216, height: 684 });
@@ -1317,17 +1295,6 @@ test("PUT 把 source 从 dashboard 改成 clock：预览立刻变横版，能读
     const body = config.json() as { push: { source: string }; clock: { city: { name: string } } };
     assert.equal(body.push.source, "clock");
     assert.equal(typeof body.clock.city.name, "string");
-
-    const restored = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody("dashboard")),
-    });
-    assert.equal(restored.statusCode, 200);
-    const back = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(back.statusCode, 200);
-    assert.deepEqual(pngSize(back.rawPayload), { width: 684, height: 1216 });
   });
 });
 
@@ -1342,7 +1309,7 @@ test("push.source=clock 但天气取数抛错：预览仍 200，画「—」", a
       method: "PUT",
       url: "/api/config",
       headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody("clock")),
+      payload: JSON.stringify(clockConfigBody()),
     });
     const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
     assert.equal(preview.statusCode, 200);
@@ -1401,7 +1368,7 @@ test("push.source=clock：预览帧与共享 helper 直出的灰度逐字节一�
       method: "PUT",
       url: "/api/config",
       headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody("clock")),
+      payload: JSON.stringify(clockConfigBody()),
     });
     assert.equal(saved.statusCode, 200);
 
@@ -1416,7 +1383,7 @@ test("push.source=clock：预览帧与共享 helper 直出的灰度逐字节一�
     const now = clockNow();
     const config = await loadConfig(configPath);
     const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
-    const plan = todayPlan(config.dashboard.blocks, now, CLOCK_TZ);
+    const plan = planFromSnapshot({ collectedAt: now, listName: null, items: [] }, now, CLOCK_TZ);
     const today = shanghaiDay(now);
     const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
     // 预览与推送共用快照里的 font 字段：路由带 config.clock.deviceFont，期望值同源。
@@ -1451,7 +1418,7 @@ test("push.source=clock 但 helper 不可用：预览 500 且 code=paint，恢�
       method: "PUT",
       url: "/api/config",
       headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody("clock")),
+      payload: JSON.stringify(clockConfigBody()),
     });
     assert.equal(saved.statusCode, 200);
 

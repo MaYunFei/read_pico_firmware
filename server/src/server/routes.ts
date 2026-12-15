@@ -47,11 +47,10 @@ import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from "../render/bits.js";
-import { CLOCK_BOARD, todayPlan } from "../render/clock.js";
+import { CLOCK_BOARD } from "../render/clock.js";
 import type { ClockWeather } from "../render/clock.js";
 import { almanacFor, almanacSegments } from "../render/lunar.js";
 import { renderClockPreviewFrame } from "../render/clock_preview.js";
-import { PaintError, paintPages } from "../render/paint.js";
 import { PhotoError, photoToFrame, quantize16 } from "../render/photo.js";
 import type { PhotoFit } from "../render/photo.js";
 import { checkAuth, WWW_AUTHENTICATE } from "./auth.js";
@@ -67,7 +66,7 @@ import type { PreviewMode } from "./preview.js";
 /// Same value as package.json's version; only used to tell whether the process is alive.
 const SERVICE_VERSION = "0.0.0";
 
-/// 请求体上限 64 KiB：看板是文本，不该更大。/ Body cap of 64 KiB: a dashboard is text, never bigger.
+/// 请求体上限 64 KiB：配置与文本请求不该更大。/ Body cap of 64 KiB: config and text bodies are never bigger.
 const BODY_LIMIT_BYTES = 64 * 1024;
 
 /// 免鉴权的那一条路由。/ The one route that skips the password check.
@@ -388,23 +387,6 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     return readConfigJson(deps.configPath);
   });
 
-  app.get("/api/dashboard", async () => {
-    const json = await readConfigJson(deps.configPath);
-    return json.dashboard ?? null;
-  });
-
-  app.put("/api/dashboard", async (request, reply) => {
-    // 只换 dashboard 段：其余两段原样从盘上取回，免得网页编辑器把设备地址一起覆盖掉。
-    // Only the dashboard section is replaced; the other two come back from disk so a web editor
-    // cannot overwrite the device address by accident.
-    const json = await readConfigJson(deps.configPath);
-    const next = parseOrReject({ device: json.device, push: json.push, dashboard: request.body }, reply);
-    if (next === null) return reply;
-    await saveConfig(deps.configPath, next);
-    rebuild(next);
-    return (await readConfigJson(deps.configPath)).dashboard ?? null;
-  });
-
   app.post("/api/push", async () => scheduler.tick(true));
 
   // 收一张照片：先解一次再落盘，解不开的字节永远进不了目录。文件名取内容的 sha1 前 12 位，
@@ -510,75 +492,53 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.header("cache-control", "no-store").type("image/png").send(png);
     }
 
-    // 内容源是横版时钟看板时：取天气（可缺）→ 定名言 → 算今日计划 → 组装与调度器同一份快照 →
-    // 用共享 helper 的布局 + Skia 画成横版帧 → 编 PNG。横版只有一个页面，`page` 与 `mode` 都不参与，
-    // 多余参数直接忽略；天气取不到只画「—」，不让预览 500。helper 缺失、崩溃或快照解析失败
-    // 一律折成 `paint` 500，不让异常穿出路由。
-    // With source clock: optional weather, then the quote, today's plan, the same snapshot the
-    // scheduler builds, the shared helper's layout painted with Skia into the landscape frame and
-    // its PNG. There is exactly one landscape page, so `page` and `mode` play no part and extra
-    // query parameters are ignored; a missing weather paints「—」instead of failing the preview.
-    // A missing or crashing helper, or an unparsable snapshot, folds into a `paint` 500.
-    if (config.push.source === "clock") {
-      const now = (deps.now ?? Date.now)();
-      const weather = await getWeather(config.clock.city);
-      const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
-      // 与调度器同一份任务数据：有快照走快照，没有才用配置看板，过期后缀也照显示。取快照失败
-      // （readTasks 自己已经把坏文件当没有）按无快照处理。
-      // The same task data the scheduler uses: a snapshot wins, the configured board only stands in
-      // without one, and the stale suffix shows too. A failed read counts as no snapshot.
-      const snapshot = await readTasks(deps.configPath);
-      const plan =
-        snapshot === null
-          ? todayPlan(config.dashboard.blocks, now, CLOCK_TZ)
-          : planFromSnapshot(snapshot, now, CLOCK_TZ);
-      // 农历行与调度器同一套算法，网页看到的就是推上去的那一行。
-      // The lunar line uses the same computation as the scheduler, so the page shows the pushed line.
-      const today = clockDay(now);
-      const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-      // 快照由调度器导出的同一份组装函数产出，预览与推送共用一套字段。
-      // The snapshot comes from the same exported assembler the scheduler uses, so preview and push
-      // share one field list.
-      const { json } = buildClockSnapshot({
-        weather,
-        quote,
-        plan,
-        almanac,
-        now,
-        font: config.clock.deviceFont,
-      });
-      let gray: Uint8Array;
-      try {
-        gray = await renderClockPreviewFrame(json, now);
-      } catch (error) {
-        return reply.code(500).send({ code: "paint", message: describe(error) });
-      }
-      // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高不写就只会编出一张花屏。
-      // Landscape and portrait share the same pixel count, so the size has to be passed explicitly.
-      const png = await frameToPng(gray, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
-      return reply.header("cache-control", "no-store").type("image/png").send(png);
-    }
-
-    const wanted = previewQuery(request.query);
-    if (wanted === null) {
-      return reply.code(400).send({ code: "page", message: "page 从 1 开始 / page starts at 1" });
-    }
-    let frames: Uint8Array[];
+    // 其余只有横版时钟看板这一条路：取天气（可缺）→ 定名言 → 算今日计划 → 组装与调度器同一份
+    // 快照 → 用共享 helper 的布局 + Skia 画成横版帧 → 编 PNG。横版只有一个页面，`page` 与 `mode`
+    // 都不参与，多余参数直接忽略；天气取不到只画「—」，不让预览 500。helper 缺失、崩溃或快照
+    // 解析失败一律折成 `paint` 500，不让异常穿出路由。
+    // The only other path is the landscape clock board: optional weather, then the quote, today's
+    // plan, the same snapshot the scheduler builds, the shared helper's layout painted with Skia
+    // into the landscape frame and its PNG. There is exactly one landscape page, so `page` and
+    // `mode` play no part and extra query parameters are ignored; a missing weather paints「—」
+    // instead of failing the preview. A missing or crashing helper, or an unparsable snapshot,
+    // folds into a `paint` 500.
+    const now = (deps.now ?? Date.now)();
+    const weather = await getWeather(config.clock.city);
+    const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
+    // 与调度器同一份任务数据：有快照走快照，没有就按空快照算（今日待办为空）。取快照失败
+    // （readTasks 自己已经把坏文件当没有）按无快照处理。
+    // The same task data the scheduler uses: a snapshot wins and without one an empty snapshot is
+    // used (nothing due today). A failed read counts as no snapshot.
+    const snapshot = await readTasks(deps.configPath);
+    const plan = planFromSnapshot(
+      snapshot ?? { collectedAt: now, listName: null, items: [] },
+      now,
+      CLOCK_TZ,
+    );
+    // 农历行与调度器同一套算法，网页看到的就是推上去的那一行。
+    // The lunar line uses the same computation as the scheduler, so the page shows the pushed line.
+    const today = clockDay(now);
+    const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
+    // 快照由调度器导出的同一份组装函数产出，预览与推送共用一套字段。
+    // The snapshot comes from the same exported assembler the scheduler uses, so preview and push
+    // share one field list.
+    const { json } = buildClockSnapshot({
+      weather,
+      quote,
+      plan,
+      almanac,
+      now,
+      font: config.clock.deviceFont,
+    });
+    let gray: Uint8Array;
     try {
-      frames = paintPages(config.dashboard);
+      gray = await renderClockPreviewFrame(json, now);
     } catch (error) {
-      if (error instanceof PaintError) {
-        return reply.code(500).send({ code: error.code, message: error.message });
-      }
-      throw error;
+      return reply.code(500).send({ code: "paint", message: describe(error) });
     }
-    const frame = frames[wanted.page - 1];
-    if (frame === undefined) {
-      return reply
-        .code(400)
-        .send({ code: "page", message: `只有 ${frames.length} 页 / only ${frames.length} pages` });
-    }
-    const png = await frameToPng(frame, wanted.mode);
+    // 横版帧是 1216×684，宽高要显式传给编码器。
+    // The landscape frame is 1216×684, so its size is passed to the encoder explicitly.
+    const png = await frameToPng(gray, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
     // 内容随时会变：快照预览与推上去的那一帧必须一致，所以不让浏览器留缓存。
     // The content changes at any time: a snapshot preview must match what gets pushed, so the
     // browser is not allowed to keep a copy.
@@ -851,21 +811,8 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   return app;
 }
 
-// 预览参数：`page` 是 1 基页码，缺省 1；`mono=1` 取黑白。页码不是正整数就返回 null，
-// 由调用方折成 400。
-// Preview parameters: `page` is a 1-based page number, 1 by default; `mono=1` asks for black and
-// white. A page number that is not a positive integer returns null for the caller to turn into a
-// 400.
-function previewQuery(raw: unknown): { page: number; mode: PreviewMode } | null {
-  const query = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-  const rawPage = query.page;
-  const page = rawPage === undefined ? 1 : Number(rawPage);
-  if (!Number.isInteger(page) || page < 1) return null;
-  return { page, mode: previewMode(raw) };
-}
-
-// 取色方式只有 `mono=1` 这一个开关；照片预览没有页码，所以单独一个入口。
-// The only colour switch is `mono=1`; a photo preview has no page number, so it gets its own entry.
+// 取色方式只有 `mono=1` 这一个开关；照片预览没有页码。
+// The only colour switch is `mono=1`; a photo preview has no page number.
 function previewMode(raw: unknown): PreviewMode {
   const query = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   return query.mono === "1" ? "mono" : "gray";
@@ -1051,9 +998,9 @@ function parseOrReject(body: unknown, reply: FastifyReply): AppConfig | null {
   }
 }
 
-// GET 的应答就是盘上那份 JSON：键名即 dashboard.json 的 snake_case 形状，与 PUT 收的形状对称。
-// A GET answers with the JSON on disk: the keys are dashboard.json's snake_case shape, the mirror
-// of what PUT accepts.
+// GET 的应答就是盘上那份 JSON：键名即 config.json 的形状，与 PUT 收的形状对称。
+// A GET answers with the JSON on disk: the keys are config.json's shape, the mirror of what PUT
+// accepts.
 async function readConfigJson(path: string): Promise<Record<string, unknown>> {
   const text = await readFile(path, "utf8");
   return JSON.parse(text) as Record<string, unknown>;

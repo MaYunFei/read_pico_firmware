@@ -19,43 +19,14 @@ import { join } from "node:path";
 
 import type { AppConfig } from "../src/app/config.js";
 import { ConfigError, defaultConfig, loadConfig, parseConfig, saveConfig } from "../src/app/config.js";
-import type { DashboardDocument } from "../src/render/document.js";
 import { DEFAULT_CITY } from "../src/weather.js";
 
-// 一份把可选字段全填上的配置：往返测试要覆盖 font_size / device_clock 这些换名的键。
-// A config with every optional field filled in: the roundtrip covers the renamed keys such as
-// font_size and device_clock.
+// 一份把可选字段全填上的配置：clock 段的城市、名言与字体都要参与往返。
+// A config with every optional field filled in: the clock city, quote and font all roundtrip.
 function fullConfig(): AppConfig {
-  const dashboard: DashboardDocument = {
-    title: "小纸 Pico",
-    subtitle: "今日",
-    updated: "09:30",
-    footer: "mindreset",
-    fontSize: "large",
-    blocks: [
-      { type: "text", heading: "备注", body: "今天只看两章。" },
-      {
-        type: "list",
-        heading: "待办",
-        items: [
-          { text: "回邮件", done: true, detail: "10:00", status: "done", due: "2026-12-12" },
-          { text: "写周报" },
-        ],
-      },
-      { type: "cards", items: [{ text: "买咖啡豆", detail: "半磅", status: "todo" }] },
-    ],
-    deviceClock: {
-      rect: { x: 44, y: 200, width: 300, height: 160 },
-      timePx: 96,
-      datePx: 32,
-      dateGap: 8,
-      font: "clock",
-    },
-  };
   return {
     device: { host: "192.168.1.20", port: 8080 },
     push: { intervalMs: 600000, persist: true, source: "image", image: "sunset.png" },
-    dashboard,
     clock: {
       city: { name: "上海", latitude: 31.23, longitude: 121.47 },
       quote: { text: "学而时习之。", author: "孔子" },
@@ -76,7 +47,6 @@ function rawWithClock(clock: unknown): unknown {
   return {
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 300000, persist: false, source: "clock" },
-    dashboard: { title: "钟", blocks: [] },
     clock,
   };
 }
@@ -86,7 +56,8 @@ test("缺省配置：intervalMs 300000、port 80、persist false", () => {
   assert.equal(config.device.port, 80);
   assert.equal(config.push.persist, false);
   assert.equal(config.device.host, "127.0.0.1");
-  assert.deepEqual(config.dashboard, { title: "小纸 Pico", fontSize: "standard", blocks: [] });
+  assert.equal(config.push.source, "clock");
+  assert.equal(config.push.image, null);
 });
 
 test("缺省配置带 clock：保定·徐水与按日轮换的名言", () => {
@@ -98,14 +69,12 @@ test("push.source 可以是 clock，但 clocks 报 push.source", () => {
   const ok = parseConfig({
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 300000, persist: false, source: "clock" },
-    dashboard: { title: "钟", blocks: [] },
   });
   assert.equal(ok.push.source, "clock");
   assert.deepEqual(ok.clock.city, DEFAULT_CITY);
   const raw = {
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 300000, persist: false, source: "clocks" },
-    dashboard: { title: "钟", blocks: [] },
   };
   assert.throws(
     () => parseConfig(raw),
@@ -215,19 +184,10 @@ test("intervalMs 59999 → ConfigError，code push.intervalMs", () => {
   const raw = {
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 59999, persist: false },
-    dashboard: { title: "x", blocks: [] },
   };
   assert.throws(
     () => parseConfig(raw),
     (error: unknown) => error instanceof ConfigError && error.code === "push.intervalMs",
-  );
-});
-
-test("dashboard.title 缺失 → ConfigError，code title", () => {
-  const raw = { device: { host: "127.0.0.1", port: 80 }, dashboard: { blocks: [] } };
-  assert.throws(
-    () => parseConfig(raw),
-    (error: unknown) => error instanceof ConfigError && error.code === "title",
   );
 });
 
@@ -241,7 +201,7 @@ test("文件不存在 → 得到缺省配置，不抛", async () => {
 });
 
 test("device.host 空串 → ConfigError，code device.host", () => {
-  const raw = { device: { host: "  ", port: 80 }, dashboard: { title: "x", blocks: [] } };
+  const raw = { device: { host: "  ", port: 80 } };
   assert.throws(
     () => parseConfig(raw),
     (error: unknown) => error instanceof ConfigError && error.code === "device.host",
@@ -250,7 +210,7 @@ test("device.host 空串 → ConfigError，code device.host", () => {
 
 test("device.port 0 或 70000 → ConfigError，code device.port", () => {
   for (const port of [0, 70000, 1.5]) {
-    const raw = { device: { host: "127.0.0.1", port }, dashboard: { title: "x", blocks: [] } };
+    const raw = { device: { host: "127.0.0.1", port } };
     assert.throws(
       () => parseConfig(raw),
       (error: unknown) => error instanceof ConfigError && error.code === "device.port",
@@ -259,30 +219,40 @@ test("device.port 0 或 70000 → ConfigError，code device.port", () => {
   }
 });
 
-test("dashboard.blocks 为空数组 → 通过，缺省的 push 段补齐", () => {
-  const config = parseConfig({ device: { host: "127.0.0.1" }, dashboard: { title: "空板", blocks: [] } });
+test("旧配置顶层多出 dashboard 键 → 被忽略，缺省的 push 段补齐", () => {
+  const config = parseConfig({
+    device: { host: "127.0.0.1" },
+    dashboard: { title: "旧板", blocks: [{ type: "text", heading: "x", body: "y" }] },
+  });
   assert.equal(config.device.port, 80);
   assert.equal(config.push.intervalMs, 300000);
   assert.equal(config.push.persist, false);
-  assert.deepEqual(config.dashboard.blocks, []);
+  assert.equal(config.push.source, "clock");
+  assert.equal("dashboard" in config, false);
 });
 
-test("旧配置没有 source / image → dashboard / null", () => {
+test("旧配置没有 source / image → clock / null", () => {
   const config = parseConfig({
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 300000, persist: false },
-    dashboard: { title: "旧板", blocks: [] },
   });
-  assert.equal(config.push.source, "dashboard");
+  assert.equal(config.push.source, "clock");
   assert.equal(config.push.image, null);
 });
 
-test("push.source 不是 dashboard / image → ConfigError push.source", () => {
+test("旧值 source=dashboard 迁移成 clock", () => {
+  const config = parseConfig({
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source: "dashboard" },
+  });
+  assert.equal(config.push.source, "clock");
+});
+
+test("push.source 不是 clock / image → ConfigError push.source", () => {
   for (const source of ["video", "", null, 1]) {
     const raw = {
       device: { host: "127.0.0.1", port: 80 },
       push: { intervalMs: 300000, persist: false, source },
-      dashboard: { title: "x", blocks: [] },
     };
     assert.throws(
       () => parseConfig(raw),
@@ -297,7 +267,6 @@ test("source=image 但 image 空串或缺失 → ConfigError push.image", () => 
     const raw = {
       device: { host: "127.0.0.1", port: 80 },
       push: { intervalMs: 300000, persist: false, source: "image", image },
-      dashboard: { title: "x", blocks: [] },
     };
     assert.throws(
       () => parseConfig(raw),

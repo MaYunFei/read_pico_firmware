@@ -62,7 +62,7 @@ function testConfig(
     host?: string;
     intervalMs?: number;
     persist?: boolean;
-    source?: "dashboard" | "image" | "clock";
+    source?: "image" | "clock";
     image?: string | null;
   } = {},
 ): AppConfig {
@@ -547,8 +547,8 @@ test("source=clock：取一次天气、推一份 JSON 快照，字段顺序与�
   assert.deepEqual(quote, { text: expectedQuote.text, author: expectedQuote.author ?? "" });
   const tasks = body.tasks as Record<string, unknown>;
   assert.deepEqual(Object.keys(tasks), ["total", "items"]);
-  // 没有任务快照时今日待办为空，不再回退 config.dashboard。
-  // Without a task snapshot nothing is due today; config.dashboard is not a fallback.
+  // 没有任务快照时今日待办为空。
+  // Without a task snapshot nothing is due today.
   assert.equal(tasks.total, 0);
   assert.deepEqual(tasks.items, []);
 });
@@ -667,14 +667,6 @@ test("source=clock：pushClock 返回 bad_payload → push_failed，指纹不记
     message: "bad json",
   });
   assert.equal(calls.length, 2);
-});
-
-test("source=dashboard：走时钟快照，pushClock 被调一次，结果 pushed 1 页", async () => {
-  const config = testConfig({ source: "dashboard" });
-  const { pushClock, calls } = clockPushWith();
-  const outcome = await runOnce(clockDeps(config, pushClock));
-  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-  assert.equal(calls.length, 1);
 });
 
 /* ---- 指纹门控 / Fingerprint gate ---- */
@@ -973,13 +965,9 @@ function snapshotPlan(): ReturnType<typeof taskPlan> {
   return taskPlan(SNAPSHOT_ITEMS, CLOCK_NOW, "Asia/Shanghai");
 }
 
-test("任务快照：有快照时快照条目进 tasks，不看 config.dashboard", async () => {
+test("任务快照：有快照时快照条目进 tasks", async () => {
   const config = testConfig({ source: "clock" });
   config.clock.quote = FIXED_QUOTE;
-  // 配置里放一份不相干的清单：快照里的 tasks 若来自它，下面的断言就过不了。
-  // The config carries an unrelated checklist: a tasks block taken from it would fail the
-  // assertions below.
-  config.dashboard.blocks = [{ type: "list", items: [{ text: "配置里的活", due: "2026-01-15" }] }];
 
   const { pushClock, calls } = clockPushWith();
   const outcome = await runOnce(
@@ -1024,10 +1012,9 @@ test("任务快照：collectedAt 过期只影响画板标题，快照 tasks 不�
   assert.equal(bodies[0], bodies[1]);
 });
 
-test("任务快照：tasks 抛错、返回 null 或未注入时今日待办为空，不回退 config.dashboard", async () => {
+test("任务快照：tasks 抛错、返回 null 或未注入时今日待办为空", async () => {
   const config = testConfig({ source: "clock" });
   config.clock.quote = FIXED_QUOTE;
-  config.dashboard.blocks = [{ type: "list", items: [{ text: "配置里的活", due: "2026-01-15", done: false }] }];
 
   const injected: Array<RunDeps["tasks"]> = [
     async () => {

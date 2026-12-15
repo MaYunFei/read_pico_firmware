@@ -4,14 +4,14 @@
  *
  * 中文：`frameToPng` / `encodeGrayPng` 的宿主测试，外加 `GET /api/preview.png` 的整链测试。断言的核心
  * 是「真机也认」：IHDR 必须是 bitdepth 8、colortype 0、无交错，解回来的像素与输入灰度逐点一致，且比
- * 原来的 RGBA 编码更小；预览那两条则钉住「与设备同一份任务数据」——有快照走快照，没有才退回配置看板，
- * 断言方式是与 `buildClockSnapshot` + `renderClockPreviewFrame` 直出的结果逐字节相同。
+ * 原来的 RGBA 编码更小；预览那两条则钉住「与设备同一份任务数据」——有快照走快照，没有就按空快照算
+ * （今日待办为空），断言方式是与 `buildClockSnapshot` + `renderClockPreviewFrame` 直出的结果逐字节相同。
  *
  * English: Host tests for `frameToPng` / `encodeGrayPng`, plus the whole chain of `GET /api/preview.png`.
  * The point is what the device accepts: IHDR must be bitdepth 8, colortype 0, no interlace; decoding
  * back must reproduce the input gray; and the bytes must be smaller than the previous RGBA encoding.
- * The two preview cases pin down "the same task data the device gets" — a snapshot wins, the
- * configured board only stands in without one — by comparing bytes with a direct
+ * The two preview cases pin down "the same task data the device gets" — a snapshot wins, and
+ * without one an empty snapshot is used (nothing due today) — by comparing bytes with a direct
  * `buildClockSnapshot` + `renderClockPreviewFrame` render.
  */
 import test from "node:test";
@@ -27,7 +27,7 @@ import { planFromSnapshot } from "../src/app/taskplan.js";
 import { buildClockSnapshot } from "../src/app/scheduler.js";
 import { writeTasks } from "../src/app/tasks.js";
 import type { TaskSnapshot } from "../src/app/tasks.js";
-import { CLOCK_BOARD, todayPlan } from "../src/render/clock.js";
+import { CLOCK_BOARD } from "../src/render/clock.js";
 import type { ClockTaskPlan } from "../src/render/clock.js";
 import { renderClockPreviewFrame } from "../src/render/clock_preview.js";
 import { almanacFor, almanacSegments } from "../src/render/lunar.js";
@@ -165,10 +165,6 @@ const CLOCK_TZ = "Asia/Shanghai";
 // One fixed moment, 2026-12-14 18:00 in UTC+8; `now` comes from the injection point, never the clock.
 const NOW = Date.UTC(2026, 11, 14, 10, 0);
 
-// 手填看板：无快照时预览就画它。/ The hand-filled board, which the preview paints without a snapshot.
-type Blocks = Parameters<typeof todayPlan>[0];
-const BLOCKS: Blocks = [{ type: "list", heading: "今日任务", items: [{ text: "手填甲", due: "2026-12-14" }] }];
-
 // 设备字体名：预览与推送共用快照里的 font 字段，路由要把 config.clock.deviceFont 带进来。
 // The device font name: preview and push share the snapshot's font field, so the route must
 // forward config.clock.deviceFont.
@@ -180,7 +176,6 @@ const CONFIG = {
   device: { host: "127.0.0.1" },
   push: { source: "clock" },
   clock: { deviceFont: DEVICE_FONT },
-  dashboard: { title: "看板", blocks: BLOCKS },
 };
 
 // 口令：`checkAuth` 的用户名恒为 readpico。/ The password; `checkAuth`'s user name is always readpico.
@@ -269,8 +264,10 @@ test("预览：有快照时与 taskPlan 画的同一帧逐字节相同", async (
   });
 });
 
-test("预览：无快照时与 config.dashboard 画的同一帧逐字节相同", async () => {
-  const expected = await expectedPreview(todayPlan(BLOCKS, NOW, CLOCK_TZ));
+test("预览：无快照时今日待办为空，与空快照计划逐字节相同", async () => {
+  const expected = await expectedPreview(
+    planFromSnapshot({ collectedAt: NOW, listName: null, items: [] }, NOW, CLOCK_TZ),
+  );
   await withApp(null, async (preview) => {
     assert.deepEqual(await preview(), expected);
   });
