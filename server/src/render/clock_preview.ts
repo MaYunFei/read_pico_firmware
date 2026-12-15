@@ -403,14 +403,22 @@ function drawOp(
       ctx.fillStyle = color;
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
-      ctx.fillText(op.text, op.x, op.y);
+      // 中文：Skia 部分字形有负左边距（如 NotoSansSC 的 `周`），设备 stb 以笔位为墨迹左沿；
+      // 不补偿会让预览的字与字贴住。用 actualBoundingBoxLeft 把墨迹左沿推到 op.x。
+      // English: Some Skia glyphs carry a negative left side bearing (e.g. `周` in NotoSansSC),
+      // while device-side stb treats the pen position as the ink left edge; without the offset
+      // preview glyphs stick together. Use actualBoundingBoxLeft to put the ink edge at op.x.
+      const metrics = ctx.measureText(op.text);
+      const left = Number.isFinite(metrics.actualBoundingBoxLeft) ? metrics.actualBoundingBoxLeft : 0;
+      const drawX = op.x + left;
+      ctx.fillText(op.text, drawX, op.y);
       if (op.bold) {
         // 中文：粗体用同坐标描边加粗，不改 x/y 与字距。
         // English: Bold comes from a same-position stroke, leaving x/y and advances untouched.
         ctx.strokeStyle = color;
         ctx.lineJoin = "round";
         ctx.lineWidth = Math.max(1, op.emPx * 0.025);
-        ctx.strokeText(op.text, op.x, op.y);
+        ctx.strokeText(op.text, drawX, op.y);
       }
       ctx.restore();
       break;

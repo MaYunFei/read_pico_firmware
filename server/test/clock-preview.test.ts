@@ -117,6 +117,37 @@ function countInkBlocks(
   return blocks;
 }
 
+// 中文：按列统计区域内是否有墨，连续白列 ≤7px 视为同一块，返回每块的 [左缘, 右缘]。
+// English: Count inked columns in a region, treating white runs of at most 7 columns as one
+// block, and return each block's [left, right] ink edges.
+function inkBlockSpans(
+  frame: Uint8Array,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let lastInk = -1;
+  for (let x = Math.max(0, left); x <= Math.min(WIDTH - 1, right); x += 1) {
+    let hasInk = false;
+    for (let y = Math.max(0, top); y <= Math.min(HEIGHT - 1, bottom); y += 1) {
+      if (frame[y * WIDTH + x]! !== 255) {
+        hasInk = true;
+        break;
+      }
+    }
+    if (!hasInk) continue;
+    if (lastInk < 0 || x - lastInk - 1 > INK_BLOCK_MAX_GAP) {
+      spans.push([x, x]);
+    } else {
+      spans[spans.length - 1]![1] = x;
+    }
+    lastInk = x;
+  }
+  return spans;
+}
+
 test("clock-preview: bold top banner keeps four separate ink blocks", async () => {
   assert.ok(
     existsSync(helperPath),
@@ -134,6 +165,42 @@ test("clock-preview: bold top banner keeps four separate ink blocks", async () =
   // the `·` separator and the lunar text each form their own block.
   const blocks = countInkBlocks(frame, 40, 40, 600, 103);
   assert.equal(blocks, 4, `top banner has ${blocks} ink blocks, expected 4`);
+});
+
+test("clock-preview: default font keeps at least 8px gap between date and weekday", async (t) => {
+  assert.ok(
+    existsSync(helperPath),
+    `helper missing: ${helperPath}; 先跑 / run "npm run build:helper"`,
+  );
+
+  // 中文：不传 sansPath，走生产默认字体（resolveFontFamily）；CI 没有默认 CJK 字体就跳过。
+  // English: No sansPath, so the production default font (resolveFontFamily) is used; skip
+  // when CI has no default CJK font.
+  let frame: Uint8Array;
+  try {
+    frame = await renderClockPreviewFrame(JSON.stringify(SAMPLE_PAYLOAD), SAMPLE_NOW, { helperPath });
+  } catch (error) {
+    if (String(error).includes("找不到可画中文的字体")) {
+      t.skip("环境缺少默认 CJK 字体 / no default CJK font available");
+      return;
+    }
+    throw error;
+  }
+
+  // 中文：顶部通栏 x=40..600, y=40..103 按连续白列 ≤7px 合并，至少 4 个墨块；
+  // 日期块（第一个）与周几块（第二个）之间的白隙至少 8px。
+  // English: In the top banner x=40..600, y=40..103, merging white runs of at most 7px yields
+  // at least four ink blocks; the white gap between the date (first) and weekday (second) block
+  // is at least 8px.
+  const blocks = inkBlockSpans(frame, 40, 40, 600, 103);
+  assert.ok(blocks.length >= 4, `top banner has ${blocks.length} ink blocks, expected at least 4`);
+  const date = blocks[0]!;
+  const weekday = blocks[1]!;
+  const gap = weekday[0] - date[1] - 1;
+  assert.ok(
+    gap >= 8,
+    `date/weekday white gap is ${gap}px (date ends at x=${date[1]}, weekday starts at x=${weekday[0]}), expected at least 8px`,
+  );
 });
 
 test("clock-preview: paints the snapshot ops into a 1216x684 gray frame", async () => {
