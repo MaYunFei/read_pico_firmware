@@ -156,11 +156,12 @@ async function withApp(
   }
 }
 
-/// 本机假设备：`/state` 报画布页，`/image` 收下并计数。不记内容，只看整组是否到齐。
-/// A loopback fake device: `/state` reports the canvas page and `/image` counts accepted sets.
+/// 本机假设备：`/state` 报画布页，`/image` 与 `/clock` 收下并计数。不记内容，只看整组是否到齐。
+/// A loopback fake device: `/state` reports the canvas page and `/image` and `/clock` count
+/// accepted sets.
 interface FakeDevice {
   port: number;
-  /// 到过的帧数。/ Frames that reached the device.
+  /// 到过的帧数（含时钟快照）。/ Frames that reached the device (clock snapshots included).
   frames(): number;
   close(): Promise<void>;
 }
@@ -176,6 +177,17 @@ async function startFakeDevice(): Promise<FakeDevice> {
     if (request.method === "POST" && request.url === "/image") {
       // 帧体是二进制，读空它再回应，否则连接不会正常收尾。
       // A frame is binary, so drain it before answering or the connection never finishes.
+      request.resume();
+      request.on("end", () => {
+        frames += 1;
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end("{}");
+      });
+      return;
+    }
+    if (request.method === "POST" && request.url === "/clock") {
+      // 快照正文是 JSON，读空它再回应，计数与 /image 相同。
+      // The snapshot body is JSON, so drain it before answering; it counts like /image.
       request.resume();
       request.on("end", () => {
         frames += 1;

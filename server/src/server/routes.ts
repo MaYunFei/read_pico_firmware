@@ -46,7 +46,7 @@ import { pushClock, pushPages, readScreen, readState, writeOrientation } from ".
 import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
-import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../render/bits.js";
+import { CANVAS_HEIGHT, CANVAS_WIDTH } from "../render/bits.js";
 import { CLOCK_BOARD, todayPlan } from "../render/clock.js";
 import type { ClockWeather } from "../render/clock.js";
 import { almanacFor, almanacSegments } from "../render/lunar.js";
@@ -288,9 +288,6 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   function newScheduler(): Scheduler {
     return createScheduler({
       config: { ...config, device: { host: deviceTarget().host, port: config.device.port } },
-      // paintPages 出的是灰度帧，设备要的是 1bpp：装配处负责抖动这一步。
-      // paintPages yields gray frames and the device takes 1bpp, so the wiring dithers here.
-      render: (doc, opts) => paintPages(doc, opts).map((gray) => grayTo1bpp(gray)),
       // now 一路传到底：调度器的到点判定与 client 的限频用同一个表。
       // now goes all the way down so the due check and the client's rate limit share one clock.
       push: (target, pages, opts) => pushPages(target, pages, { ...opts, now: deps.now }),
@@ -306,9 +303,9 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // Weather goes through the cache built once here, so an hour passes between fetches and a
       // failure keeps the last good reading.
       weather: (city) => getWeather(city),
-      // 任务快照走配置文件旁边那份 tasks.json；读失败/没有都是 null，调度器自己退回看板配置。
+      // 任务快照走配置文件旁边那份 tasks.json；读失败/没有都是 null，调度器按空快照处理。
       // The task snapshot comes from tasks.json next door; a missing or broken file is null and the
-      // scheduler falls back to the configured blocks itself.
+      // scheduler treats it as an empty snapshot.
       tasks: () => readTasks(deps.configPath),
       // 内容没变的那一拍探活一次，看设备是不是刚重启（重启后屏上还是状态页）。
       // The tick with unchanged content probes once for a device that has just rebooted, whose

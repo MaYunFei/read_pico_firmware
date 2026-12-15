@@ -3,17 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
- * 定时器的注册与停止、按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → `pushClock` 的一份 JSON 快照），
+ * 定时器的注册与停止、按内容源分支（照片 → PNG，其余 → `pushClock` 的一份 JSON 快照），
  * 以及内容指纹门控（快照去掉 utc 后的内容进指纹，不变不推、六小时兜底、重启补偿、探活失败），
  * 另有推送健康度（连续失败与最后成功时刻的记账规则、`isDegraded` 的阈值与边界）。
- * 渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
+ * 天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
  * only when due, the reentry guard, no run after stop, the timer's registration and stop, the
- * branch by content source (dashboard to 1bpp, photo to PNG, clock to one JSON snapshot through
+ * branch by content source (photo to PNG, everything else to one JSON snapshot through
  * `pushClock`), and the fingerprint gate (the snapshot without utc is hashed, unchanged skips, the
  * six-hour backstop, the reboot compensation and a failing probe), plus push health (how the failed
- * run and the last success move, and the thresholds and edges of `isDegraded`). Rendering, weather,
+ * run and the last success move, and the thresholds and edges of `isDegraded`). Weather,
  * image loading and pushing are fakes; nothing touches the network, the device or a real timer.
  */
 
@@ -31,9 +31,7 @@ import { STALE_MS } from "../src/app/tasks.js";
 import { taskPlan } from "../src/app/taskplan.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
 import type { ClockWeather } from "../src/render/clock.js";
-import { todayPlan } from "../src/render/clock.js";
 import { almanacFor, almanacSegments } from "../src/render/lunar.js";
-import { PaintError } from "../src/render/paint.js";
 import { quoteOfDay } from "../src/render/quotes.js";
 import { DEFAULT_CITY, type WeatherCity } from "../src/weather.js";
 
@@ -44,12 +42,6 @@ interface PushCall {
   target: DeviceTarget;
   pages: readonly (Uint8Array | PushFrame)[];
   opts?: PushOptions;
-}
-
-// 假渲染：给几页就返回几页，内容无所谓。
-// Fake render: as many pages as asked for, contents irrelevant.
-function renderPages(count: number): RunDeps["render"] {
-  return () => Array.from({ length: count }, () => new Uint8Array(4));
 }
 
 // 假推送：记下每次入参，结果由调用方给。
@@ -108,39 +100,35 @@ test("isDue：首拍、差 1 ms、刚好等于", () => {
 });
 
 test("runOnce 成功 → pushed，且 persist / minIntervalMs 与配置一致", async () => {
-  const config = testConfig({ host: "10.0.0.7", intervalMs: 600000, persist: true });
-  const { push, calls } = pushWith(async () => ({ ok: true, pages: 2, elapsedMs: 9 }));
-  const outcome = await runOnce({ config, render: renderPages(2), push });
+  const config = testConfig({
+    host: "10.0.0.7",
+    intervalMs: 600000,
+    persist: true,
+    source: "image",
+    image: "sunset.png",
+  });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({ config, push, loadImage: async () => whitePng() });
 
-  assert.deepEqual(outcome, { status: "pushed", pages: 2 });
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0]!.target, { host: "10.0.0.7", port: 80 });
   assert.equal(calls[0]!.opts?.persist, true);
   assert.equal(calls[0]!.opts?.minIntervalMs, 600000);
-  assert.equal(calls[0]!.pages.length, 2);
+  assert.equal(calls[0]!.pages.length, 1);
 });
 
 test("runOnce 遇到 unreachable → skipped:unreachable", async () => {
-  const { push } = pushWith(async () => ({ ok: false, reason: "unreachable" }));
-  const outcome = await runOnce({ config: testConfig(), render: renderPages(1), push });
+  const config = testConfig({ source: "clock" });
+  const { pushClock } = clockPushWith(async () => ({ ok: false, reason: "unreachable" }));
+  const outcome = await runOnce(clockDeps(config, pushClock));
   assert.deepEqual(outcome, { status: "skipped", reason: "unreachable" });
 });
 
-test("runOnce 渲染溢出 → render_failed，push 一次都没被调用", async () => {
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const render: RunDeps["render"] = () => {
-    throw new PaintError("overflow", "需要 9 页，上限 8 / needs 9 pages, limit 8");
-  };
-  const outcome = await runOnce({ config: testConfig(), render, push });
-
-  assert.equal(outcome.status, "render_failed");
-  assert.match(outcome.status === "render_failed" ? outcome.message : "", /overflow|9 页/);
-  assert.equal(calls.length, 0);
-});
-
 test("runOnce 遇到 http_error → push_failed", async () => {
-  const { push } = pushWith(async () => ({ ok: false, reason: "http_error", status: 500, message: "HTTP 500" }));
-  const outcome = await runOnce({ config: testConfig(), render: renderPages(1), push });
+  const config = testConfig({ source: "clock" });
+  const { pushClock } = clockPushWith(async () => ({ ok: false, reason: "http_error", status: 500, message: "HTTP 500" }));
+  const outcome = await runOnce(clockDeps(config, pushClock));
   assert.deepEqual(outcome, { status: "push_failed", reason: "http_error", message: "HTTP 500" });
 });
 
@@ -150,9 +138,6 @@ test("source=image：读图、推的是一页 PNG", async () => {
   const names: string[] = [];
   const outcome = await runOnce({
     config,
-    // 渲染不该被碰：source 是 image 时走的是 loadImage。
-    // Rendering must stay untouched: source image goes through loadImage.
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
     push,
     loadImage: async (name) => {
       names.push(name);
@@ -177,7 +162,6 @@ test("source=image：loadImage 抛错 → render_failed 且不推", async () => 
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const outcome = await runOnce({
     config,
-    render: renderPages(1),
     push,
     loadImage: async () => {
       throw new Error("ENOENT: missing.png");
@@ -192,7 +176,7 @@ test("source=image：loadImage 抛错 → render_failed 且不推", async () => 
 test("source=image 但没注入 loadImage → render_failed，不崩", async () => {
   const config = testConfig({ source: "image", image: "sunset.png" });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({ config, render: renderPages(1), push });
+  const outcome = await runOnce({ config, push });
 
   assert.equal(outcome.status, "render_failed");
   assert.match(outcome.status === "render_failed" ? outcome.message : "", /loadImage/);
@@ -202,19 +186,17 @@ test("source=image 但没注入 loadImage → render_failed，不崩", async () 
 test("createScheduler：到点才推，间隔前进后才推第三拍", async () => {
   const now = 5_000_000;
   const clock = { value: now };
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  // 内容每拍变一份，否则指纹门控会把第三拍挡掉，这里要看的是到点判定。
-  // Every tick renders different bytes, or the fingerprint gate would stop the third tick; the due
+  const config = testConfig({ intervalMs: 300000, source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  const { pushClock, calls } = clockPushWith();
+  // 内容每拍换一份名言，否则指纹门控会把第三拍挡掉，这里要看的是到点判定。
+  // Each tick switches the quote, or the fingerprint gate would stop the third tick; the due
   // check is what this case is about.
   let ink = 0;
-  const render: RunDeps["render"] = () => {
-    ink += 1;
-    return [new Uint8Array([ink])];
-  };
   const scheduler = createScheduler({
-    config: testConfig({ intervalMs: 300000 }),
-    render,
-    push,
+    config,
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    pushClock,
     now: () => clock.value,
   });
 
@@ -224,6 +206,8 @@ test("createScheduler：到点才推，间隔前进后才推第三拍", async ()
   assert.equal(scheduler.lastAttemptAt(), now);
 
   clock.value = now + 300000;
+  ink += 1;
+  config.clock.quote = { text: `名言 ${ink}`, author: "测试" };
   assert.deepEqual(await scheduler.tick(), { status: "pushed", pages: 1 });
   assert.equal(calls.length, 2);
   assert.equal(scheduler.lastAttemptAt(), now + 300000);
@@ -231,16 +215,11 @@ test("createScheduler：到点才推，间隔前进后才推第三拍", async ()
 
 test("createScheduler：tick(true) 不受 intervalMs 到点限制，普通 tick() 仍被 too_soon 拦截", async () => {
   const clock = { value: 5_000_000 };
-  let ink = 0;
-  const render: RunDeps["render"] = () => {
-    ink += 1;
-    return [new Uint8Array([ink])];
-  };
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const { pushClock, calls } = clockPushWith();
   const scheduler = createScheduler({
-    config: testConfig({ intervalMs: 300000 }),
-    render,
-    push,
+    config: testConfig({ intervalMs: 300000, source: "clock" }),
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    pushClock,
     now: () => clock.value,
   });
 
@@ -257,15 +236,18 @@ test("createScheduler：上一拍还在跑时再 tick 不产生第二次推送",
   const gate = new Promise<PushResult>((resolve) => {
     release = resolve;
   });
-  const { push, calls } = pushWith(() => gate);
+  const { pushClock, calls } = clockPushWith(() => gate);
   const scheduler = createScheduler({
-    config: testConfig(),
-    render: renderPages(1),
-    push,
+    config: testConfig({ source: "clock" }),
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    pushClock,
     now: () => 7_000_000,
   });
 
   const first = scheduler.tick();
+  // 时钟快照组装有一个 await，让出一轮事件循环才会走到 pushClock。
+  // Building the clock snapshot has one await, so yield a turn before pushClock is reached.
+  await flush();
   assert.equal(calls.length, 1);
   assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "too_soon" });
   assert.equal(calls.length, 1);
@@ -276,11 +258,11 @@ test("createScheduler：上一拍还在跑时再 tick 不产生第二次推送",
 });
 
 test("createScheduler：stop() 之后 tick 不再跑", async () => {
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const { pushClock, calls } = clockPushWith();
   const scheduler = createScheduler({
-    config: testConfig(),
-    render: renderPages(1),
-    push,
+    config: testConfig({ source: "clock" }),
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    pushClock,
     now: () => 0,
   });
   scheduler.stop();
@@ -291,14 +273,14 @@ test("createScheduler：stop() 之后 tick 不再跑", async () => {
 
 test("createScheduler：start 注册 15 s 定时器，回调推一次，stop 调停止函数", async () => {
   const outcomes: RunOutcome[] = [];
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const { pushClock, calls } = clockPushWith();
   let registered: { fn: () => void; ms: number } | null = null;
   let stops = 0;
   const scheduler = createScheduler(
     {
-      config: testConfig(),
-      render: renderPages(1),
-      push,
+      config: testConfig({ source: "clock" }),
+      push: () => assert.fail("push 不该被调用 / push must not be called"),
+      pushClock,
       now: () => 9_000_000,
       setInterval: (fn, ms) => {
         registered = { fn, ms };
@@ -402,14 +384,16 @@ test("applyOutcome：不改入参", () => {
 });
 test("createScheduler：跑完的一拍交给 onOutcome，间隔内那拍连回调都不进", async () => {
   const clock = { value: 3_000_000 };
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const config = testConfig({ intervalMs: 300_000, source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  const { pushClock, calls } = clockPushWith();
   const seen: RunOutcome[] = [];
   const scheduler = createScheduler({
-    config: testConfig({ intervalMs: 300_000 }),
-    // 每拍画同一份内容：到点的第二拍走指纹门控，结局是 skipped:unchanged。
-    // The same bytes every tick: the second due tick hits the fingerprint gate and ends unchanged.
-    render: () => [new Uint8Array([7])],
-    push,
+    config,
+    // 每拍同一份内容：到点的第二拍走指纹门控，结局是 skipped:unchanged。
+    // The same content every tick: the second due tick hits the fingerprint gate and ends unchanged.
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    pushClock,
     probe: async () => PROBED_WITH_FRAMES,
     now: () => clock.value,
     onOutcome: (outcome) => seen.push(outcome),
@@ -499,9 +483,9 @@ function bodyOf(call: ClockCall): Record<string, unknown> {
   return JSON.parse(call.payload) as Record<string, unknown>;
 }
 
-// 时钟源的缺省 deps：render 与 push 都不该被调用；测试按需覆盖 weather / tasks / probe / now。
-// Default deps for a clock source: neither render nor push may be called; cases override weather /
-// tasks / probe / now as needed.
+// 时钟源的缺省 deps：push 不该被调用；测试按需覆盖 weather / tasks / probe / now。
+// Default deps for a clock source: push may not be called; cases override weather / tasks / probe /
+// now as needed.
 function clockDeps(
   config: AppConfig,
   pushClock: NonNullable<RunDeps["pushClock"]>,
@@ -509,7 +493,6 @@ function clockDeps(
 ): RunDeps {
   return {
     config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
     push: () => assert.fail("push 不该被调用 / push must not be called"),
     pushClock,
     now: () => CLOCK_NOW,
@@ -564,12 +547,10 @@ test("source=clock：取一次天气、推一份 JSON 快照，字段顺序与�
   assert.deepEqual(quote, { text: expectedQuote.text, author: expectedQuote.author ?? "" });
   const tasks = body.tasks as Record<string, unknown>;
   assert.deepEqual(Object.keys(tasks), ["total", "items"]);
-  const plan = todayPlan(config.dashboard.blocks, CLOCK_NOW, "Asia/Shanghai");
-  assert.equal(tasks.total, plan.shown.length + plan.remaining);
-  assert.deepEqual(
-    tasks.items,
-    plan.shown.slice(0, 12).map((task) => ({ text: task.text, due: task.due, done: task.done })),
-  );
+  // 没有任务快照时今日待办为空，不再回退 config.dashboard。
+  // Without a task snapshot nothing is due today; config.dashboard is not a fallback.
+  assert.equal(tasks.total, 0);
+  assert.deepEqual(tasks.items, []);
 });
 
 test("source=clock：天气抛错 → weather 为 null，仍 pushed", async () => {
@@ -645,7 +626,6 @@ test("source=clock：pushClock 未接线 → render_failed，push 不被调用",
   const config = testConfig({ source: "clock" });
   const outcome = await runOnce({
     config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
     push: () => assert.fail("push 不该被调用 / push must not be called"),
     now: () => CLOCK_NOW,
   });
@@ -689,21 +669,12 @@ test("source=clock：pushClock 返回 bad_payload → push_failed，指纹不记
   assert.equal(calls.length, 2);
 });
 
-test("source=dashboard / image 不发时钟头（回归）", async () => {
-  for (const source of ["dashboard", "image"] as const) {
-    const config = testConfig({ source, image: source === "image" ? "sunset.png" : null });
-    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-    const outcome = await runOnce({
-      config,
-      render: renderPages(1),
-      push,
-      loadImage: async () => whitePng(),
-      now: () => CLOCK_NOW,
-    });
-    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]!.opts?.clock, undefined, `source ${source} 不该带时钟头 / must not send the clock header`);
-  }
+test("source=dashboard：走时钟快照，pushClock 被调一次，结果 pushed 1 页", async () => {
+  const config = testConfig({ source: "dashboard" });
+  const { pushClock, calls } = clockPushWith();
+  const outcome = await runOnce(clockDeps(config, pushClock));
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
 });
 
 /* ---- 指纹门控 / Fingerprint gate ---- */
@@ -765,10 +736,10 @@ test("立即推送 force：内容指纹未变仍推送，且不走探活跳过�
 });
 
 test("立即推送 force：push 的 minIntervalMs 改为 0", async () => {
-  const config = testConfig({ intervalMs: 600000, persist: true });
+  const config = testConfig({ intervalMs: 600000, persist: true, source: "image", image: "sunset.png" });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const outcome = await runOnce(
-    { config, render: renderPages(1), push, now: () => CLOCK_NOW },
+    { config, push, loadImage: async () => whitePng(), now: () => CLOCK_NOW },
     newPushGate(),
     { force: true },
   );
@@ -1053,12 +1024,10 @@ test("任务快照：collectedAt 过期只影响画板标题，快照 tasks 不�
   assert.equal(bodies[0], bodies[1]);
 });
 
-test("任务快照：tasks 抛错、返回 null 或未注入时退回 config.dashboard", async () => {
+test("任务快照：tasks 抛错、返回 null 或未注入时今日待办为空，不回退 config.dashboard", async () => {
   const config = testConfig({ source: "clock" });
   config.clock.quote = FIXED_QUOTE;
   config.dashboard.blocks = [{ type: "list", items: [{ text: "配置里的活", due: "2026-01-15", done: false }] }];
-  const plan = todayPlan(config.dashboard.blocks, CLOCK_NOW, "Asia/Shanghai");
-  assert.equal(plan.heading, "今日 · 1 项");
 
   const injected: Array<RunDeps["tasks"]> = [
     async () => {
@@ -1074,11 +1043,8 @@ test("任务快照：tasks 抛错、返回 null 或未注入时退回 config.das
     );
     assert.deepEqual(outcome, { status: "pushed", pages: 1 });
     const payloadTasks = bodyOf(calls[0]!).tasks as { total: number; items: unknown[] };
-    assert.equal(payloadTasks.total, plan.shown.length + plan.remaining);
-    assert.deepEqual(
-      payloadTasks.items,
-      plan.shown.slice(0, 12).map((task) => ({ text: task.text, due: task.due, done: task.done })),
-    );
+    assert.equal(payloadTasks.total, 0);
+    assert.deepEqual(payloadTasks.items, []);
   }
 });
 

@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：推送调度：「到点没有」的纯判定、跑一次的编排、内容指纹门控、以及可 start/stop 的定时器。
- * 指纹没变就不推，每 6 h 兜底一次；渲染、读图与推送都由调用方注入，本文件不联网、不启动 HTTP
+ * 指纹没变就不推，每 6 h 兜底一次；读图与推送都由调用方注入，本文件不联网、不启动 HTTP
  * 服务、除注入的 now 之外不读时钟。
  *
  * English: Push scheduling: the due check, the once-through orchestration, content fingerprint
  * gating and a start/stop timer. An unchanged fingerprint pushes nothing, with a six-hour
- * backstop. Rendering, image loading and pushing are injected; this file does no networking, starts
+ * backstop. Image loading and pushing are injected; this file does no networking, starts
  * no HTTP server, and reads no clock but the injected one.
  *
  * 冻结：失败也更新 lastAttemptAt，弱网时不会每一拍都去打设备；改这个取舍就是改调度语义。
@@ -25,12 +25,7 @@ import type {
   PushResult,
   StateRead,
 } from "../device/client.js";
-import type { DashboardDocument } from "../render/document.js";
-import {
-  todayPlan,
-  type ClockTaskPlan,
-  type ClockWeather,
-} from "../render/clock.js";
+import type { ClockTaskPlan, ClockWeather } from "../render/clock.js";
 import { almanacFor, almanacSegments } from "../render/lunar.js";
 import type { AlmanacSegment } from "../render/lunar.js";
 import { photoToFrame, quantize16 } from "../render/photo.js";
@@ -147,8 +142,6 @@ export function applyOutcome(health: PushHealth, outcome: RunOutcome, now: numbe
 export interface RunDeps {
   /// 当前配置：设备地址、节奏与看板文档。/ Current config: address, cadence and document.
   config: AppConfig;
-  /// 注入 paintPages，测试里换成假的。/ Injected paintPages; a fake in tests.
-  render: (doc: DashboardDocument, opts?: { fontFamily?: string }) => Uint8Array[];
   /// 注入 pushPages，测试里换成假的。/ Injected pushPages; a fake in tests.
   push: (
     target: DeviceTarget,
@@ -329,9 +322,9 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
     }
   }
   const quote = deps.config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
-  // 任务快照优先：注入了就取一次，取不到或抛错当没有，退回配置里的看板区块（旧行为不变）。
-  // The task snapshot wins: one fetch when injected, and a null or a throw falls back to the
-  // configured blocks, which is the old behaviour.
+  // 任务快照：注入了就取一次，取不到或抛错当空快照（今日待办为空）。
+  // The task snapshot: one fetch when injected, and a null or a throw counts as an empty snapshot
+  // (no tasks due today).
   let snapshot: TaskSnapshot | null = null;
   if (deps.tasks !== undefined) {
     try {
@@ -340,13 +333,14 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
       snapshot = null;
     }
   }
-  // 有快照走 taskPlan 的三类窗口，没有就退回手填看板的 todayPlan，行为不变；两者共用一个提过的函数。
-  // A snapshot goes through taskPlan's three windows, without one the hand-filled board keeps
-  // todayPlan so the old behaviour stands; both share the one extracted helper.
-  const plan =
-    snapshot === null
-      ? todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ)
-      : planFromSnapshot(snapshot, now, CLOCK_TZ);
+  // 有快照走 taskPlan 的三类窗口，没有就按空快照算，今日待办为空。
+  // A snapshot goes through taskPlan's three windows; without one an empty snapshot is used, so
+  // nothing is due today.
+  const plan = planFromSnapshot(
+    snapshot ?? { collectedAt: now, listName: null, items: [] },
+    now,
+    CLOCK_TZ,
+  );
   // 农历行按东八区的那一天算；它变了快照内容就变，指纹门控因此在跨日那一拍自然推送。
   // The lunar line follows the UTC+8 day; when it changes the snapshot content changes, so the
   // fingerprint gate pushes on the day boundary on its own.
@@ -371,14 +365,16 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   };
 }
 
-/// 跑一次：按内容源出帧 → 指纹门控 → 推送，把三种失败都折成 outcome，绝不抛。
+/// 跑一次：按内容源准备一页 → 指纹门控 → 推送，把三种失败都折成 outcome，绝不抛。
+/// 两路：image 走照片 → PNG，其余（含 dashboard）走时钟快照。
 /// 指纹没变就不推（只探活一次）；距上次成功推送满 6 h 或从未推过时必推。
 /// 手动立即推送（`force`）会绕过指纹门控与客户端限频，重发当前快照并用当前 `utc` 校时。
-/// One run: render by content source, gate on the fingerprint, then push, folding the three kinds
-/// of failure into outcomes and never throwing. An unchanged fingerprint pushes nothing (it only
-/// probes once); six hours since the last success, or no success at all, always pushes. A manual
-/// immediate push (`force`) bypasses the fingerprint gate and the client rate limit, resending the
-/// current snapshot so the device calibrates its clock with the current `utc`.
+/// One run: prepare one page by content source, gate on the fingerprint, then push, folding the
+/// three kinds of failure into outcomes and never throwing. Two paths: image goes photo to PNG,
+/// everything else (dashboard included) goes clock snapshot. An unchanged fingerprint pushes
+/// nothing (it only probes once); six hours since the last success, or no success at all, always
+/// pushes. A manual immediate push (`force`) bypasses the fingerprint gate and the client rate
+/// limit, resending the current snapshot so the device calibrates its clock with the current `utc`.
 export async function runOnce(
   deps: RunDeps,
   gate: PushGate = newPushGate(),
@@ -387,17 +383,7 @@ export async function runOnce(
   let prepared: Prepared;
   try {
     const source = deps.config.push.source;
-    if (source === "image") {
-      prepared = await imagePage(deps);
-    } else if (source === "clock") {
-      prepared = await clockPage(deps);
-    } else {
-      const gray = deps.render(deps.config.dashboard);
-      prepared = {
-        pages: gray.map((bytes) => ({ bytes, contentType: "image/x-readpico-1bpp" })),
-        fingerprint: fingerprintOf(gray),
-      };
-    }
+    prepared = source === "image" ? await imagePage(deps) : await clockPage(deps);
   } catch (error) {
     return { status: "render_failed", message: describe(error) };
   }
