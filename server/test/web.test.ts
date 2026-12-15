@@ -537,7 +537,7 @@ test("GET / 带书库卡：选文件的 input 与状态行、列表容器都在"
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    assert.match(response.body, /书库 \/ Books/);
+    assert.match(response.body, /书库/);
     // 只接受这两种书，与后端的扩展名白名单一致。
     // Only these two kinds, matching the backend's extension whitelist.
     assert.match(response.body, /accept="\.txt,\.epub,text\/plain,application\/epub\+zip"/);
@@ -577,7 +577,7 @@ test("GET /style.css 有书库卡的位置与书行样式", async () => {
 
 /* ---- 两栏 / Two columns ---- */
 
-test("GET / 照片与书库卡带两栏容器，按钮英文是小字", async () => {
+test("GET / 照片与书库卡带两栏容器，且不再带英文副文", async () => {
   await withApp(async (app) => {
     const page = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
@@ -586,14 +586,16 @@ test("GET / 照片与书库卡带两栏容器，按钮英文是小字", async ()
     // Both the photo and the book card hold one two-column container with two panes in it.
     assert.match(page.body, /class="card-split"/);
     assert.match(page.body, /class="card-pane"/);
-    // 按钮里的英文是单独的小字行，不再折成两三行。
-    // The English inside a button is its own small second line instead of wrapping onto two or three.
-    assert.match(page.body, /class="btn-en"/);
+    // 静态壳只留中文，英文副文元素不再存在。
+    // The static shell is Chinese-only, so no English sub-label element remains.
+    assert.doesNotMatch(page.body, /class="(?:title|tab|btn)-en"|class="en"/);
 
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(css.statusCode, 200);
-    assert.match(css.body, /\.btn-en/);
+    // 只给英文副文用的样式块一并删除。
+    // The rules that only served the English sub-labels are gone too.
+    assert.doesNotMatch(css.body, /\.(?:title|tab|btn)-en|\.en\b/);
   });
 });
 
