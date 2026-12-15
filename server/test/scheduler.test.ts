@@ -229,6 +229,29 @@ test("createScheduler：到点才推，间隔前进后才推第三拍", async ()
   assert.equal(scheduler.lastAttemptAt(), now + 300000);
 });
 
+test("createScheduler：tick(true) 不受 intervalMs 到点限制，普通 tick() 仍被 too_soon 拦截", async () => {
+  const clock = { value: 5_000_000 };
+  let ink = 0;
+  const render: RunDeps["render"] = () => {
+    ink += 1;
+    return [new Uint8Array([ink])];
+  };
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const scheduler = createScheduler({
+    config: testConfig({ intervalMs: 300000 }),
+    render,
+    push,
+    now: () => clock.value,
+  });
+
+  assert.deepEqual(await scheduler.tick(), { status: "pushed", pages: 1 });
+  assert.deepEqual(await scheduler.tick(), { status: "skipped", reason: "too_soon" });
+  assert.deepEqual(await scheduler.tick(true), { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.opts?.minIntervalMs, 0);
+  assert.equal(scheduler.lastAttemptAt(), clock.value);
+});
+
 test("createScheduler：上一拍还在跑时再 tick 不产生第二次推送", async () => {
   let release: (result: PushResult) => void = () => undefined;
   const gate = new Promise<PushResult>((resolve) => {
@@ -703,6 +726,48 @@ test("指纹门控：内容没变，第二拍不推且只探活一次", async ()
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
   assert.equal(rig.calls.length, 1);
   assert.equal(rig.probes(), 1);
+});
+
+test("立即推送 force：内容指纹未变仍推送，且不走探活跳过分支", async () => {
+  const gate: PushGate = newPushGate();
+  const rig = gateRig();
+  rig.config.clock.quote = FIXED_QUOTE;
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
+  assert.equal(rig.calls.length, 1);
+  assert.equal(rig.probes(), 1);
+
+  assert.deepEqual(await runOnce(rig.deps, gate, { force: true }), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+  assert.equal(rig.probes(), 1);
+});
+
+test("立即推送 force：push 的 minIntervalMs 改为 0", async () => {
+  const config = testConfig({ intervalMs: 600000, persist: true });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce(
+    { config, render: renderPages(1), push, now: () => CLOCK_NOW },
+    newPushGate(),
+    { force: true },
+  );
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.opts?.minIntervalMs, 0);
+});
+
+test("source=clock：force 时 pushClock 收到 minIntervalMs 0 与当前 utc", async () => {
+  const gate = newPushGate();
+  const rig = gateRig();
+
+  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+  assert.equal(bodyOf(rig.calls[0]!).utc, Math.floor(CLOCK_NOW / 1000));
+
+  rig.clock.value += 60_000;
+  assert.deepEqual(await runOnce(rig.deps, gate, { force: true }), { status: "pushed", pages: 1 });
+  assert.equal(rig.calls.length, 2);
+  assert.equal(rig.calls[1]!.opts?.minIntervalMs, 0);
+  assert.equal(bodyOf(rig.calls[1]!).utc, Math.floor((CLOCK_NOW + 60_000) / 1000));
 });
 
 test("指纹门控：内容一变就推", async () => {

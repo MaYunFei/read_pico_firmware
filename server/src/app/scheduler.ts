@@ -328,10 +328,17 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
 
 /// 跑一次：按内容源出帧 → 指纹门控 → 推送，把三种失败都折成 outcome，绝不抛。
 /// 指纹没变就不推（只探活一次）；距上次成功推送满 6 h 或从未推过时必推。
+/// 手动立即推送（`force`）会绕过指纹门控与客户端限频，重发当前快照并用当前 `utc` 校时。
 /// One run: render by content source, gate on the fingerprint, then push, folding the three kinds
 /// of failure into outcomes and never throwing. An unchanged fingerprint pushes nothing (it only
-/// probes once); six hours since the last success, or no success at all, always pushes.
-export async function runOnce(deps: RunDeps, gate: PushGate = newPushGate()): Promise<RunOutcome> {
+/// probes once); six hours since the last success, or no success at all, always pushes. A manual
+/// immediate push (`force`) bypasses the fingerprint gate and the client rate limit, resending the
+/// current snapshot so the device calibrates its clock with the current `utc`.
+export async function runOnce(
+  deps: RunDeps,
+  gate: PushGate = newPushGate(),
+  opts?: { force?: boolean },
+): Promise<RunOutcome> {
   let prepared: Prepared;
   try {
     const source = deps.config.push.source;
@@ -351,7 +358,8 @@ export async function runOnce(deps: RunDeps, gate: PushGate = newPushGate()): Pr
   }
 
   const now = (deps.now ?? Date.now)();
-  const forced = gate.pushedAt === 0 || now - gate.pushedAt >= CALIBRATE_MS;
+  const force = opts?.force === true;
+  const forced = force || gate.pushedAt === 0 || now - gate.pushedAt >= CALIBRATE_MS;
   if (!forced && prepared.fingerprint === gate.fingerprint) {
     // 内容没变：只探活一次，看设备是不是刚重启（重启后屏上还是状态页，得马上补一帧）。
     // Nothing changed: probe once to catch a just-rebooted device, whose screen is still the status view.
@@ -387,12 +395,16 @@ export async function runOnce(deps: RunDeps, gate: PushGate = newPushGate()): Pr
         };
       }
       result = await deps.pushClock(target, prepared.clockPayload, {
-        minIntervalMs: deps.config.push.intervalMs,
+        // 手动强制推送绕过客户端限频，立即送达当前快照。
+        // A manual forced push bypasses the client rate limit to deliver the current snapshot now.
+        minIntervalMs: force ? 0 : deps.config.push.intervalMs,
         now: deps.now ?? Date.now,
       });
     } else {
       result = await deps.push(target, prepared.pages, {
-        minIntervalMs: deps.config.push.intervalMs,
+        // 手动强制推送绕过客户端限频，立即送达当前快照。
+        // A manual forced push bypasses the client rate limit to deliver the current snapshot now.
+        minIntervalMs: force ? 0 : deps.config.push.intervalMs,
         persist: deps.config.push.persist,
       });
     }
@@ -430,7 +442,9 @@ export interface SchedulerDeps extends RunDeps {
 
 /// 可 start/stop 的调度器。/ A scheduler that can be started and stopped.
 export interface Scheduler {
-  tick(): Promise<RunOutcome>;
+  /// 跑一拍；`force` 跳过到点检查并强制重发当前快照。
+  /// Runs one tick; `force` skips the due check and forces a resend of the current snapshot.
+  tick(force?: boolean): Promise<RunOutcome>;
   start(): void;
   stop(): void;
   lastAttemptAt(): number;
@@ -457,18 +471,20 @@ export function createScheduler(deps: SchedulerDeps, tickMs: number = DEFAULT_TI
   let stopped = false;
   let stopTimer: (() => void) | null = null;
 
-  async function tick(): Promise<RunOutcome> {
+  async function tick(force?: boolean): Promise<RunOutcome> {
     // 停过或上一拍还在跑：这一拍什么都不做，`too_soon` 只表示「本次没跑」。
     // Stopped, or the previous tick is still running: this tick does nothing; `too_soon` only means "did not run".
     if (stopped || running) return skipped();
-    if (!isDue(now(), lastAttempt, deps.config.push.intervalMs)) return skipped();
+    // 手动立即推送跳过到点检查；定时拍的 `tick()` 仍按间隔到点才跑。
+    // A manual immediate push skips the due check; the timer's `tick()` still runs only when due.
+    if (force !== true && !isDue(now(), lastAttempt, deps.config.push.intervalMs)) return skipped();
 
     running = true;
     // 成败都记这一次尝试，避免弱网时每 15 s 打一次设备。
     // The attempt counts either way, so a weak link is not hit every 15 s.
     let outcome: RunOutcome = skipped();
     try {
-      outcome = await runOnce(deps, gate);
+      outcome = await runOnce(deps, gate, { force: force === true });
     } finally {
       running = false;
       lastAttempt = now();

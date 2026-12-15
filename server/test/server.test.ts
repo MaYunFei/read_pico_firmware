@@ -368,7 +368,7 @@ test("PUT /api/dashboard：合法则只换 dashboard 段，非法 JSON 形状 40
 
 /* ---- 调度与设备 / Scheduling and device ---- */
 
-test("改 push.intervalMs 会重建调度器：紧接着推一拍成功，然后立刻再推是 too_soon", async () => {
+test("改 push.intervalMs 会重建调度器；POST /api/push 强制重发当前快照并绕过限频", async () => {
   const device = await startFakeDevice();
   try {
     await withApp({ auth: NO_PASSWORD, now: clockNow }, async ({ app }) => {
@@ -385,11 +385,12 @@ test("改 push.intervalMs 会重建调度器：紧接着推一拍成功，然后
       assert.deepEqual(pushed.json(), { status: "pushed", pages: 1 });
       assert.equal(device.frames(), 1);
 
-      // 同一时刻再推：调度器按间隔跳过，设备一帧也不该再收。
-      // Pushing again at the same instant is skipped by the interval, so no extra frame lands.
-      const skipped = await app.inject({ method: "POST", url: "/api/push" });
-      assert.deepEqual(skipped.json(), { status: "skipped", reason: "too_soon" });
-      assert.equal(device.frames(), 1);
+      // 同一时刻内容未变再推：手动立即推送绕过节拍、指纹与客户端限频，设备再收一帧。
+      // Pushing unchanged content at the same instant: a manual immediate push bypasses the due
+      // check, the fingerprint and the client rate limit, so another frame lands.
+      const forced = await app.inject({ method: "POST", url: "/api/push" });
+      assert.deepEqual(forced.json(), { status: "pushed", pages: 1 });
+      assert.equal(device.frames(), 2);
 
       const changed = await app.inject({
         method: "PUT",
@@ -405,17 +406,16 @@ test("改 push.intervalMs 会重建调度器：紧接着推一拍成功，然后
       const body = state.json() as { ok: boolean; lastAttemptAt: number; lastOutcome: unknown };
       assert.equal(body.ok, true);
       assert.equal(body.lastAttemptAt, 0);
-      // 被跳过的那一拍不跑 runOnce，所以 lastOutcome 留下的还是上一次真正的推送。
-      // A skipped tick never runs runOnce, so lastOutcome still holds the last real push.
+      // 改配置不跑一拍，lastOutcome 留下的还是上一次真正的推送。
+      // A config change runs no tick, so lastOutcome still holds the last real push.
       assert.deepEqual(body.lastOutcome, { status: "pushed", pages: 1 });
 
-      // 推满新间隔后再推：到点且过了 client 的限频，走的是新配置里的 300000。
-      // One new interval later the tick is due and the client's rate limit has passed too, on the
-      // new config's 300000.
+      // 新配置下再手动立即推：仍能立即送达，设备再收一帧。
+      // A manual immediate push under the new config still delivers at once, adding one more frame.
       advance(300000);
       const again = await app.inject({ method: "POST", url: "/api/push" });
       assert.deepEqual(again.json(), { status: "pushed", pages: 1 });
-      assert.equal(device.frames(), 2);
+      assert.equal(device.frames(), 3);
     });
   } finally {
     await device.close();

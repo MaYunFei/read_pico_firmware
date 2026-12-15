@@ -407,7 +407,7 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     return (await readConfigJson(deps.configPath)).dashboard ?? null;
   });
 
-  app.post("/api/push", async () => scheduler.tick());
+  app.post("/api/push", async () => scheduler.tick(true));
 
   // 收一张照片：先解一次再落盘，解不开的字节永远进不了目录。文件名取内容的 sha1 前 12 位，
   // 同一张图重复上传因此落在同一个名字上，第二次直接复用。
