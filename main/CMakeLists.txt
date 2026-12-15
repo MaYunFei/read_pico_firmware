@@ -3,6 +3,7 @@ set(main_requires
     read_pico_net
     read_pico_transfer
     read_pico_canvas
+    read_pico_clock
     read_pico_listen
     read_pico_search
     espressif__qrcode
@@ -43,6 +44,8 @@ idf_component_register(
         "canvas/canvas_convert.c"
         "canvas/canvas_decode.c"
         "canvas/canvas_persist.c"
+        "canvas/clock_board_layout.c"
+        "canvas/clock_board_render.c"
         "book/book_store.c"
         "book/book_progress.c"
         "book/book_source.c"
