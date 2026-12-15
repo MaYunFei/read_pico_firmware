@@ -220,6 +220,26 @@ class Painter {
     return this.ctx.measureText(text).width;
   }
 
+  // 单行真实墨迹框：基线度量缺省时回退到字体上沿与行高差。
+  // The real ink box of one line; missing metrics fall back to the font's ascent and line height.
+  inkMetrics(
+    base: number,
+    bold: boolean,
+    text: string,
+  ): { left: number; right: number; ascent: number; descent: number; width: number } {
+    this.ctx.font = this.font(base, bold);
+    const metrics = this.ctx.measureText(text);
+    const ascent = Number.isFinite(metrics.actualBoundingBoxAscent)
+      ? metrics.actualBoundingBoxAscent
+      : this.ascent(base, bold);
+    const descent = Number.isFinite(metrics.actualBoundingBoxDescent)
+      ? metrics.actualBoundingBoxDescent
+      : this.lineHeight(base, bold) - this.ascent(base, bold);
+    const left = Number.isFinite(metrics.actualBoundingBoxLeft) ? metrics.actualBoundingBoxLeft : 0;
+    const right = Number.isFinite(metrics.actualBoundingBoxRight) ? metrics.actualBoundingBoxRight : metrics.width;
+    return { left, right, ascent, descent, width: right + left };
+  }
+
   // 单行落字并返回行高；放不下就截断加省略号，与 paint.ts 的 lineText 同义。
   // Paints one line and returns its height; text that does not fit is truncated with an ellipsis,
   // the same rule as paint.ts's lineText.
@@ -677,6 +697,7 @@ interface ClockLayout {
   quoteSize: number;
   quoteLines: string[];
   quoteTop: number;
+  quoteAuthorTop: number;
   tasksRuleY: number;
   tasksTop: number;
   // 实际要画的任务计划：行数已在排版里按高度砍过。
@@ -727,15 +748,15 @@ function layout(painter: Painter, input: ClockBoardInput, quotePainter: Painter 
 
   const rect: ClockRect = {
     x: CLOCK_BOARD.margin,
-    y: bodyTop + 15,
+    y: bodyTop,
     width: CLOCK_BOARD.leftWidth,
-    height: 190,
+    height: COMMON_RULE_Y - bodyTop,
     timePx: Math.round(timeSize),
     datePx: 0,
     dateGap: 0,
   };
-  const weatherRuleY = rect.y + rect.height + 16;
-  const weatherTop = weatherRuleY + 6;
+  const weatherRuleY = COMMON_RULE_Y;
+  const weatherTop = COMMON_RULE_Y + Math.max((BOTTOM - COMMON_RULE_Y - weatherHeight(painter)) / 2, 0);
 
   // 顶部通栏：左侧日期 / 周几 / 农历，右侧胶囊；基线与宽度都在这里算好。
   // Top bar: date / weekday / lunar on the left, capsule on the right; baseline and widths are
@@ -765,11 +786,12 @@ function layout(painter: Painter, input: ClockBoardInput, quotePainter: Painter 
 
   // 右栏：固定分区，名言与任务分别在自己区域内按高度缩排。
   // Right column: fixed regions; the quote and tasks shrink within their own areas.
-  const quoteTop = QUOTE_TOP;
-  const quoteAreaHeight = QUOTE_AREA_HEIGHT;
-  const tasksRuleY = TASKS_RULE_Y;
+  const quoteAuthorTop =
+    COMMON_RULE_Y - QUOTE_AUTHOR_BOTTOM_GAP - painter.lineHeight(CLOCK_BOARD.authorSize, false);
+  const quoteBodyAvailable = quoteAuthorTop - BODY_TOP - QUOTE_BODY_AUTHOR_GAP;
+  const tasksRuleY = COMMON_RULE_Y;
   const tasksTop = TASKS_TOP;
-  const tasksAvailable = Math.max(CLOCK_BOARD.height - CLOCK_BOARD.margin - tasksTop, 0);
+  const tasksAvailable = Math.max(BOTTOM - tasksTop, 0);
   const total = input.plan.shown.length + input.plan.remaining;
   const heading = taskHeadingText(input.plan.heading);
   const tasks = fitTasks(painter, input, heading, total, tasksAvailable);
@@ -777,11 +799,18 @@ function layout(painter: Painter, input: ClockBoardInput, quotePainter: Painter 
   let quoteLines = wrapQuote(quotePainter, input.quote, quoteSize);
   while (
     quoteSize > CLOCK_BOARD.minimumSize &&
-    quoteHeight(quotePainter, input.quote, quoteLines, quoteSize) > quoteAreaHeight
+    quotePainter.blockHeight(quoteSize, false, CLOCK_BOARD.quoteLineSpacing, quoteLines) > quoteBodyAvailable
   ) {
     quoteSize = Math.max(CLOCK_BOARD.minimumSize, quoteSize - 4);
     quoteLines = wrapQuote(quotePainter, input.quote, quoteSize);
   }
+  const quoteBlockHeight = quotePainter.blockHeight(
+    quoteSize,
+    false,
+    CLOCK_BOARD.quoteLineSpacing,
+    quoteLines,
+  );
+  const quoteTop = BODY_TOP + Math.max((quoteBodyAvailable - quoteBlockHeight) / 2, 0);
 
   return {
     rect,
@@ -807,6 +836,7 @@ function layout(painter: Painter, input: ClockBoardInput, quotePainter: Painter 
     quoteSize,
     quoteLines,
     quoteTop,
+    quoteAuthorTop,
     tasksRuleY,
     tasksTop,
     plan: tasks,
@@ -1033,20 +1063,21 @@ function drawWeather(painter: Painter, weather: ClockWeather | null, top: number
 // B-48 栅格的固定几何：排版与绘制共用同一份常量。
 // Fixed geometry from the B-48 grid, shared by layout and painting.
 const BODY_TOP = CLOCK_BOARD.margin + CLOCK_BOARD.topBarHeight + CLOCK_BOARD.topRule; // 106
+const BOTTOM = CLOCK_BOARD.height - CLOCK_BOARD.margin; // 644
 const RIGHT_RIGHT = CLOCK_BOARD.width - CLOCK_BOARD.margin; // 1176
 const COLUMN_LINE_X = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth; // 585
-const QUOTE_TOP = BODY_TOP + 15; // 121
-const QUOTE_AREA_HEIGHT = 194;
-const QUOTE_INDENT = 22;
+const COMMON_RULE_Y = 315;
 const QUOTE_MAX_LINES = 3;
-const QUOTE_MARK_SIZE = 120;
-const QUOTE_MARK_BASELINE = 100;
+const QUOTE_GUTTER = 72;
+const BODY_X = CLOCK_BOARD.rightLeft + QUOTE_GUTTER; // 694
+const QUOTE_MARK_SIZE = 100;
 const QUOTE_MARK_COLOR = shade(221 / 255); // #DDDDDD
-const TASKS_RULE_Y = QUOTE_TOP + QUOTE_AREA_HEIGHT; // 315
-const TASKS_TOP = QUOTE_TOP + 200; // 321
-const WEATHER_RULE_Y = QUOTE_TOP + 190 + 16; // 327
-const TASK_ROWS_MAX = 5;
-const TASK_ROW_HEIGHT = 52;
+const QUOTE_MARK_GAP = 8;
+const QUOTE_AUTHOR_BOTTOM_GAP = 16;
+const QUOTE_BODY_AUTHOR_GAP = 8;
+const TASKS_TOP = COMMON_RULE_Y + 14; // 329
+const TASK_ROWS_MAX = 6;
+const TASK_ROW_HEIGHT = 46;
 const TASK_BOX_RADIUS = 4;
 const TASK_DUE_GAP = 12;
 const RULE_COLOR = shade(187 / 255); // #BBBBBB
@@ -1064,8 +1095,9 @@ export function taskHeadingText(heading: string): string {
 }
 
 /// 右上角待办计数：两位数，不足补零。/ The task count: two digits, zero-padded.
-export function taskCountText(total: number): string {
-  return String(total).padStart(2, "0");
+export function taskCountText(total: number, shown: number): string {
+  if (total <= TASK_ROWS_MAX) return String(total).padStart(2, "0");
+  return `${String(shown).padStart(2, "0")}+${total - shown}`;
 }
 
 // 名言段要画的行；quote 为 null 时没有行，整段按一行高度占位。
@@ -1074,7 +1106,7 @@ export function taskCountText(total: number): string {
 // More than three lines keep the first three, with the third truncated and ellipsized.
 function wrapQuote(painter: Painter, quote: Quote | null, size: number): string[] {
   if (quote === null) return [];
-  const width = rightWidth() - QUOTE_INDENT;
+  const width = rightWidth() - QUOTE_GUTTER;
   const all = painter.lines(size, false, quote.text, width);
   if (all.length <= QUOTE_MAX_LINES) return all;
   const kept = all.slice(0, QUOTE_MAX_LINES);
@@ -1082,20 +1114,8 @@ function wrapQuote(painter: Painter, quote: Quote | null, size: number): string[
   return kept;
 }
 
-// 名言段高度：折行高度，有作者再加间隔与作者行。
-// Quote segment height: the wrapped block, plus the gap and the author line when there is one.
-function quoteHeight(painter: Painter, quote: Quote | null, lines: readonly string[], size: number): number {
-  if (quote === null) return painter.lineHeight(size, false);
-  let height = painter.blockHeight(size, false, CLOCK_BOARD.quoteLineSpacing, lines);
-  const author = quote.author;
-  if (author !== undefined && author !== "") {
-    height += CLOCK_BOARD.quoteAuthorGap + painter.lineHeight(CLOCK_BOARD.authorSize, false);
-  }
-  return height;
-}
-
-// 任务段高度：长得下的任务行数用它挑，行高固定 52。
-// Task segment height: used to pick how many rows fit; every row is 52 tall.
+// 任务段高度：长得下的任务行数用它挑，行高固定 46。
+// Task segment height: used to pick how many rows fit; every row is 46 tall.
 function tasksHeight(painter: Painter, plan: ClockTaskPlan): number {
   let height = painter.lineHeight(CLOCK_BOARD.taskHeadingSize, true) + CLOCK_BOARD.headingGap;
   if (plan.shown.length === 0) {
@@ -1111,17 +1131,35 @@ function tasksHeight(painter: Painter, plan: ClockTaskPlan): number {
 // 名言段：装饰引号 + 折行引文（最多三行）+ 右对齐作者；quote 为 null 时一笔不画。
 // The quote segment: decorative mark, wrapped text (three lines at most) and a right-aligned
 // author; a null quote paints nothing.
-function drawQuote(painter: Painter, quote: Quote | null, size: number, lines: readonly string[], top: number): void {
+function drawQuote(
+  painter: Painter,
+  authorPainter: Painter,
+  quote: Quote | null,
+  size: number,
+  lines: readonly string[],
+  top: number,
+  authorTop: number,
+): void {
   if (quote === null) return;
-  // 装饰引号：衬线 120 px 浅灰，基线压在正文左上。
-  // The decorative mark: 120 px serif in light gray, its baseline at the body's upper left.
+  // 装饰引号放左侧专用栏：按真实墨迹贴右沿，放不下就缩字号。
+  // The mark lives in the left gutter: right-aligned by real ink, shrinking if it will not fit.
+  let markSize = QUOTE_MARK_SIZE;
+  let markMetrics = painter.inkMetrics(markSize, false, "“");
+  const gutterWidth = BODY_X - QUOTE_MARK_GAP - CLOCK_BOARD.rightLeft;
+  while (markSize > CLOCK_BOARD.minimumSize && markMetrics.width > gutterWidth) {
+    markSize -= 2;
+    markMetrics = painter.inkMetrics(markSize, false, "“");
+  }
+  const markLeft = BODY_X - QUOTE_MARK_GAP - markMetrics.right;
+  const markInkTop = Math.max(top - 4, BODY_TOP + 2);
+  const markBaseline = markInkTop + markMetrics.ascent;
   painter.lineText(
     "“",
-    QUOTE_MARK_SIZE,
+    markSize,
     false,
     QUOTE_MARK_COLOR,
-    CLOCK_BOARD.rightLeft - 4,
-    top + QUOTE_MARK_BASELINE - painter.ascent(QUOTE_MARK_SIZE, false),
+    markLeft,
+    markBaseline - painter.ascent(markSize, false),
     rightWidth(),
     "left",
   );
@@ -1129,17 +1167,14 @@ function drawQuote(painter: Painter, quote: Quote | null, size: number, lines: r
     size,
     false,
     CLOCK_BOARD.quoteLineSpacing,
-    CLOCK_BOARD.rightLeft + QUOTE_INDENT,
+    BODY_X,
     top,
     shade(0.08),
     lines,
   );
   const author = quote.author;
   if (author === undefined || author === "") return;
-  // 作者行底部贴名言区底边留 6 px。
-  // The author line's bottom sits 6 px above the quote area's floor.
-  const authorTop = top + QUOTE_AREA_HEIGHT - 6 - painter.lineHeight(CLOCK_BOARD.authorSize, false);
-  painter.lineText(
+  authorPainter.lineText(
     `—— ${author}`,
     CLOCK_BOARD.authorSize,
     false,
@@ -1157,18 +1192,18 @@ function drawQuote(painter: Painter, quote: Quote | null, size: number, lines: r
 function drawTasks(painter: Painter, plan: ClockTaskPlan, top: number): void {
   // 待办横线、天气横线与两栏竖线。
   // The tasks rule, the weather rule and the column divider.
-  painter.box(CLOCK_BOARD.rightLeft, TASKS_RULE_Y, rightWidth(), 1, RULE_COLOR);
-  painter.box(CLOCK_BOARD.margin, WEATHER_RULE_Y, CLOCK_BOARD.leftWidth, 1, RULE_COLOR);
+  painter.box(CLOCK_BOARD.rightLeft, COMMON_RULE_Y, rightWidth(), 1, RULE_COLOR);
+  painter.box(CLOCK_BOARD.margin, COMMON_RULE_Y, CLOCK_BOARD.leftWidth, 1, RULE_COLOR);
   painter.box(
     COLUMN_LINE_X,
     BODY_TOP,
     1,
-    CLOCK_BOARD.height - CLOCK_BOARD.margin - BODY_TOP,
+    BOTTOM - BODY_TOP,
     RULE_COLOR,
   );
 
   const total = plan.shown.length + plan.remaining;
-  const countText = taskCountText(total);
+  const countText = taskCountText(total, plan.shown.length);
   const countWidth = painter.width(CLOCK_BOARD.taskHeadingSize, false, countText);
   const headingHeight = painter.lineText(
     taskHeadingText(plan.heading),
@@ -1346,9 +1381,22 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
   const laid = layout(painter, input, quotePainter);
 
   if (input.paintClock) {
-    // 时间落在矩形顶：基线 = rect.y + ascent，日期不画（datePx = 0 交给顶栏）。
-    // The time sits at the rect's top: baseline = rect.y + ascent; no date (datePx = 0, top bar).
-    painter.lineText(laid.time, laid.timeSize, true, shade(0), CLOCK_BOARD.margin, laid.rect.y, CLOCK_BOARD.leftWidth, "left");
+    // 时间按真实墨迹在矩形内垂直居中：墨迹上沿 = rect.y + (rect.height - inkH) / 2。
+    // The time is centred by real ink inside the rect: ink top = rect.y + (rect.height - inkH) / 2.
+    const metrics = painter.inkMetrics(laid.timeSize, true, laid.time);
+    const inkHeight = metrics.ascent + metrics.descent;
+    const inkTop = laid.rect.y + (laid.rect.height - inkHeight) / 2;
+    const baseline = inkTop + metrics.ascent;
+    painter.lineText(
+      laid.time,
+      laid.timeSize,
+      true,
+      shade(0),
+      CLOCK_BOARD.margin,
+      baseline - painter.ascent(laid.timeSize, true),
+      CLOCK_BOARD.leftWidth,
+      "left",
+    );
   } else {
     // 有设备端时钟时整块留白：时间由设备自己画，矩形就是 clockBoardRect() 那一块。
     // With a device clock the block stays blank: the device paints the time itself, and the
@@ -1358,7 +1406,15 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
 
   drawTopBar(painter, laid);
   drawWeather(painter, input.weather, laid.weatherTop);
-  drawQuote(quotePainter, input.quote, laid.quoteSize, laid.quoteLines, laid.quoteTop);
+  drawQuote(
+    quotePainter,
+    painter,
+    input.quote,
+    laid.quoteSize,
+    laid.quoteLines,
+    laid.quoteTop,
+    laid.quoteAuthorTop,
+  );
   drawTasks(painter, laid.plan, laid.tasksTop);
 
   return readGray(ctx);
