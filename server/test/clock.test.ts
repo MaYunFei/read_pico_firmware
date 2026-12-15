@@ -27,6 +27,7 @@ import {
   clockBoardRect,
   clockDateText,
   clockTimeText,
+  compactDateText,
   paintClockBoard,
   shiftBreak,
   todayPlan,
@@ -43,6 +44,11 @@ import { SYMBOLS, type WeatherSymbol } from "../src/weather.js";
 const WIDTH = CLOCK_BOARD.width;
 const HEIGHT = CLOCK_BOARD.height;
 const PIXELS = WIDTH * HEIGHT;
+// 顶栏横线以下的正文起点：等于 margin + topBarHeight + topRule = 106。
+// The body's top below the top bar rule: margin + topBarHeight + topRule = 106.
+const BODY_TOP = CLOCK_BOARD.margin + CLOCK_BOARD.topBarHeight + CLOCK_BOARD.topRule;
+// 天气段内容顶：矩形底 + 16 + 6 = 333。/ Weather content top: rect bottom + 16 + 6 = 333.
+const WEATHER_TOP = 333;
 
 // 2026-12-13 12:30 上海 / 同日 04:30 UTC。/ 2026-12-13 12:30 in Shanghai, 04:30 the same day in UTC.
 const NOW = Date.UTC(2026, 11, 13, 4, 30, 0);
@@ -146,7 +152,7 @@ function rowInk(gray: Uint8Array, y: number, left: number, width: number): numbe
 function inkBands(gray: Uint8Array, left: number, width: number): Array<[number, number]> {
   const bands: Array<[number, number]> = [];
   let start = -1;
-  for (let y = 0; y < HEIGHT; y += 1) {
+  for (let y = BODY_TOP; y < HEIGHT; y += 1) {
     const inked = rowInk(gray, y, left, width) > 0;
     if (inked && start < 0) start = y;
     if (!inked && start >= 0) {
@@ -158,7 +164,7 @@ function inkBands(gray: Uint8Array, left: number, width: number): Array<[number,
   return bands;
 }
 
-// 右栏一切内容都落在 x < 1172、y < 640 之内。/ Everything in the right column stays inside that box.
+// 右栏一切内容都落在 x < 1176、y < 644 之内。/ Everything in the right column stays inside that box.
 function assertRightColumnInside(gray: Uint8Array): void {
   const rightEdge = WIDTH - CLOCK_BOARD.margin;
   const bottom = HEIGHT - CLOCK_BOARD.margin;
@@ -190,17 +196,17 @@ test("静止帧：左栏有墨、设备时钟矩形按 paintClock 留白", () =>
   assert.ok(hasInk(clock, rect.x, rect.y, rect.width, rect.height));
 });
 
-test("clockBoardRect：矩形与字号落在左栏内", () => {
+test("clockBoardRect：B-48 栅格的矩形与字号", () => {
   const rect = clockBoardRect(input());
-  assert.equal(rect.x, 44);
-  assert.equal(rect.width, 530);
-  assert.ok(rect.height > 0);
-  assert.ok(rect.timePx <= CLOCK_BOARD.timeSize);
-  assert.ok(rect.timePx >= CLOCK_BOARD.minimumSize);
-  assert.equal(rect.datePx, 36);
-  assert.ok(rect.dateGap >= 0);
-  assert.ok(rect.x + rect.width <= 574);
-  assert.ok(rect.y >= CLOCK_BOARD.margin);
+  assert.equal(rect.x, 40);
+  assert.equal(rect.y, 121);
+  assert.equal(rect.width, 545);
+  assert.equal(rect.height, 190);
+  assert.equal(rect.timePx, 185);
+  assert.equal(rect.timePx, CLOCK_BOARD.timeSize);
+  assert.equal(rect.datePx, 0);
+  assert.equal(rect.dateGap, 0);
+  assert.ok(rect.x + rect.width <= CLOCK_BOARD.rightLeft - CLOCK_BOARD.columnGap);
   assert.ok(rect.y + rect.height <= HEIGHT - CLOCK_BOARD.margin);
 });
 
@@ -218,28 +224,44 @@ function rectBands(gray: Uint8Array, rect: { y: number; height: number }): Array
   );
 }
 
-test("阳历字号：datePx 是 36，与 27 px 的农历行视觉等高", () => {
-  assert.equal(clockBoardRect(input()).datePx, 36);
-  assert.equal(clockBoardRect(input({ now: WIDEST_DATE })).datePx, 36);
+test("compactDateText：YYYY.MM.DD，按给定时区取", () => {
+  assert.equal(compactDateText(NOW, ZONE), "2026.12.13");
+  assert.equal(compactDateText(WIDEST_DATE, ZONE), "2026.12.31");
+  // 04:30 UTC 是上海同日，换到 UTC 日期仍是 2026.12.13。
+  // 04:30 UTC is the same day in Shanghai, and UTC still reads 2026.12.13.
+  assert.equal(compactDateText(NOW, "UTC"), "2026.12.13");
 });
 
-test("阳历字号：最宽的日期在 36 px 下仍留在左栏里", () => {
+test("datePx：本帧恒为 0，日期改由顶栏画", () => {
+  assert.equal(clockBoardRect(input()).datePx, 0);
+  assert.equal(clockBoardRect(input({ now: WIDEST_DATE })).datePx, 0);
+});
+
+test("时钟矩形：只画时间，不再画日期行", () => {
   const now = WIDEST_DATE;
-  assert.equal(clockDateText(now, ZONE), "2026 年 12 月 31 日 · 周四");
-  const rect = clockBoardRect(input({ now }));
   const gray = paintClockBoard(input({ now }));
+  const rect = clockBoardRect(input({ now }));
   const bands = rectBands(gray, rect);
-  assert.ok(bands.length >= 2, `矩形里只有 ${bands.length} 条墨迹带 / fewer than two bands in the rect`);
-  // 第一条带是时间行，它之后的都算日期行（标点可能把它切成几条）。
-  // The first band is the time row; everything after it belongs to the date row, which punctuation
-  // may split into several bands.
-  const dateTop = bands[1]![0];
-  const dateBottom = bands[bands.length - 1]![1];
-  const inkRight = rightmostInk(gray, dateTop, dateBottom);
-  assert.ok(inkRight >= CLOCK_BOARD.margin, "日期行没有墨 / no ink in the date row");
-  const room = CLOCK_BOARD.leftWidth - 24;
-  const used = inkRight - CLOCK_BOARD.margin + 1;
-  assert.ok(used <= room, `日期行越出左栏：${used} > ${room} / the date line runs past the column`);
+  assert.equal(bands.length, 1, `矩形里出现了 ${bands.length} 条墨迹带 / expected only the time band`);
+  const inkRight = rightmostInk(gray, bands[0]![0], bands[0]![1]);
+  assert.ok(inkRight >= CLOCK_BOARD.margin, "时间行没有墨 / no ink in the time row");
+  assert.ok(inkRight <= CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth, "时间行越出左栏 / time runs past the column");
+});
+
+test("顶部日期：最宽的日期仍在顶栏里，不撞右侧胶囊", () => {
+  const now = WIDEST_DATE;
+  assert.equal(compactDateText(now, ZONE), "2026.12.31");
+  assert.equal(clockDateText(now, ZONE), "2026 年 12 月 31 日 · 周四");
+  const gray = paintClockBoard(input({ now, almanac: ALMANAC }));
+  assert.ok(hasInk(gray, CLOCK_BOARD.margin, CLOCK_BOARD.margin, CLOCK_BOARD.leftWidth, CLOCK_BOARD.topBarHeight));
+  // 顶栏墨迹不越过右边界。
+  // Top bar ink never crosses the right margin.
+  for (let y = 0; y < BODY_TOP; y += 1) {
+    assert.equal(rowInk(gray, y, WIDTH - CLOCK_BOARD.margin, CLOCK_BOARD.margin), 0, `顶栏越出右边界：y=${y}`);
+  }
+  // 右上角仍然是白底（胶囊右边缘不越过 margin）。
+  // The top-right corner stays white (the capsule stops at the margin).
+  assert.equal(pixelAt(gray, WIDTH - CLOCK_BOARD.margin, 72), 255);
 });
 
 test("超长地名：折在左栏里", () => {
@@ -363,7 +385,7 @@ test("天气图标：三种降水两两可分", () => {
 // right circle reaches x=138), but black ink must never touch the temperature column (its left edge is
 // margin + iconBox + weatherRowGap = 146). Vertically it still stays in the weather segment.
 test("天气图标：黑墨不压到温度文字", () => {
-  const limitX = 44 + 84 + 18 - 2; // = 144，留 2 px 余量 / 2 px of slack
+  const limitX = CLOCK_BOARD.margin + CLOCK_BOARD.iconBox + CLOCK_BOARD.weatherRowGap - 2;
   for (const symbol of SYMBOLS) {
     const box = inkBounds(weatherFrame(symbol)); // 只扫 < 128 的像素 / only pixels below 128
     assert.ok(box !== null, `${symbol} 没有黑墨 / no black ink`);
@@ -487,7 +509,7 @@ test("quoteOfDay：同一天恒定、相邻两天不同、池子至少 30 条", 
   }
 });
 
-test("右栏：x >= 618 现在有墨，且不越过 1172 / 640", () => {
+test("右栏：x >= rightLeft 现在有墨，且不越过右边界与下边界", () => {
   const withContent = paintClockBoard(
     input({
       quote: { text: "学而时习之，不亦说乎。", author: "孔子" },
@@ -566,18 +588,18 @@ test("右栏：7 条计划 + 名言 + 农历仍落在下边界以内", () => {
       almanac: ALMANAC,
     }),
   );
-  // 七条都比以前多出来的行，都靠排版把名言压小后挤进 640 以内。
-  // The extra rows beyond the old cap only fit because the layout shrinks the quote; the floor is 640.
+  // 任务行数按新的固定任务区高度截断，墨迹仍不越过下边界。
+  // Rows are trimmed to the new fixed task area, and ink still stays above the bottom boundary.
   assertRightColumnAboveBottom(gray);
   assertRightColumnInside(gray);
 });
 
-test("右栏：12 条计划全部放得下，不出现计数行", () => {
-  const rows = taskRows(12);
+test("右栏：6 条计划全部放得下，不出现计数行", () => {
+  const rows = taskRows(6);
   const gray = paintClockBoard(input({ quote: null, plan: plan(rows) }));
   const bands = inkBands(gray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  // 细线 + 小标题 + 12 行：十二条都在版面上，所以没有「还有 N 项」那一行。
-  // Hairline + heading + twelve rows: all twelve fit, so no「还有 N 项」line.
+  // 细线 + 小标题 + 6 行：新任务区高度下六条都在版面上，所以没有「还有 N 项」那一行。
+  // Hairline + heading + six rows: six fit in the new task area, so no「还有 N 项」line.
   assert.equal(bands.length, 2 + rows.length);
   assertRightColumnAboveBottom(gray);
   assertRightColumnInside(gray);
@@ -679,26 +701,32 @@ function rightmostInk(gray: Uint8Array, top: number, bottom: number): number {
   return -1;
 }
 
-test("农历行：设备时钟矩形仍然全白", () => {
+test("农历：设备时钟矩形仍然全白", () => {
   const rect = clockBoardRect(input({ almanac: ALMANAC }));
   const gray = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
   assertAllWhite(gray, rect.x, rect.y, rect.width, rect.height);
 });
 
-test("农历行：在矩形之外，且与天气块至少隔 24 px", () => {
+test("农历：移到顶部通栏，矩形下方只留天气", () => {
   const rect = clockBoardRect(input({ almanac: ALMANAC }));
-  const gray = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
-  const runs = inkRuns(gray, rect.y + rect.height + 1);
-  assert.ok(runs.length >= 2, `矩形下方只有 ${runs.length} 段墨 / fewer than two runs below the rect`);
-  const line = runs[0]!;
-  const weather = runs[1]!;
-  const belowRect = rect.y + rect.height;
-  assert.ok(line.top > belowRect, `农历行进了矩形：${line.top} <= ${belowRect} / almanac ink inside the rect`);
-  const gap = weather.top - line.bottom - 1;
-  assert.ok(gap >= 24, `农历行贴住天气：间距 ${gap} < 24 / almanac too close to the weather block`);
+  const withAlmanac = paintClockBoard(input({ paintClock: false, almanac: ALMANAC }));
+  const without = paintClockBoard(input({ paintClock: false, almanac: [] }));
+  assert.notDeepEqual(withAlmanac, without);
+  // 两帧只在顶栏不同：正文起点以下逐像素相同。
+  // The frames differ only in the top bar: identical pixel for pixel from the body top down.
+  for (let y = BODY_TOP; y < HEIGHT; y += 1) {
+    for (let x = 0; x < WIDTH; x += 1) {
+      assert.equal(pixelAt(withAlmanac, x, y), pixelAt(without, x, y), `顶栏外被农历改动：(${x}, ${y})`);
+    }
+  }
+  // 矩形下方只有天气一段，且从 weatherTop 开始。
+  // Below the rect only the weather run remains, starting at weatherTop.
+  const runs = inkRuns(withAlmanac, rect.y + rect.height + 1);
+  assert.equal(runs.length, 1, `矩形下方有 ${runs.length} 段墨 / expected only the weather run`);
+  assert.ok(runs[0]!.top >= WEATHER_TOP, `天气墨迹早于 ${WEATHER_TOP}：${runs[0]!.top}`);
 });
 
-test("农历行：看板仍能画全（天气、名言、任务都在）", () => {
+test("农历：看板仍能画全（天气、名言、任务都在）", () => {
   const rect = clockBoardRect(input({ almanac: ALMANAC }));
   const gray = paintClockBoard({
     ...input({ paintClock: false, almanac: ALMANAC }),
@@ -706,8 +734,8 @@ test("农历行：看板仍能画全（天气、名言、任务都在）", () =>
     plan: plan([task("回邮件", "今天")], 2),
   });
   const runs = inkRuns(gray, rect.y + rect.height + 1);
-  assert.ok(runs.length >= 2, `矩形下方只有 ${runs.length} 段墨 / fewer than two runs below the rect`);
-  const weather = runs[1]!;
+  assert.ok(runs.length >= 1, `矩形下方没有墨 / no ink below the rect`);
+  const weather = runs[0]!;
   assert.ok(
     hasInk(gray, CLOCK_BOARD.margin, weather.top, CLOCK_BOARD.iconBox, weather.bottom - weather.top + 1),
     "天气图标没墨 / no ink in the weather icon",
@@ -718,13 +746,13 @@ test("农历行：看板仍能画全（天气、名言、任务都在）", () =>
   );
 });
 
-test("dateGap：恒为底距 6，带不带农历都一样", () => {
-  assert.equal(clockBoardRect(input()).dateGap, 6);
-  assert.equal(clockBoardRect(input({ almanac: ALMANAC })).dateGap, 6);
-  assert.equal(clockBoardRect(input({ almanac: [] })).dateGap, 6);
+test("dateGap：恒为 0，带不带农历都一样", () => {
+  assert.equal(clockBoardRect(input()).dateGap, 0);
+  assert.equal(clockBoardRect(input({ almanac: ALMANAC })).dateGap, 0);
+  assert.equal(clockBoardRect(input({ almanac: [] })).dateGap, 0);
 });
 
-test("农历行：不给字段与给空数组逐字节相同", () => {
+test("农历：不给字段与给空数组逐字节相同", () => {
   const without = paintClockBoard(input());
   assert.deepEqual(paintClockBoard({ ...input(), almanac: [] }), without);
   // 段全是空串时同样一笔不画。/ All-empty segments paint nothing either.
@@ -733,46 +761,80 @@ test("农历行：不给字段与给空数组逐字节相同", () => {
     { text: "", bold: false },
   ];
   assert.deepEqual(paintClockBoard({ ...input(), almanac: blanks }), without);
-  // 矩形也走三行：三条路径算出同一块，且仍是改动前的那些值（dateGap 除外）。
-  // 只钉字体无关的字段，纵向三个数随本机 CJK 字体变。
-  // The rect keeps the three-row path too: one block from all three paths, still the pre-change
-  // values apart from dateGap. Only the font-independent fields are pinned; the vertical three
-  // follow the host's CJK family.
+  // 矩形仍由固定分区给出，与农历有无无关。
+  // The rect comes from the fixed partitions, independent of the almanac.
   const rect = clockBoardRect(input());
   assert.deepEqual(clockBoardRect({ ...input(), almanac: [] }), rect);
   assert.deepEqual(clockBoardRect({ ...input(), almanac: blanks }), rect);
-  assert.equal(rect.x, 44);
-  assert.equal(rect.width, 530);
-  assert.equal(rect.datePx, 36);
-  assert.equal(rect.dateGap, 6);
+  assert.equal(rect.x, 40);
+  assert.equal(rect.width, 545);
+  assert.equal(rect.datePx, 0);
+  assert.equal(rect.dateGap, 0);
 });
 
-test("农历行：过长时降字号，墨迹不越出左栏", () => {
-  const rect = clockBoardRect(input({ almanac: ALMANAC }));
-  const right = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
-  // 农历行那一段里最右的一个墨点；矩形只由字体与字号决定，与段内容无关。
-  // The rightmost ink in the almanac run; the rect follows the font and sizes, never the text.
-  function inkOf(segments: readonly AlmanacSegment[]): number {
+test("农历：过长时截字，顶栏墨迹不越出右边界", () => {
+  const right = WIDTH - CLOCK_BOARD.margin;
+  // 顶栏里最右的一个墨点；横线与胶囊都不得越过 margin。
+  // The rightmost ink in the top bar; neither rule nor capsule may cross the margin.
+  function topInkRight(segments: readonly AlmanacSegment[]): number {
     const gray = paintClockBoard(input({ paintClock: false, almanac: segments }));
-    const line = inkRuns(gray, rect.y + rect.height + 1)[0];
-    assert.ok(line !== undefined, "矩形下方没有墨 / no ink below the rect");
-    return rightmostInk(gray, line.top, line.bottom);
+    let last = -1;
+    for (let y = 0; y < BODY_TOP; y += 1) {
+      for (let x = WIDTH - 1; x >= 0; x -= 1) {
+        if (pixelAt(gray, x, y) !== 255) {
+          if (x > last) last = x;
+          break;
+        }
+      }
+    }
+    return last;
   }
-  // 27 px 放不下三段，降字号后仍是一行。
-  // Three segments do not fit at 27 px; after stepping down they still stay on one line.
   const long: readonly AlmanacSegment[] = [
     { text: "冬月廿九", bold: false },
     { text: "冰雪节、腊八节、小年、除夕", bold: true },
     { text: "距春节 62 天", bold: false },
   ];
-  const last = inkOf(long);
-  assert.ok(last >= 0, "降字号后没有墨 / no ink after stepping down");
-  assert.ok(last <= right, `墨迹越出左栏：${last} > ${right} / ink past the left column`);
-
-  // 只剩首段仍超宽：截字补「…」，同样不越界。
-  // Even a single over-wide segment stays inside; it is truncated with an ellipsis.
+  const last = topInkRight(long);
+  assert.ok(last >= 0, "顶栏没有墨 / no ink in the top bar");
+  assert.ok(last < right, `墨迹越出右边界：${last} >= ${right} / ink past the right margin`);
   const enormous: readonly AlmanacSegment[] = [{ text: "冬月廿九".repeat(20), bold: false }];
-  const cutLast = inkOf(enormous);
-  assert.ok(cutLast > 0, "截字后没有墨 / no ink after truncation");
-  assert.ok(cutLast <= right, `截字后越出左栏：${cutLast} > ${right} / truncated ink past the left column`);
+  const cutLast = topInkRight(enormous);
+  assert.ok(cutLast >= 0, "截字后顶栏没有墨 / no ink after truncation");
+  assert.ok(cutLast < right, `截字后越出右边界：${cutLast} >= ${right} / truncated ink past the right margin`);
+});
+
+test("顶部通栏：2 px 横线与右侧胶囊", () => {
+  const gray = paintClockBoard(input({ almanac: ALMANAC }));
+  const ruleY = CLOCK_BOARD.margin + CLOCK_BOARD.topBarHeight;
+  assert.equal(ruleY, 104);
+  assert.equal(CLOCK_BOARD.topRule, 2);
+  for (const y of [ruleY, ruleY + 1]) {
+    for (const x of [CLOCK_BOARD.margin, 600, WIDTH - CLOCK_BOARD.margin - 1]) {
+      assert.equal(pixelAt(gray, x, y), 34, `横线 ${x},${y} 不是 #222222`);
+    }
+    assert.equal(pixelAt(gray, CLOCK_BOARD.margin - 1, y), 255, "横线越到左边距外");
+    assert.equal(pixelAt(gray, WIDTH - CLOCK_BOARD.margin, y), 255, "横线越到右边距外");
+  }
+  // 胶囊底 #EAEAEA，右侧 16 px 内边距处只有底色。
+  // The capsule fill is #EAEAEA; inside the right 16 px padding only the fill shows.
+  assert.equal(pixelAt(gray, WIDTH - CLOCK_BOARD.margin - 8, 72), 234);
+  assert.equal(pixelAt(gray, WIDTH - CLOCK_BOARD.margin, 72), 255);
+  // 顶栏上方与左右边距全白。
+  // Above the top bar and in both side margins everything stays white.
+  assertAllWhite(gray, 0, 0, WIDTH, CLOCK_BOARD.margin);
+  assertAllWhite(gray, 0, CLOCK_BOARD.margin, CLOCK_BOARD.margin, CLOCK_BOARD.topBarHeight);
+});
+
+test("固定分区：quoteTop=121、tasksRuleY=315、tasksTop=321", () => {
+  const quoteGray = paintClockBoard(
+    input({ quote: { text: "学而时习之，不亦说乎。", author: "孔子" }, plan: plan([task("写验收命令", "今天")]) }),
+  );
+  const quoteBands = inkBands(quoteGray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+  assert.ok(quoteBands[0]![0] >= 121, `名言早于 quoteTop：${quoteBands[0]![0]}`);
+  assert.ok(quoteBands[0]![1] < 315, `名言越过 tasksRuleY：${quoteBands[0]![1]}`);
+  // quote 为 null 时右栏第一条带就是任务细线，固定落在 tasksTop = 321。
+  // With a null quote the first right-column band is the task hairline, fixed at tasksTop = 321.
+  const noQuote = paintClockBoard(input({ quote: null, plan: EMPTY_PLAN }));
+  const bands = inkBands(noQuote, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+  assert.deepEqual(bands[0], [321, 321]);
 });

@@ -822,13 +822,6 @@ test("指纹门控：推失败不记账，下一拍再推同一份内容", async
 // 一天。/ One day.
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-// 农历带的高度：从时钟矩形底往下取这么高，足够罩住整行字。
-// 4 行分配后农历行基线在矩形底 + 93 上下，墨迹落在 66–93 px，所以取 120。
-// The almanac band's height, measured down from the clock rectangle's bottom: enough for the line.
-// After the four-row split the baseline sits about 93 px below the rect and the ink spans 66–93,
-// so the band takes 120.
-const ALMANAC_BAND_HEIGHT = 120;
-
 // 跨日两拍用的固定名言：名言按天换，锁住它才能保证「其余不变」。
 // The fixed quote for the two-tick day-boundary case: quotes change per day, so pin it to keep
 // everything but the date equal.
@@ -842,18 +835,6 @@ async function pixelsOf(bytes: Uint8Array): Promise<Uint8ClampedArray> {
   const context = canvas.getContext("2d");
   context.drawImage(image, 0, 0);
   return context.getImageData(0, 0, CLOCK_BOARD.width, CLOCK_BOARD.height).data;
-}
-
-// 一块矩形里最暗的通道值；255 表示整块全白。/ The darkest channel value in a rectangle; 255 is all white.
-function darkestIn(data: Uint8ClampedArray, x: number, y: number, width: number, height: number): number {
-  let darkest = 255;
-  for (let row = y; row < y + height; row += 1) {
-    for (let column = x; column < x + width; column += 1) {
-      const at = (row * CLOCK_BOARD.width + column) * 4;
-      darkest = Math.min(darkest, data[at]!, data[at + 1]!, data[at + 2]!, data[at + 3]!);
-    }
-  }
-  return darkest;
 }
 
 test("农历行：跨日帧变了，第二拍照推", async () => {
@@ -888,7 +869,7 @@ test("农历行：同一天 60 s 后内容不变，不推", async () => {
   assert.equal(rig.probes(), 1);
 });
 
-test("农历行：帧里左栏那块真有农历，去掉 almanac 就全白", async () => {
+test("农历行：顶栏真有农历，去掉 almanac 就少墨", async () => {
   const config = testConfig({ source: "clock" });
   config.clock.quote = FIXED_QUOTE;
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
@@ -901,30 +882,40 @@ test("农历行：帧里左栏那块真有农历，去掉 almanac 就全白", as
   });
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
 
-  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
-  const bandTop = rect.y + rect.height;
-
-  // 推送帧：矩形下方那条带里有墨。/ The pushed frame carries ink in the band under the rectangle.
-  const painted = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
-  const darkest = darkestIn(painted, rect.x, bandTop, CLOCK_BOARD.leftWidth, ALMANAC_BAND_HEIGHT);
+  // 顶部通栏里深色像素数；农历在左栏日期旁，去掉 almanac 后应少这部分墨。
+  // Dark pixels in the top bar; the lunar text sits beside the date, so dropping almanac removes ink.
+  const left = CLOCK_BOARD.margin;
+  const top = CLOCK_BOARD.margin;
+  const width = CLOCK_BOARD.leftWidth;
+  const height = CLOCK_BOARD.topBarHeight;
+  function darkCount(gray: Uint8Array): number {
+    let count = 0;
+    for (let row = top; row < top + height; row += 1) {
+      for (let column = left; column < left + width; column += 1) {
+        if (gray[row * CLOCK_BOARD.width + column]! < 200) count += 1;
+      }
+    }
+    return count;
+  }
+  const withLunar = paintClockBoard(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  const bare = paintClockBoard({ ...clockInput(config, CLOCK_NOW, FAKE_WEATHER), almanac: [] });
+  const fullInk = darkCount(withLunar);
   assert.ok(
-    darkest < 255,
-    `农历带里应该有字 / the almanac band should carry glyphs: darkest ${darkest}`,
+    fullInk > darkCount(bare),
+    `顶栏有农历时应多出墨：${fullInk} <= ${darkCount(bare)}`,
   );
 
-  // 同一份输入把农历清空：那块全白，证明墨确实来自农历行。
-  // 空数组与完全不传逐字节相同（clock.test.ts 有这一条），所以拿空数组当对照合法。
-  // The same input with the lunar line cleared: the band stays white, which proves the ink is it.
-  // An empty array paints byte for byte what an absent field does (clock.test.ts says so), so the
-  // empty array is a valid contrast here.
-  const bare = paintClockBoard({ ...clockInput(config, CLOCK_NOW, FAKE_WEATHER), almanac: [] });
-  let bareDarkest = 255;
-  for (let row = bandTop; row < bandTop + ALMANAC_BAND_HEIGHT; row += 1) {
-    for (let column = rect.x; column < rect.x + CLOCK_BOARD.leftWidth; column += 1) {
-      bareDarkest = Math.min(bareDarkest, bare[row * CLOCK_BOARD.width + column]!);
+  // 推送帧（paintClock=false 只留白时钟矩形）的顶栏与带农历的同一帧一致。
+  // The pushed frame (paintClock=false blanks only the clock rect) keeps the same top bar.
+  const painted = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
+  let pushedInk = 0;
+  for (let row = top; row < top + height; row += 1) {
+    for (let column = left; column < left + width; column += 1) {
+      const at = (row * CLOCK_BOARD.width + column) * 4;
+      if (painted[at]! < 200) pushedInk += 1;
     }
   }
-  assert.equal(bareDarkest, 255, `不带农历时那块应全白 / the band should be white without it: ${bareDarkest}`);
+  assert.equal(pushedInk, fullInk, `推送帧顶栏墨量 ${pushedInk} 应等于带农历帧 ${fullInk}`);
 });
 
 test("农历行：预览与推送帧除时钟矩形外逐字节相同", async () => {

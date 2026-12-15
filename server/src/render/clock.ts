@@ -2,26 +2,23 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：把横版 1216×684 灰度帧（每字节 0=黑、255=白）画成两栏：左栏「时间 / 日期 / 天气」，
- * 右栏「名言 / 今日任务」，并给出设备端时钟矩形与字号。天气图标画矢量图形，不依赖字体字形。
- * 左栏几何不动；不联网、不改文字。
+ * 中文：把横版 1216×684 灰度帧（每字节 0=黑、255=白）画成两栏：顶部通栏「日期 / 周几 / 农历 / 胶囊」、
+ * 左栏「时间 / 天气」与右栏「名言 / 今日任务」，并给出设备端时钟矩形与字号。天气图标画矢量图形，
+ * 不依赖字体字形。不联网、不改文字。
  *
- * English: Paints the landscape 1216x684 grayscale frame (0 = black, 255 = white per byte) in
- * two columns: time / date / weather on the left, the quote and today's tasks on the right. It
- * also reports the device clock rectangle and sizes. The weather icon is vector art, never a font
- * glyph. The left column's geometry never moves; no network, no text edits.
+ * English: Paints the landscape 1216x684 grayscale frame (0 = black, 255 = white per byte) with a
+ * top bar (date / weekday / lunar / capsule), time and weather on the left, the quote and today's
+ * tasks on the right. It also reports the device clock rectangle and sizes. The weather icon is
+ * vector art, never a font glyph. No network, no text edits.
  *
- * 冻结：几何、字号与配色照
- * companion/ReadPicoKit/Sources/ReadPicoKit/DashboardRenderer.swift 的 `ClockBoardLandscape`、
- * `spaceAround`、`deviceClock`、`drawClockBoardQuote` 与 `drawClockBoardTasks`；取舍见
- * docs/adr/0005-clock-board-landscape.md。上一版冻结的是「不画右栏」，本卡按该 ADR 把右栏补上，
- * 所以那一条按卡去掉；其余照旧：不重新设计版式，左栏几何不动，不改 `paint.ts`。
- * Frozen: Geometry, type sizes and colours follow `ClockBoardLandscape`, `spaceAround`,
- * `deviceClock`, `drawClockBoardQuote` and `drawClockBoardTasks` in DashboardRenderer.swift, with
- * the trade-offs recorded in docs/adr/0005-clock-board-landscape.md. The previous banner froze
- * "the right column is never painted"; this task paints it as that ADR decided, so that clause is
- * gone. Everything else stands: the layout is never redesigned, the left column's geometry never
- * moves and `paint.ts` is never touched.
+ * 冻结：几何、字号与配色照 B-48 栅格（docs/local/ui-mock/B-48-em185.png）与本卡数值；
+ * 取舍见 docs/adr/0005-clock-board-landscape.md 与 docs/adr/0012-clock-time-only-date-px-zero.md。
+ * date_px = 0 表示设备只画时间，日期改由顶栏服务端画；不重新设计版式，不改 `paint.ts`。
+ * Frozen: Geometry, type sizes and colours follow the B-48 grid (docs/local/ui-mock/B-48-em185.png)
+ * and this task's numbers; trade-offs live in docs/adr/0005-clock-board-landscape.md and
+ * docs/adr/0012-clock-time-only-date-px-zero.md. date_px = 0 means the device paints only the
+ * time, and the date moves to the server-painted top bar; the layout is never redesigned and
+ * `paint.ts` is never touched.
  */
 
 import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
@@ -69,14 +66,17 @@ export interface ClockBoardInput {
   almanac?: readonly AlmanacSegment[];
 }
 
-/// 定稿常量，数值照 `ClockBoardLandscape`。/ Finished constants, values from `ClockBoardLandscape`.
+/// 定稿常量，数值照 B-48 栅格。/ Finished constants, values from the B-48 grid.
 export const CLOCK_BOARD: Readonly<{
   width: 1216;
   height: 684;
-  margin: 44;
-  leftWidth: 530;
-  rightLeft: 618;
-  timeSize: 206;
+  margin: 40;
+  leftWidth: 545;
+  rightLeft: 622;
+  timeSize: 185;
+  topBarHeight: 64;
+  topRule: 2;
+  columnGap: 36;
   dateSize: 36;
   iconBox: 84;
   temperatureSize: 84;
@@ -101,13 +101,15 @@ export const CLOCK_BOARD: Readonly<{
 }> = {
   width: 1216,
   height: 684,
-  margin: 44,
-  leftWidth: 530,
-  rightLeft: 618,
-  timeSize: 206,
-  // 设备按像素高度画字，31 px 只出 22 px 墨迹；36 才是与 27 px 农历行视觉等高。
-  // The device paints by pixel height: 31 px yields 22 px of ink, so 36 matches the 27 px
-  // almanac row visually.
+  margin: 40,
+  leftWidth: 545,
+  rightLeft: 622,
+  timeSize: 185,
+  topBarHeight: 64,
+  topRule: 2,
+  columnGap: 36,
+  // dateSize 保留给 T-087 / 旧输入；本帧 datePx = 0。
+  // dateSize stays for T-087 / old input; this frame reports datePx = 0.
   dateSize: 36,
   iconBox: 84,
   temperatureSize: 84,
@@ -152,11 +154,6 @@ const STACK_MIN_WIDTH = 90;
 const TASK_LIMIT = 12;
 // 一天的毫秒数；日序号按它换算。/ Milliseconds in a day, the unit of the day number.
 const DAY_MS = 86_400_000;
-// 日期行底边离矩形底边的间距，设备据此把日期贴着矩形底往上挂。
-// The date row's bottom keeps this far above the rectangle's bottom; the device hangs the date
-// off that edge with the same number.
-const DATE_BOTTOM_PAD = 6;
-
 const WHITE = "rgb(255, 255, 255)";
 
 // 星期表，索引就是 getUTCDay() 的值。/ The weekday table, indexed by getUTCDay().
@@ -265,6 +262,27 @@ class Painter {
   box(left: number, top: number, width: number, height: number, color: string): void {
     this.ctx.fillStyle = color;
     this.ctx.fillRect(left, top, width, height);
+  }
+
+  // 圆角填充；顶部通栏右侧胶囊用它。/ A rounded filled box, used by the top bar capsule.
+  roundedBox(left: number, top: number, width: number, height: number, radius: number, color: string): void {
+    const ctx = this.ctx;
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(left + r, top);
+    ctx.lineTo(left + width - r, top);
+    ctx.arcTo(left + width, top, left + width, top + r, r);
+    ctx.lineTo(left + width, top + height - r);
+    ctx.arcTo(left + width, top + height, left + width - r, top + height, r);
+    ctx.lineTo(left + r, top + height);
+    ctx.arcTo(left, top + height, left, top + height - r, r);
+    ctx.lineTo(left, top + r);
+    ctx.arcTo(left, top, left + r, top, r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 
   // 空心方框；描边向内收，方框外沿仍落在 left..left+side 之间。
@@ -431,13 +449,22 @@ export function clockTimeText(now: number, timezone: string): string {
   return `${two(fields.hour)}:${two(fields.minute)}`;
 }
 
+// 星期由当地年月日推出：把它当成 UTC 日期，取 UTCDay 就与当地星期对齐。
+// The weekday comes from the local date: treat it as a UTC date, and getUTCDay matches it.
+function localWeekday(fields: { year: number; month: number; day: number }): string {
+  return WEEKDAYS[new Date(Date.UTC(fields.year, fields.month - 1, fields.day)).getUTCDay()] ?? "";
+}
+
 /// `2026 年 12 月 13 日 · 周日`，按 `timezone` 取。/ The date line, read in `timezone`.
 export function clockDateText(now: number, timezone: string): string {
   const fields = zoneFields(now, timezone);
-  // 星期由当地年月日推出：把它当成 UTC 日期，取 UTCDay 就与当地星期对齐。
-  // The weekday comes from the local date: treat it as a UTC date, and getUTCDay matches it.
-  const weekday = WEEKDAYS[new Date(Date.UTC(fields.year, fields.month - 1, fields.day)).getUTCDay()] ?? "";
-  return `${fields.year} 年 ${fields.month} 月 ${fields.day} 日 · 周${weekday}`;
+  return `${fields.year} 年 ${fields.month} 月 ${fields.day} 日 · 周${localWeekday(fields)}`;
+}
+
+/// `2026.12.14`，按 `timezone` 取。/ The compact date, read in `timezone`.
+export function compactDateText(now: number, timezone: string): string {
+  const fields = zoneFields(now, timezone);
+  return `${fields.year}.${two(fields.month)}.${two(fields.day)}`;
 }
 
 /* ---- 今日任务 / Today's tasks ---- */
@@ -571,51 +598,66 @@ function fitTimeSize(painter: Painter, time: string): number {
   return size;
 }
 
-// space-around：每段上下各半份空隙，段与段之间一整份。
-// space-around: half a gap above and below each segment, a full gap between them.
-function spaceAround(heights: readonly number[]): number[] {
-  const available = CLOCK_BOARD.height - CLOCK_BOARD.margin * 2;
-  const total = heights.reduce((sum, height) => sum + height, 0);
-  const gap = Math.max((available - total) / Math.max(heights.length, 1), 0);
-  let y = CLOCK_BOARD.margin + gap / 2;
-  const tops: number[] = [];
-  for (const height of heights) {
-    tops.push(y);
-    y += height + gap;
-  }
-  return tops;
-}
+// 顶部通栏的间距、胶囊尺寸与配色；数值照 B-48 栅格。
+// Top bar gaps, capsule size and colours; values from the B-48 grid.
+const TOP_SMALL_SIZE = 26;
+const TOP_CAPSULE_SIZE = 24;
+const TOP_TEXT_GAP = 12;
+const TOP_CAPSULE_HEIGHT = 44;
+const TOP_CAPSULE_RADIUS = 22;
+const TOP_CAPSULE_PAD = 16;
+const TOP_CAPSULE_GAP = 16;
+const SEGMENT_SEPARATOR = " · ";
+const TOP_DATE_COLOR = shade(0); // #000000
+const TOP_WEEKDAY_COLOR = shade(68 / 255); // #444444
+const TOP_LUNAR_COLOR = shade(102 / 255); // #666666
+const TOP_RULE_COLOR = shade(34 / 255); // #222222
+const TOP_CAPSULE_FILL = shade(234 / 255); // #EAEAEA
+const TOP_CAPSULE_TEXT_COLOR = shade(34 / 255); // #222222
 
-// 一帧的排版结果：矩形、文案与两栏各段落点；绘制只读这一份。
-// The layout of one frame: the rectangle, the texts and both columns' segment tops; painting
-// reads only this.
+// 一帧的排版结果：矩形、文案与各段落点；绘制只读这一份。
+// The layout of one frame: the rectangle, texts and segment tops; painting reads only this.
 interface ClockLayout {
   rect: ClockRect;
-  // 农历行基线；没有农历时为 null。/ The almanac baseline, null when there is no almanac line.
+  // 农历行基线保留字段；顶栏接管后恒为 null。/ Reserved almanac baseline; null once the top bar owns it.
   almanacBaseline: number | null;
+  topRuleY: number;
+  topBarBaseline: number;
+  topDateText: string;
+  topDateLeft: number;
+  topDateWidth: number;
+  topWeekdayText: string;
+  topWeekdayLeft: number;
+  topLunarText: string;
+  topLunarLeft: number;
+  topLunarWidth: number;
+  topCapsuleText: string;
+  topCapsuleLeft: number;
+  topCapsuleTop: number;
+  topCapsuleWidth: number;
   time: string;
-  date: string;
   timeSize: number;
-  timeTop: number;
-  dateTop: number;
+  weatherRuleY: number;
   weatherTop: number;
   quoteSize: number;
   quoteLines: string[];
   quoteTop: number;
+  tasksRuleY: number;
   tasksTop: number;
   // 实际要画的任务计划：行数已在排版里按高度砍过。
   // The plan to paint: its row count has already been trimmed to the height here.
   plan: ClockTaskPlan;
 }
 
-// 是否有农历行：字段缺省或段全是空文本时都不占行。
-// Whether there is an almanac line: an absent field or all-empty segments reserve no row.
-function almanacPresent(segments: readonly AlmanacSegment[] | undefined): boolean {
-  return segments !== undefined && segments.some((segment) => segment.text !== "");
+// 顶栏用的农历段拆分：首段给左侧，其余用分隔符连成右侧胶囊。
+// Split the almanac for the top bar: the first segment goes left, the rest join the right capsule.
+function topBarAlmanac(segments: readonly AlmanacSegment[] | undefined): { lunar: string; capsule: string } {
+  const texts = (segments ?? []).map((segment) => segment.text).filter((text) => text !== "");
+  return { lunar: texts[0] ?? "", capsule: texts.slice(1).join(SEGMENT_SEPARATOR) };
 }
-// 按高度挑能放下的任务行数：从最长的计划往下试，取第一个连名言最小字号也放得下的。
-// Pick the row count that fits: try the full plan downwards and take the first one where even the
-// quote at its minimum size fits.
+
+// 按高度挑能放下的任务行数：从最长的计划往下试，取第一个放得下的。
+// Pick the row count that fits: try the full plan downwards and take the first one that fits.
 function fitTasks(
   painter: Painter,
   input: ClockBoardInput,
@@ -623,12 +665,6 @@ function fitTasks(
   total: number,
   available: number,
 ): ClockTaskPlan {
-  const reservedQuote = quoteHeight(
-    painter,
-    input.quote,
-    wrapQuote(painter, input.quote, CLOCK_BOARD.minimumSize),
-    CLOCK_BOARD.minimumSize,
-  );
   // 极限情况（连一行都放不下）也只用一份行数而不是原来的计划，免得越界。
   // The extreme case (not even one row fits) keeps this row-less plan instead of the input one.
   let chosen: ClockTaskPlan = { heading, shown: [], remaining: total };
@@ -638,7 +674,7 @@ function fitTasks(
       shown: input.plan.shown.slice(0, fit),
       remaining: total - fit,
     };
-    if (tasksHeight(painter, candidate) + reservedQuote <= available) {
+    if (tasksHeight(painter, candidate) <= available) {
       chosen = candidate;
       break;
     }
@@ -646,77 +682,101 @@ function fitTasks(
   return chosen;
 }
 
-// 排版：矩形与各段落点同源，绘制时不再另算一套。
-// Layout: the rectangle and the segment tops come from the same pass, so painting never recomputes.
+// 排版：固定分区同源，绘制时不再另算一套。
+// Layout: fixed partitions from one pass, so painting never recomputes.
 function layout(painter: Painter, input: ClockBoardInput): ClockLayout {
   const time = clockTimeText(input.now, input.timezone);
-  const date = clockDateText(input.now, input.timezone);
   const timeSize = fitTimeSize(painter, time);
-  const timeHeight = painter.lineHeight(timeSize, true);
-  const dateHeight = painter.lineHeight(CLOCK_BOARD.dateSize, true);
-  // 有农历时纵向分配多一行，天气段随之下移；没有农历时行数组与改动前一模一样。
-  // With an almanac the split reserves one more row and the weather moves down; without one the
-  // row array is exactly the one from before.
-  const weatherSegment = weatherHeight(painter);
-  const hasAlmanac = almanacPresent(input.almanac);
-  const tops = spaceAround(
-    hasAlmanac
-      ? [timeHeight, dateHeight, ALMANAC_ROW, weatherSegment]
-      : [timeHeight, dateHeight, weatherSegment],
-  );
-  const top = Math.floor(tops[0]!);
-  const bottom = Math.ceil(tops[1]! + dateHeight);
+  const topRuleY = CLOCK_BOARD.margin + CLOCK_BOARD.topBarHeight;
+  const bodyTop = topRuleY + CLOCK_BOARD.topRule;
+
   const rect: ClockRect = {
     x: CLOCK_BOARD.margin,
-    y: top,
+    y: bodyTop + 15,
     width: CLOCK_BOARD.leftWidth,
-    height: Math.max(bottom - top, 1),
+    height: 190,
     timePx: Math.round(timeSize),
-    datePx: CLOCK_BOARD.dateSize,
-    dateGap: DATE_BOTTOM_PAD,
+    datePx: 0,
+    dateGap: 0,
   };
-  // 基线取预留行的底，但不许贴进矩形：矩形底再留 12 px。
-  // The baseline is the reserved row's floor, kept clear of the rectangle: 12 px below its bottom
-  // at the very least.
-  const almanacBaseline = hasAlmanac
-    ? Math.max(rect.y + rect.height + ALMANAC_MIN_BELOW_RECT, tops[2]! + ALMANAC_ROW)
-    : null;
+  const weatherRuleY = rect.y + rect.height + 16;
+  const weatherTop = weatherRuleY + 6;
 
-  // 右栏：先按高度定画几行任务，名言再用剩下的空间缩字号；两段用同一个 available。
-  // Right column: the row count comes from the height first, then the quote shrinks into what is
-  // left; both steps share one `available`.
-  const available = CLOCK_BOARD.height - CLOCK_BOARD.margin * 2;
+  // 顶部通栏：左侧日期 / 周几 / 农历，右侧胶囊；基线与宽度都在这里算好。
+  // Top bar: date / weekday / lunar on the left, capsule on the right; baseline and widths are
+  // computed here.
+  const fields = zoneFields(input.now, input.timezone);
+  const topDateText = compactDateText(input.now, input.timezone);
+  const topWeekdayText = `周${localWeekday(fields)}`;
+  const { lunar, capsule } = topBarAlmanac(input.almanac);
+  const topLunarText = lunar === "" ? "" : `· ${lunar}`;
+  const dateTop = CLOCK_BOARD.margin + (CLOCK_BOARD.topBarHeight - painter.lineHeight(CLOCK_BOARD.dateSize, true)) / 2;
+  const topBarBaseline = dateTop + painter.ascent(CLOCK_BOARD.dateSize, true);
+  const topDateWidth = painter.width(CLOCK_BOARD.dateSize, true, topDateText);
+  const weekdayWidth = painter.width(TOP_SMALL_SIZE, false, topWeekdayText);
+  const lunarWidth = topLunarText === "" ? 0 : painter.width(TOP_SMALL_SIZE, false, topLunarText);
+  const topDateLeft = CLOCK_BOARD.margin;
+  const topWeekdayLeft = topDateLeft + topDateWidth + TOP_TEXT_GAP;
+  const topLunarLeft = topWeekdayLeft + weekdayWidth + TOP_TEXT_GAP;
+  const leftEnd = topLunarLeft + lunarWidth;
+  const rightEdge = CLOCK_BOARD.width - CLOCK_BOARD.margin;
+  const capsuleTextWidth = capsule === "" ? 0 : painter.width(TOP_CAPSULE_SIZE, false, capsule);
+  const desiredCapsuleWidth = capsule === "" ? 0 : capsuleTextWidth + TOP_CAPSULE_PAD * 2;
+  const maxCapsuleWidth = Math.max(rightEdge - leftEnd - TOP_CAPSULE_GAP, 0);
+  const topCapsuleWidth = Math.min(desiredCapsuleWidth, maxCapsuleWidth);
+  const topCapsuleLeft = rightEdge - topCapsuleWidth;
+  const topCapsuleTop = CLOCK_BOARD.margin + (CLOCK_BOARD.topBarHeight - TOP_CAPSULE_HEIGHT) / 2;
+  const topLunarWidth = Math.max(Math.min(lunarWidth, topCapsuleLeft - TOP_CAPSULE_GAP - topLunarLeft), 0);
+
+  // 右栏：固定分区，名言与任务分别在自己区域内按高度缩排。
+  // Right column: fixed regions; the quote and tasks shrink within their own areas.
+  const quoteTop = bodyTop + 15;
+  const quoteAreaHeight = 194;
+  const tasksRuleY = quoteTop + quoteAreaHeight;
+  const tasksTop = quoteTop + 200;
+  const tasksAvailable = Math.max(CLOCK_BOARD.height - CLOCK_BOARD.margin - tasksTop, 0);
   const total = input.plan.shown.length + input.plan.remaining;
   const countHeading = total === 0 ? "今日" : `今日 · ${total} 项`;
   // 只重算标题里的项数，输入自带的「（数据过期）」后缀留着。
   // Only the count is rewritten in the heading, so a suffix such as（数据过期）survives.
   const heading = input.plan.heading.replace(/^今日(?: · \d+ 项)?/u, countHeading);
-  const tasks = fitTasks(painter, input, heading, total, available);
-  const taskHeight = tasksHeight(painter, tasks);
+  const tasks = fitTasks(painter, input, heading, total, tasksAvailable);
   let quoteSize: number = CLOCK_BOARD.quoteSize;
   let quoteLines = wrapQuote(painter, input.quote, quoteSize);
   while (
     quoteSize > CLOCK_BOARD.minimumSize &&
-    quoteHeight(painter, input.quote, quoteLines, quoteSize) + taskHeight > available
+    quoteHeight(painter, input.quote, quoteLines, quoteSize) > quoteAreaHeight
   ) {
     quoteSize = Math.max(CLOCK_BOARD.minimumSize, quoteSize - 4);
     quoteLines = wrapQuote(painter, input.quote, quoteSize);
   }
-  const rightTops = spaceAround([quoteHeight(painter, input.quote, quoteLines, quoteSize), taskHeight]);
 
   return {
     rect,
-    almanacBaseline,
+    almanacBaseline: null,
+    topRuleY,
+    topBarBaseline,
+    topDateText,
+    topDateLeft,
+    topDateWidth,
+    topWeekdayText,
+    topWeekdayLeft,
+    topLunarText,
+    topLunarLeft,
+    topLunarWidth,
+    topCapsuleText: capsule,
+    topCapsuleLeft,
+    topCapsuleTop,
+    topCapsuleWidth,
     time,
-    date,
     timeSize,
-    timeTop: tops[0]!,
-    dateTop: tops[1]!,
-    weatherTop: tops[hasAlmanac ? 3 : 2]!,
+    weatherRuleY,
+    weatherTop,
     quoteSize,
     quoteLines,
-    quoteTop: rightTops[0]!,
-    tasksTop: rightTops[1]!,
+    quoteTop,
+    tasksRuleY,
+    tasksTop,
     plan: tasks,
   };
 }
@@ -1088,88 +1148,73 @@ function drawTasks(painter: Painter, plan: ClockTaskPlan, top: number): void {
   }
 }
 
-/* ---- 农历行 / Almanac line ---- */
+/* ---- 顶部通栏 / Top bar ---- */
 
-// 农历行的字号，也是纵向分配里给它预留的行高；降字号时预留行不跟着缩。
-// The almanac size, which is also the row the vertical split reserves for it; that row never
-// shrinks with the size.
-const ALMANAC_ROW = 27;
-// 字号档位：放不下就逐档往下降；最小档还超就丢末尾段。
-// The size steps, tried in turn; at the smallest step trailing segments are dropped instead.
-const ALMANAC_SIZES: readonly number[] = [ALMANAC_ROW, 25, 23, 22];
-// 农历行墨迹离矩形底至少这么多，防止纵向分配把它贴进矩形。
-// The almanac ink keeps at least this far below the rectangle, whatever the split does.
-const ALMANAC_MIN_BELOW_RECT = 12;
-// 段间分隔，两侧空格也算进宽度。/ The separator between segments; its spaces count too.
-const ALMANAC_SEPARATOR = " · ";
-
-// 已排好的农历行：一个字号档位加“段与分隔交替”的落笔序列。
-// A laid-out almanac line: one size plus the parts (segments and separators alternating) to paint.
-interface AlmanacLine {
-  size: number;
-  parts: readonly AlmanacSegment[];
-}
-
-// 段间插分隔，空段丢掉不做占位。/ Insert separators between segments; empty ones are dropped.
-function almanacParts(segments: readonly AlmanacSegment[]): AlmanacSegment[] {
-  const parts: AlmanacSegment[] = [];
-  for (const segment of segments) {
-    if (segment.text === "") continue;
-    if (parts.length > 0) parts.push({ text: ALMANAC_SEPARATOR, bold: false });
-    parts.push({ text: segment.text, bold: segment.bold });
-  }
-  return parts;
-}
-
-// 一行总宽；段字重不同，逐段量。
-// The line's total width, measured part by part because the weights differ.
-function almanacWidth(painter: Painter, parts: readonly AlmanacSegment[], size: number): number {
-  return parts.reduce((sum, part) => sum + painter.width(size, part.bold, part.text), 0);
-}
-
-// 选字号：先逐档降字号，最小档仍超就从末尾按段丢；只剩首段还超则交给 lineText 截字补「…」。
-// Pick the size: step down through the sizes, then drop trailing segments at the smallest one and
-// leave truncation to lineText when even the first segment alone is too wide.
-function fitAlmanac(painter: Painter, segments: readonly AlmanacSegment[] | undefined): AlmanacLine | null {
-  if (segments === undefined) return null;
-  const parts = almanacParts(segments);
-  if (parts.length === 0) return null;
-  for (const size of ALMANAC_SIZES) {
-    if (almanacWidth(painter, parts, size) <= CLOCK_BOARD.leftWidth) return { size, parts };
-  }
-  const size = ALMANAC_SIZES[ALMANAC_SIZES.length - 1]!;
-  // 每次丢“分隔 + 一段”，剩下的仍是合法交替序列。
-  // Each drop removes a separator and a segment, so what remains is still a valid alternation.
-  for (let count = parts.length - 2; count >= 1; count -= 2) {
-    const trimmed = parts.slice(0, count);
-    if (almanacWidth(painter, trimmed, size) <= CLOCK_BOARD.leftWidth) return { size, parts: trimmed };
-  }
-  return { size, parts: parts.slice(0, 1) };
-}
-
-// 农历行落在时钟矩形下方，左沿与日期行对齐；只画一层，不换行。
-// baseline 由 layout 给出：预留行的底，并且已在矩形下方留出 12 px。
-// The almanac line sits under the clock rectangle, left-aligned with the date line; one line only.
-// `baseline` comes from the layout: the reserved row's floor, already 12 px clear of the rect.
-function drawAlmanac(painter: Painter, line: AlmanacLine | null, baseline: number | null): void {
-  if (line === null || baseline === null) return;
-  const right = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
-  let left = CLOCK_BOARD.margin;
-  for (const part of line.parts) {
-    const room = right - left;
-    if (room <= 0) return;
+// 顶部通栏：左日期 / 周几 / 农历，右胶囊，底部 2 px 横线。
+// The top bar: date / weekday / lunar on the left, the capsule on the right, a 2 px rule below.
+function drawTopBar(painter: Painter, laid: ClockLayout): void {
+  const dateTop = laid.topBarBaseline - painter.ascent(CLOCK_BOARD.dateSize, true);
+  painter.lineText(
+    laid.topDateText,
+    CLOCK_BOARD.dateSize,
+    true,
+    TOP_DATE_COLOR,
+    laid.topDateLeft,
+    dateTop,
+    laid.topWeekdayLeft - laid.topDateLeft,
+    "left",
+  );
+  const smallTop = laid.topBarBaseline - painter.ascent(TOP_SMALL_SIZE, false);
+  painter.lineText(
+    laid.topWeekdayText,
+    TOP_SMALL_SIZE,
+    false,
+    TOP_WEEKDAY_COLOR,
+    laid.topWeekdayLeft,
+    smallTop,
+    laid.topLunarLeft - laid.topWeekdayLeft,
+    "left",
+  );
+  if (laid.topLunarText !== "") {
     painter.lineText(
-      part.text,
-      line.size,
-      part.bold,
-      shade(0.16), // 加深：农历行太浅。/ Darkened: the almanac row read too faint.
-      left,
-      baseline - painter.ascent(line.size, part.bold),
-      room,
+      laid.topLunarText,
+      TOP_SMALL_SIZE,
+      false,
+      TOP_LUNAR_COLOR,
+      laid.topLunarLeft,
+      smallTop,
+      laid.topLunarWidth,
       "left",
     );
-    left += painter.width(line.size, part.bold, part.text);
   }
+  if (laid.topCapsuleText !== "" && laid.topCapsuleWidth > 0) {
+    painter.roundedBox(
+      laid.topCapsuleLeft,
+      laid.topCapsuleTop,
+      laid.topCapsuleWidth,
+      TOP_CAPSULE_HEIGHT,
+      TOP_CAPSULE_RADIUS,
+      TOP_CAPSULE_FILL,
+    );
+    const textTop = laid.topCapsuleTop + (TOP_CAPSULE_HEIGHT - painter.lineHeight(TOP_CAPSULE_SIZE, false)) / 2;
+    painter.lineText(
+      laid.topCapsuleText,
+      TOP_CAPSULE_SIZE,
+      false,
+      TOP_CAPSULE_TEXT_COLOR,
+      laid.topCapsuleLeft + TOP_CAPSULE_PAD,
+      textTop,
+      Math.max(laid.topCapsuleWidth - TOP_CAPSULE_PAD * 2, 0),
+      "left",
+    );
+  }
+  painter.box(
+    CLOCK_BOARD.margin,
+    laid.topRuleY,
+    CLOCK_BOARD.width - CLOCK_BOARD.margin * 2,
+    CLOCK_BOARD.topRule,
+    TOP_RULE_COLOR,
+  );
 }
 
 /* ---- 一帧 / One frame ---- */
@@ -1197,28 +1242,18 @@ export function paintClockBoard(input: ClockBoardInput, fontFamily?: string): Ui
   const laid = layout(painter, input);
 
   if (input.paintClock) {
-    painter.lineText(laid.time, laid.timeSize, true, shade(0), CLOCK_BOARD.margin, laid.timeTop, CLOCK_BOARD.leftWidth, "left");
-    painter.lineText(
-      laid.date,
-      CLOCK_BOARD.dateSize,
-      true,
-      shade(0.38),
-      CLOCK_BOARD.margin,
-      laid.dateTop,
-      CLOCK_BOARD.leftWidth,
-      "left",
-    );
+    // 时间落在矩形顶：基线 = rect.y + ascent，日期不画（datePx = 0 交给顶栏）。
+    // The time sits at the rect's top: baseline = rect.y + ascent; no date (datePx = 0, top bar).
+    painter.lineText(laid.time, laid.timeSize, true, shade(0), CLOCK_BOARD.margin, laid.rect.y, CLOCK_BOARD.leftWidth, "left");
   } else {
-    // 有设备端时钟时整块留白：时间与日期由设备自己画，矩形就是 clockBoardRect() 那一块。
-    // With a device clock the block stays blank: the device paints the time and date itself, and
-    // the rectangle is exactly the one clockBoardRect() reports.
+    // 有设备端时钟时整块留白：时间由设备自己画，矩形就是 clockBoardRect() 那一块。
+    // With a device clock the block stays blank: the device paints the time itself, and the
+    // rectangle is exactly the one clockBoardRect() reports.
     painter.box(laid.rect.x, laid.rect.y, laid.rect.width, laid.rect.height, shade(1));
   }
 
+  drawTopBar(painter, laid);
   drawWeather(painter, input.weather, laid.weatherTop);
-
-  drawAlmanac(painter, fitAlmanac(painter, input.almanac), laid.almanacBaseline);
-
   drawQuote(painter, input.quote, laid.quoteSize, laid.quoteLines, laid.quoteTop);
   drawTasks(painter, laid.plan, laid.tasksTop);
 
