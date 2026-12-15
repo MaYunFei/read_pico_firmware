@@ -28,11 +28,14 @@ import type {
 import type { DashboardDocument } from "../render/document.js";
 import {
   todayPlan,
+  type ClockTaskPlan,
   type ClockWeather,
 } from "../render/clock.js";
 import { almanacFor, almanacSegments } from "../render/lunar.js";
+import type { AlmanacSegment } from "../render/lunar.js";
 import { photoToFrame, quantize16 } from "../render/photo.js";
 import { quoteOfDay } from "../render/quotes.js";
+import type { Quote } from "../render/quotes.js";
 import { frameToPng } from "../server/preview.js";
 import type { WeatherCity } from "../weather.js";
 import type { AppConfig } from "./config.js";
@@ -241,6 +244,71 @@ async function imagePage(deps: RunDeps): Promise<Prepared> {
   };
 }
 
+/// 组装一份时钟快照所需的外部件：天气、名言、今日计划、农历段与当前时间。
+/// The outside pieces one clock snapshot needs: weather, quote, today's plan, almanac and the time.
+export interface ClockSnapshotParts {
+  /// 天气；null 表示这次没有。/ Weather; null means none this time.
+  weather: ClockWeather | null;
+  /// 当日名言；null 表示没有。/ The day's quote; null means none.
+  quote: Quote | null;
+  /// 今日任务计划。/ Today's task plan.
+  plan: ClockTaskPlan;
+  /// 当日农历段：首段为农历行，其余连成节日字段。
+  /// The day's almanac segments: the first is the lunar line, the rest join into the festival field.
+  almanac: readonly AlmanacSegment[];
+  /// 当前毫秒时间。/ Current time in milliseconds.
+  now: number;
+}
+
+/// 组装时钟快照：payload 对象、送给设备的 JSON，以及去掉 utc 的指纹输入。
+/// Assemble the clock snapshot: the payload object, the device JSON and the utc-free fingerprint input.
+export function buildClockSnapshot(parts: ClockSnapshotParts): {
+  payload: Record<string, unknown>;
+  json: string;
+  contentJson: string;
+} {
+  const { weather, quote, plan, almanac, now } = parts;
+  // 农历段单独出一个字段，其余段（节日、节气、倒数）用「 · 」连成节日字段。
+  // The lunar segment gets its own field; the rest (festivals, terms, countdowns) join into the
+  // festival field with " · ".
+  const lunar = almanac[0]?.text ?? "";
+  const festival = almanac
+    .slice(1)
+    .map((segment) => segment.text)
+    .join(" · ");
+  const payload: Record<string, unknown> = {
+    v: 1,
+    utc: Math.floor(now / 1000),
+    lunar,
+    festival,
+    weather:
+      weather === null
+        ? null
+        : {
+            symbol: weather.symbol,
+            temp: weather.temperature,
+            low: weather.low,
+            high: weather.high,
+            summary: weather.code,
+            place: weather.place,
+          },
+    quote: quote === null ? null : { text: quote.text, author: quote.author ?? "" },
+    tasks: {
+      total: plan.shown.length + plan.remaining,
+      items: plan.shown.slice(0, CLOCK_PAYLOAD_MAX_TASKS).map((task) => ({
+        text: task.text,
+        due: task.due,
+        done: task.done,
+      })),
+    },
+  };
+  // 指纹吃去掉 utc 后的整份内容：utc 每拍都走，喂进去门控就每拍必推，设备每 15 s 重画一次。
+  // The fingerprint takes the whole content without utc: utc moves every tick, so hashing it would
+  // push every tick and repaint the screen every 15 s.
+  const { utc: _utc, ...content } = payload;
+  return { payload, json: JSON.stringify(payload), contentJson: JSON.stringify(content) };
+}
+
 // source 是 clock 时的一份快照：取天气（可缺）→ 定名言 → 算今日计划 → 组装 JSON。
 // 时间与日期不进快照正文之外；天气抛错当没有 weather，不算失败。
 // One snapshot when source is clock: optional weather, then the quote, today's plan and the JSON
@@ -280,48 +348,14 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   // fingerprint gate pushes on the day boundary on its own.
   const today = clockDay(now);
   const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-  // 农历段单独出一个字段，其余段（节日、节气、倒数）用「 · 」连成节日字段。
-  // The lunar segment gets its own field; the rest (festivals, terms, countdowns) join into the
-  // festival field with " · ".
-  const lunar = almanac[0]?.text ?? "";
-  const festival = almanac
-    .slice(1)
-    .map((segment) => segment.text)
-    .join(" · ");
-  const payload = {
-    v: 1,
-    utc: Math.floor(now / 1000),
-    lunar,
-    festival,
-    weather:
-      weather === null
-        ? null
-        : {
-            symbol: weather.symbol,
-            temp: weather.temperature,
-            low: weather.low,
-            high: weather.high,
-            summary: weather.code,
-            place: weather.place,
-          },
-    quote: quote === null ? null : { text: quote.text, author: quote.author ?? "" },
-    tasks: {
-      total: plan.shown.length + plan.remaining,
-      items: plan.shown.slice(0, CLOCK_PAYLOAD_MAX_TASKS).map((task) => ({
-        text: task.text,
-        due: task.due,
-        done: task.done,
-      })),
-    },
-  };
+  const { json, contentJson } = buildClockSnapshot({ weather, quote, plan, almanac, now });
   // 指纹吃去掉 utc 后的整份内容：utc 每拍都走，喂进去门控就每拍必推，设备每 15 s 重画一次。
   // The fingerprint takes the whole content without utc: utc moves every tick, so hashing it would
   // push every tick and repaint the screen every 15 s.
-  const { utc: _utc, ...content } = payload;
-  const fingerprint = createHash("sha1").update(JSON.stringify(content)).digest("hex");
+  const fingerprint = createHash("sha1").update(contentJson).digest("hex");
   return {
     pages: [],
-    clockPayload: JSON.stringify(payload),
+    clockPayload: json,
     fingerprint,
   };
 }

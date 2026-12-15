@@ -5,13 +5,14 @@
  * 中文：`frameToPng` / `encodeGrayPng` 的宿主测试，外加 `GET /api/preview.png` 的整链测试。断言的核心
  * 是「真机也认」：IHDR 必须是 bitdepth 8、colortype 0、无交错，解回来的像素与输入灰度逐点一致，且比
  * 原来的 RGBA 编码更小；预览那两条则钉住「与设备同一份任务数据」——有快照走快照，没有才退回配置看板，
- * 断言方式是与直接 `paintClockBoard` 的结果逐字节相同。
+ * 断言方式是与 `buildClockSnapshot` + `renderClockPreviewFrame` 直出的结果逐字节相同。
  *
  * English: Host tests for `frameToPng` / `encodeGrayPng`, plus the whole chain of `GET /api/preview.png`.
  * The point is what the device accepts: IHDR must be bitdepth 8, colortype 0, no interlace; decoding
  * back must reproduce the input gray; and the bytes must be smaller than the previous RGBA encoding.
  * The two preview cases pin down "the same task data the device gets" — a snapshot wins, the
- * configured board only stands in without one — by comparing bytes with a direct `paintClockBoard`.
+ * configured board only stands in without one — by comparing bytes with a direct
+ * `buildClockSnapshot` + `renderClockPreviewFrame` render.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -23,9 +24,12 @@ import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../src/render/bits.js";
 import { frameToPng } from "../src/server/preview.js";
 import { encodeGrayPng } from "../src/server/pngGray.js";
 import { planFromSnapshot } from "../src/app/taskplan.js";
+import { buildClockSnapshot } from "../src/app/scheduler.js";
 import { writeTasks } from "../src/app/tasks.js";
 import type { TaskSnapshot } from "../src/app/tasks.js";
-import { CLOCK_BOARD, paintClockBoard, todayPlan } from "../src/render/clock.js";
+import { CLOCK_BOARD, todayPlan } from "../src/render/clock.js";
+import type { ClockTaskPlan } from "../src/render/clock.js";
+import { renderClockPreviewFrame } from "../src/render/clock_preview.js";
 import { almanacFor, almanacSegments } from "../src/render/lunar.js";
 import { quoteOfDay } from "../src/render/quotes.js";
 import { buildApp } from "../src/server/routes.js";
@@ -193,20 +197,19 @@ function clockDay(now: number): { year: number; month: number; day: number } {
   return { year: year!, month: month!, day: day! };
 }
 
-// 期望的预览字节：拿同一份 plan 直接画一帧、同一串参数编 PNG，与路由只有入口不同。
-// The expected preview bytes: the same plan painted and encoded with the same arguments; only the
-// entry point differs from the route.
-async function expectedPreview(plan: Parameters<typeof paintClockBoard>[0]["plan"]): Promise<Buffer> {
+// 期望的预览字节：用同一份快照组装函数与 helper 直出灰度帧，同一串参数编 PNG，与路由只有入口不同。
+// The expected preview bytes: the gray frame from the same snapshot assembler and helper, encoded
+// with the same arguments; only the entry point differs from the route.
+async function expectedPreview(plan: ClockTaskPlan): Promise<Buffer> {
   const today = clockDay(NOW);
-  const gray = paintClockBoard({
-    now: NOW,
-    timezone: CLOCK_TZ,
+  const { json } = buildClockSnapshot({
     weather: null,
     quote: quoteOfDay(NOW, CLOCK_TZ),
     plan,
-    paintClock: true,
     almanac: almanacSegments(almanacFor(today.year, today.month, today.day)),
+    now: NOW,
   });
+  const gray = await renderClockPreviewFrame(json, NOW);
   return frameToPng(gray, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
 }
 

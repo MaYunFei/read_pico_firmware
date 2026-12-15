@@ -19,12 +19,18 @@ import { access, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { createCanvas } from "@napi-rs/canvas";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 import type { FastifyInstance } from "fastify";
 
 import { loadConfig, parseConfig } from "../src/app/config.js";
+import { buildClockSnapshot } from "../src/app/scheduler.js";
+import { todayPlan } from "../src/render/clock.js";
+import { renderClockPreviewFrame } from "../src/render/clock_preview.js";
+import { almanacFor, almanacSegments } from "../src/render/lunar.js";
+import { quoteOfDay } from "../src/render/quotes.js";
 import type { AuthOptions } from "../src/server/auth.js";
 import { buildApp } from "../src/server/routes.js";
 import type { ServerDeps } from "../src/server/routes.js";
@@ -1329,5 +1335,120 @@ test("push.source=clock 但天气取数抛错：预览仍 200，画「—」", a
     assert.equal(preview.statusCode, 200);
     assert.match(String(preview.headers["content-type"]), /image\/png/);
     assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
+  });
+});
+
+// 时钟看板预览的时区，与 routes.ts / scheduler.ts 一致。
+// The clock board's time zone, the same as routes.ts and scheduler.ts.
+const CLOCK_TZ = "Asia/Shanghai";
+// 编译产物在 dist/test/，server 根目录向上两级。
+// The compiled test lives in dist/test/, so the server root is two levels up.
+const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// 把 PNG 解成 1216×684 的 8 位灰度（0=黑，255=白），供逐字节比对。
+// Decode a PNG into a 1216x684 8-bit gray frame (0 = black, 255 = white) for byte comparison.
+async function decodeGrayPng(png: Buffer): Promise<Uint8Array> {
+  const image = await loadImage(png);
+  const ctx = createCanvas(1216, 684).getContext("2d");
+  ctx.drawImage(image, 0, 0, 1216, 684);
+  const { data } = ctx.getImageData(0, 0, 1216, 684);
+  const gray = new Uint8Array(1216 * 684);
+  for (let index = 0; index < gray.length; index += 1) gray[index] = data[index * 4]!;
+  return gray;
+}
+
+// 矩形区域内的非白像素数，坐标越界自动裁剪。
+// Count non-white pixels in a rectangle, clipping out-of-range coordinates.
+function inkIn(gray: Uint8Array, left: number, top: number, right: number, bottom: number): number {
+  let count = 0;
+  for (let y = Math.max(0, top); y <= Math.min(683, bottom); y += 1) {
+    for (let x = Math.max(0, left); x <= Math.min(1215, right); x += 1) {
+      if (gray[y * 1216 + x]! !== 255) count += 1;
+    }
+  }
+  return count;
+}
+
+// 东八区的日历日：农历行按日算。
+// The UTC+8 calendar day: the lunar line is per day.
+function shanghaiDay(now: number): { year: number; month: number; day: number } {
+  const text = new Intl.DateTimeFormat("en-CA", {
+    timeZone: CLOCK_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(now));
+  const [year, month, day] = text.split("-").map((part) => Number(part));
+  return { year: year!, month: month!, day: day! };
+}
+
+test("push.source=clock：预览帧与共享 helper 直出的灰度逐字节一致，且顶部与任务区有墨", async () => {
+  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER, now: clockNow }, async ({ app, configPath }) => {
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody("clock")),
+    });
+    assert.equal(saved.statusCode, 200);
+
+    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(preview.statusCode, 200);
+    assert.equal(preview.headers["cache-control"], "no-store");
+    assert.match(String(preview.headers["content-type"]), /image\/png/);
+    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
+
+    // 路由出的帧就是「同一份快照组装 + 同一个 helper」直出的灰度。
+    // The route's frame is exactly the gray the same snapshot assembly and helper produce directly.
+    const now = clockNow();
+    const config = await loadConfig(configPath);
+    const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
+    const plan = todayPlan(config.dashboard.blocks, now, CLOCK_TZ);
+    const today = shanghaiDay(now);
+    const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
+    const { json } = buildClockSnapshot({ weather: null, quote, plan, almanac, now });
+    const expected = await renderClockPreviewFrame(json, now);
+
+    const actual = await decodeGrayPng(preview.rawPayload);
+    assert.equal(actual.length, 1216 * 684);
+    assert.deepEqual(Buffer.from(actual), Buffer.from(expected), "PNG gray must match helper render");
+
+    // 顶部日期区与任务区都有墨，证明不是一张空白帧。
+    // Both the top date area and the task area carry ink, so the frame is not blank.
+    assert.ok(inkIn(actual, 40, 40, 400, 104) > 0, "top date area has no ink");
+    assert.ok(inkIn(actual, 658, 329, 1176, 680) > 0, "task area has no ink");
+    assert.ok(inkIn(actual, 0, 0, 1215, 683) > 5000, "whole frame has too little ink");
+  });
+});
+
+test("push.source=clock 但 helper 不可用：预览 500 且 code=paint，恢复后正常", async () => {
+  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/config",
+      headers: JSON_HEADERS,
+      payload: JSON.stringify(clockConfigBody("clock")),
+    });
+    assert.equal(saved.statusCode, 200);
+
+    // 指向一个存在但不可执行的普通文件：路径检查过关，跑 helper 时失败，折成 paint 500。
+    // Point at an existing non-executable file: the path check passes but running the helper
+    // fails, which must fold into a paint 500.
+    const previous = process.env.READPICO_CLOCK_HELPER;
+    process.env.READPICO_CLOCK_HELPER = join(SERVER_ROOT, "package.json");
+    try {
+      const broken = await app.inject({ method: "GET", url: "/api/preview.png" });
+      assert.equal(broken.statusCode, 500);
+      assert.equal((broken.json() as { code: string }).code, "paint");
+      assert.match(String((broken.json() as { message: string }).message), /helper/);
+    } finally {
+      if (previous === undefined) delete process.env.READPICO_CLOCK_HELPER;
+      else process.env.READPICO_CLOCK_HELPER = previous;
+    }
+
+    const restored = await app.inject({ method: "GET", url: "/api/preview.png" });
+    assert.equal(restored.statusCode, 200);
+    assert.match(String(restored.headers["content-type"]), /image\/png/);
+    assert.deepEqual(pngSize(restored.rawPayload), { width: 1216, height: 684 });
   });
 });

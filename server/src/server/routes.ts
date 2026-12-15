@@ -38,7 +38,7 @@ import Fastify, { type FastifyInstance, type FastifyPluginCallback, type Fastify
 
 import { ConfigError, loadConfig, parseConfig, saveConfig } from "../app/config.js";
 import type { AppConfig } from "../app/config.js";
-import { applyOutcome, createScheduler, isDegraded } from "../app/scheduler.js";
+import { applyOutcome, buildClockSnapshot, createScheduler, isDegraded } from "../app/scheduler.js";
 import type { PushHealth, RunOutcome, Scheduler } from "../app/scheduler.js";
 import { planFromSnapshot } from "../app/taskplan.js";
 import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
@@ -47,9 +47,10 @@ import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../render/bits.js";
-import { CLOCK_BOARD, paintClockBoard, todayPlan } from "../render/clock.js";
+import { CLOCK_BOARD, todayPlan } from "../render/clock.js";
 import type { ClockWeather } from "../render/clock.js";
 import { almanacFor, almanacSegments } from "../render/lunar.js";
+import { renderClockPreviewFrame } from "../render/clock_preview.js";
 import { PaintError, paintPages } from "../render/paint.js";
 import { PhotoError, photoToFrame, quantize16 } from "../render/photo.js";
 import type { PhotoFit } from "../render/photo.js";
@@ -512,13 +513,15 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.header("cache-control", "no-store").type("image/png").send(png);
     }
 
-    // 内容源是横版时钟看板时：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG。横版只有一个
-    // 页面，`page` 与 `mode` 都不参与，多余参数直接忽略；天气取不到只画「—」，不让预览 500。
-    // 与调度的区别只在 paintClock：预览把时间画上（人看到的是完整一块），推给设备的帧留白。
-    // With source clock: optional weather, then the quote, today's plan, the landscape frame and its
-    // PNG. There is exactly one landscape page, so `page` and `mode` play no part and extra query
-    // parameters are ignored; a missing weather paints「—」instead of failing the preview. The only
-    // difference from the scheduler is paintClock: the preview draws the time, the pushed frame does not.
+    // 内容源是横版时钟看板时：取天气（可缺）→ 定名言 → 算今日计划 → 组装与调度器同一份快照 →
+    // 用共享 helper 的布局 + Skia 画成横版帧 → 编 PNG。横版只有一个页面，`page` 与 `mode` 都不参与，
+    // 多余参数直接忽略；天气取不到只画「—」，不让预览 500。helper 缺失、崩溃或快照解析失败
+    // 一律折成 `paint` 500，不让异常穿出路由。
+    // With source clock: optional weather, then the quote, today's plan, the same snapshot the
+    // scheduler builds, the shared helper's layout painted with Skia into the landscape frame and
+    // its PNG. There is exactly one landscape page, so `page` and `mode` play no part and extra
+    // query parameters are ignored; a missing weather paints「—」instead of failing the preview.
+    // A missing or crashing helper, or an unparsable snapshot, folds into a `paint` 500.
     if (config.push.source === "clock") {
       const now = (deps.now ?? Date.now)();
       const weather = await getWeather(config.clock.city);
@@ -536,12 +539,13 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // The lunar line uses the same computation as the scheduler, so the page shows the pushed line.
       const today = clockDay(now);
       const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-      // 预览把时间画上（paintClock: true），推给设备的帧留白交给设备走时。
-      // The preview paints the clock; the pushed frame leaves it blank for the device.
-      const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: true, almanac };
+      // 快照由调度器导出的同一份组装函数产出，预览与推送共用一套字段。
+      // The snapshot comes from the same exported assembler the scheduler uses, so preview and push
+      // share one field list.
+      const { json } = buildClockSnapshot({ weather, quote, plan, almanac, now });
       let gray: Uint8Array;
       try {
-        gray = paintClockBoard(input);
+        gray = await renderClockPreviewFrame(json, now);
       } catch (error) {
         return reply.code(500).send({ code: "paint", message: describe(error) });
       }
