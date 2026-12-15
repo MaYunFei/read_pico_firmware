@@ -458,15 +458,29 @@ test("model.toJson 出 snake_case，device_clock 原样带回", () => {
   assert.equal(json.fontSize, undefined);
 });
 
-test("GET / 带照片上传块：文件选择、accept 与「设为定时内容」都在", async () => {
+test("GET / 带照片上传块：多选、拖拽区、大图查看与轮播设置都在", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    assert.match(response.body, /id="photo-file"/);
-    assert.match(response.body, /accept="image\/png,image\/jpeg,image\/webp"/);
-    assert.match(response.body, /设为定时内容/);
-    assert.match(response.body, /id="result"/);
+    const html = response.body;
+    // 多选与 HEIC 都在 accept 里，文案写明单张上限。
+    // Multiple selection and HEIC are in accept, and the copy states the per-file limit.
+    assert.match(html, /id="photo-file"[^>]*multiple/);
+    assert.match(html, /id="photo-file"[^>]*accept="[^"]*heic/);
+    assert.match(html, /id="photo-drop"/);
+    assert.match(html, /50 MB/);
+    // 大图查看与轮播设置的控件各就各位。
+    // The viewer and slideshow controls are all present.
+    assert.match(html, /id="photo-viewer"[^>]*hidden/);
+    assert.match(html, /id="photo-order"/);
+    assert.match(html, /id="photo-slideshow-seconds"/);
+    assert.match(html, /id="photo-view-delete"/);
+    assert.match(html, /设为定时内容/);
+    assert.match(html, /id="result"/);
+    // 旧的选中行操作块已删。
+    // The old selection action block is gone.
+    assert.doesNotMatch(html, /id="photo-actions"/);
   });
 });
 
@@ -475,13 +489,29 @@ test("GET /app.js 上传走 /api/image，设内容源走 /api/config，列表走
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    assert.match(response.body, /\/api\/image/);
-    assert.match(response.body, /\/api\/images/);
-    assert.match(response.body, /FormData/);
+    const js = response.body;
+    assert.match(js, /\/api\/image/);
+    assert.match(js, /\/api\/images/);
+    assert.match(js, /FormData/);
     // 设内容源时只改 push 里两格，配置其余部分从盘上取回原样带回去。
     // Setting the source changes two cells of `push`; the rest of the config comes off the disk.
-    assert.match(response.body, /source: "image"/);
-    assert.doesNotMatch(response.body, /alert\(/);
+    assert.match(js, /source: "image"/);
+    assert.doesNotMatch(js, /alert\(/);
+    // 拖拽上传、缩略图与大图取图、删除、轮播设置与 object URL 释放。
+    // Drag-and-drop upload, thumbnail/view fetches, delete, slideshow settings and object URL release.
+    assert.match(js, /dataTransfer/);
+    assert.match(js, /drop/);
+    assert.match(js, /\/api\/image\//);
+    assert.match(js, /"\/thumb"/);
+    assert.match(js, /"\/view"/);
+    assert.match(js, /DELETE/);
+    assert.match(js, /slideshowSeconds/);
+    assert.match(js, /order/);
+    assert.match(js, /URL\.revokeObjectURL/);
+    // 不再有只列前 5 张的限制。
+    // The five-row listing cap is gone.
+    assert.doesNotMatch(js, /PHOTO_LIST_LIMIT/);
+    assert.doesNotMatch(js, /slice\(0, 5\)/);
   });
 });
 
@@ -492,6 +522,15 @@ test("GET /style.css 带照片卡的样式，且栏切换靠 pane 的 active 态
     assert.equal(response.statusCode, 200);
     assert.match(response.body, /\.card-photo\s*\{/);
     assert.match(response.body, /\.pane\[data-active\]/);
+    // 拖拽区、缩略图宫格、大图查看与轮播设置的样式块，大图最大宽 100%。
+    // Style blocks for the drop zone, thumbnail grid, viewer and slideshow, with the viewer capped at
+    // 100% wide.
+    assert.match(response.body, /\.photo-drop\s*\{/);
+    assert.match(response.body, /\.photo-drop\.drag\s*\{/);
+    assert.match(response.body, /\.photo-grid\s*\{/);
+    assert.match(response.body, /\.photo-tile\s*\{/);
+    assert.match(response.body, /\.photo-thumb\s*\{/);
+    assert.match(response.body, /\.photo-viewer\s*\{[^}]*max-width:\s*100%/);
 
     const page = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 

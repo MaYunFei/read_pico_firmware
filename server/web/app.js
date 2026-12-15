@@ -1,13 +1,15 @@
 /*
  * 中文：网页壳的脚本，原生 JS、无构建。只做六件事：读设备状态、拉服务端预览图、手动推一拍、
- * 上传照片并把它设为定时内容、管书库（上传 / 列表 / 同步到设备传书页）、
+ * 管照片库（批量上传、缩略图列表、大图查看、删除、设为定时内容与轮播设置）、
+ * 管书库（上传 / 列表 / 同步到设备传书页）、
  * 只读显示定时间隔与内容源。不再有看板编辑器。
  * 所有请求都走相对路径的 /api；口令存在本标签页的 sessionStorage 里，只以 Basic 头带出，
  * 关掉即失效，不进 URL、不写持久存储。
  *
  * English: The page shell's script: plain JS, no build step. It does six things only — read the
- * device state, fetch the server-rendered preview, push once by hand, upload a photo and make it
- * the timer's source, keep the book library (upload, list, sync to the device's Transfer page),
+ * device state, fetch the server-rendered preview, push once by hand, keep the photo library
+ * (batch upload, thumbnail grid, viewer, delete, use as the timer's source and slideshow
+ * settings), keep the book library (upload, list, sync to the device's Transfer page),
  * and show the cadence and the content source read-only. There is no dashboard editor any more.
  * Every request goes to a relative /api path;
  * the password lives in this tab's sessionStorage and leaves only as a Basic header — gone when the
@@ -24,9 +26,6 @@
   // The status strip polls once every 10 s.
   var POLL_INTERVAL_MS = 10000;
 
-  // 照片列表只列前 5 张：挑得出来就够，再多在手机上是噪声。
-  // Only the first five photos are listed: enough to pick from, and more is noise on a phone.
-  var PHOTO_LIST_LIMIT = 5;
   // 内容源的中文名：切换条、提示语与设备卡那一行共用这一份，三处不会各写各的。
   // The sources' Chinese names, shared by the switch bar, the note and the device card's row so
   // the three of them cannot drift apart.
@@ -41,9 +40,21 @@
   // The last screen image's object URL; revoke it before replacing, or every click leaks one.
   var screenUrl = null;
 
-  // 当前选中的照片 id（服务端给的文件名）；null 表示还没选。
-  // The selected photo's id (the file name the backend gave it); null means nothing is selected.
-  var selectedImage = null;
+  // 当前查看的照片 id（服务端给的文件名）；null 表示查看区关着。
+  // The photo id open in the viewer (the file name the backend gave it); null means closed.
+  var viewerId = null;
+  // 口令非空时缩略图与大图都要先 fetch 成 blob，这里记着 object URL 以便重画或离开时释放。
+  // With a password, thumbnails and the view image are fetched into blobs; these keep the object URLs
+  // so a repaint or leaving can release them.
+  var thumbUrls = [];
+  var viewerUrl = null;
+  // 渲染代次：重画列表或换图后，旧请求回来的结果直接丢掉并释放。
+  // Repaint generations: a response from an older list or viewer request is dropped and released.
+  var thumbGeneration = 0;
+  var viewerGeneration = 0;
+  // 最近一次 loadSource() 读到的内容源，上传成功后据此决定要不要刷新预览。
+  // The source last read by loadSource(), used after an upload to decide whether to refresh the preview.
+  var currentSource = "clock";
 
   var els = {};
 
@@ -334,10 +345,6 @@
       // The content source sits in the device card: a clock board and a photo look nothing alike, so
       // which one is being pushed must read at a glance.
       els.source.textContent = push.source === "image" ? "照片" : "时钟看板";
-      // 定时内容已经是那张照片时，页面载入后先选中它；用户在列表里改选则是另一回事。
-      // When a photo is already the timer's source it starts out selected; picking another row in
-      // the list is a separate act.
-      if (typeof push.image === "string" && selectedImage === null) setSelectedImage(push.image);
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.interval.textContent = "—";
@@ -357,6 +364,7 @@
       var config = raw !== null && typeof raw === "object" ? raw : {};
       var push = config.push !== null && typeof config.push === "object" ? config.push : {};
       var source = push.source === "image" ? "image" : "clock";
+      currentSource = source;
       els.sourceButtons.forEach(function (button) {
         button.setAttribute("aria-pressed", button.dataset.source === source ? "true" : "false");
       });
@@ -453,44 +461,92 @@
 
   /* ---- 照片 / Photo ---- */
 
-  // 选中一张照片：列表行、提示行与那两个按钮一起变，状态只有一个来源。
-  // Selecting a photo moves the list row, the note and the two buttons together; the state has one
-  // source only.
-  function setSelectedImage(id) {
-    selectedImage = id;
-    els.photoActions.hidden = id === null;
-    els.photoSelected.hidden = id === null;
-    els.photoSelected.textContent = id === null ? "" : "选中: " + id;
-    for (var index = 0; index < els.photoList.children.length; index += 1) {
-      var row = els.photoList.children[index];
-      if (row.dataset && row.dataset.id === id) row.setAttribute("data-selected", "");
-      else row.removeAttribute("data-selected");
+  // 照片的接口路径：id 按 URL 段编码，哈希文件名里不会有斜杠但别指望。
+  // The photo's API path: the id is encoded as a URL segment; hashed names carry no slash but do not
+  // rely on that.
+  function photoImagePath(id) {
+    return "/api/image/" + encodeURIComponent(id);
+  }
+
+  function revokeThumbUrls() {
+    thumbUrls.forEach(function (url) {
+      URL.revokeObjectURL(url);
+    });
+    thumbUrls = [];
+  }
+
+  function revokeViewerUrl() {
+    if (viewerUrl !== null) {
+      URL.revokeObjectURL(viewerUrl);
+      viewerUrl = null;
     }
   }
 
-  // 盘上那几张照片：文件名（id）加保存时间，点一行即选中。
-  // The photos on disk: the id plus the save time; clicking a row selects it.
+  function setUploadResult(text, tone) {
+    els.photoUploadResult.textContent = text;
+    if (tone) els.photoUploadResult.setAttribute("data-tone", tone);
+    else els.photoUploadResult.removeAttribute("data-tone");
+  }
+
+  function setSettingsResult(text, tone) {
+    els.photoSettingsResult.textContent = text;
+    if (tone) els.photoSettingsResult.setAttribute("data-tone", tone);
+    else els.photoSettingsResult.removeAttribute("data-tone");
+  }
+
+  // 缩略图：口令为空时直接给 <img src>；口令非空时 <img> 带不出 Basic，先 fetch 成 blob 再挂 object URL。
+  // Thumbnail: with no password the <img> src is the URL string; with one an <img> cannot carry the
+  // Basic header, so it is fetched into a blob and the object URL is attached instead.
+  async function loadThumb(img, id) {
+    var path = photoImagePath(id) + "/thumb";
+    if (password === "") {
+      img.src = path;
+      return;
+    }
+    var generation = thumbGeneration;
+    try {
+      var response = await api(path);
+      if (!response.ok) throw new Error("thumb " + response.status);
+      var blob = await response.blob();
+      var url = URL.createObjectURL(blob);
+      if (generation !== thumbGeneration) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      thumbUrls.push(url);
+      img.src = url;
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+    }
+  }
+
+  // 全部照片：缩略图宫格；每格是一张图、时间与大小，点开进大图查看。
+  // Every photo as a thumbnail tile: an image plus time and size, and a click opens the viewer.
   function renderImages(images) {
+    thumbGeneration += 1;
+    revokeThumbUrls();
     els.photoList.textContent = "";
     if (images.length === 0) {
       els.photoList.appendChild(element("p", "photo-empty", "还没有照片"));
       return;
     }
-    images.slice(0, PHOTO_LIST_LIMIT).forEach(function (image) {
-      var row = element("button", "photo-row");
-      row.type = "button";
-      row.dataset.id = image.id;
-      row.appendChild(element("span", "photo-id", image.id));
-      row.appendChild(element("span", "photo-time", formatTime(image.modified)));
-      row.addEventListener("click", function () {
-        setSelectedImage(image.id);
-        setResult("已选中 " + image.id, "");
+    images.forEach(function (image) {
+      var tile = element("button", "photo-tile");
+      tile.type = "button";
+      tile.dataset.id = image.id;
+      var img = element("img", "photo-thumb");
+      img.loading = "lazy";
+      img.alt = "";
+      tile.appendChild(img);
+      tile.appendChild(
+        element("span", "photo-meta", formatTime(image.modified) + " · " + formatKiB(image.bytes)),
+      );
+      tile.addEventListener("click", function () {
+        openViewer(image);
       });
-      els.photoList.appendChild(row);
+      els.photoList.appendChild(tile);
+      loadThumb(img, image.id);
     });
-    // 列表重画后行都是新的，选中态得重新标上去。
-    // The rows are new after a repaint, so the selection is marked again.
-    if (selectedImage !== null) setSelectedImage(selectedImage);
   }
 
   async function loadImages() {
@@ -501,91 +557,265 @@
       renderImages(payload && Array.isArray(payload.images) ? payload.images : []);
     } catch (error) {
       if (error.message === "unauthorized") return;
+      thumbGeneration += 1;
+      revokeThumbUrls();
       els.photoList.textContent = "";
       els.photoList.appendChild(element("p", "photo-empty", "读不到照片列表"));
     }
   }
 
-  // 上传：失败原因直接用后端口径写进状态行，不弹窗、不猜。
-  // Upload: a failure is written into the status line in the backend's own words — no dialog, no
-  // guessing.
-  async function uploadPhoto() {
-    var file = els.photoFile.files && els.photoFile.files[0];
-    if (!file) {
-      setResult("先选一张照片", "warn");
+  // 归一上传结果：多文件新版 `{results: [...]}`、单文件旧形状 `{id, bytes}`、失败 `{code, message}`。
+  // Normalise upload results: the batch `{results: [...]}`, the single-file `{id, bytes}`, or an
+  // error `{code, message}`.
+  function normalizeUploadResults(response, payload) {
+    if (payload !== null && typeof payload === "object" && Array.isArray(payload.results)) {
+      return payload.results;
+    }
+    if (response.ok && payload !== null && typeof payload === "object" && typeof payload.id === "string") {
+      return [{ ok: true, id: payload.id, bytes: payload.bytes }];
+    }
+    var message =
+      payload !== null && typeof payload === "object" && typeof payload.message === "string"
+        ? payload.message
+        : "HTTP " + response.status;
+    return [{ ok: false, status: response.status, message: message }];
+  }
+
+  // 批量上传：一次 POST 带多个 file 字段；失败原因用后端口径写进状态行，不弹窗、不猜。
+  // Batch upload: one POST carrying several `file` parts; a failure is written into the status line
+  // in the backend's own words — no dialog, no guessing.
+  async function uploadFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (files.length === 0) return;
+    if (files.length > 20) {
+      setUploadResult("一次最多 20 张", "warn");
       return;
     }
-    els.photoUpload.disabled = true;
-    setResult("上传中…", "");
-    try {
-      var body = new FormData();
+    var body = new FormData();
+    files.forEach(function (file) {
       body.append("file", file, file.name);
+    });
+    els.photoUpload.disabled = true;
+    setUploadResult("上传中…", "");
+    try {
       var response = await api("/api/image", { method: "POST", body: body });
-      var payload = null;
-      try {
-        payload = await response.json();
-      } catch (error) {
-        payload = null;
+      var payload = await readJson(response);
+      var results = normalizeUploadResults(response, payload);
+      var okCount = 0;
+      var failCount = 0;
+      var firstFailure = null;
+      results.forEach(function (item) {
+        if (item !== null && typeof item === "object" && item.ok === true) {
+          okCount += 1;
+          return;
+        }
+        failCount += 1;
+        if (firstFailure !== null) return;
+        if (item !== null && typeof item === "object") {
+          if (typeof item.message === "string" && item.message !== "") firstFailure = item.message;
+          else if (typeof item.code === "string" && item.code !== "") firstFailure = item.code;
+          else firstFailure = "HTTP " + item.status;
+        } else {
+          firstFailure = String(item);
+        }
+      });
+      if (failCount === 0) {
+        setUploadResult("已上传 " + okCount + " 张", "good");
+      } else {
+        setUploadResult(
+          "上传完成：成功 " + okCount + "，失败 " + failCount + "：" + firstFailure,
+          okCount > 0 ? "warn" : "bad",
+        );
       }
-      if (!response.ok) {
-        var reason =
-          payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
-        setResult("上传失败: " + reason, "bad");
+      if (okCount > 0) {
+        els.photoFile.value = "";
+        await loadImages();
+        if (currentSource === "image") await loadPreview();
+      }
+    } catch (error) {
+      if (error.message === "unauthorized") setUploadResult("需要口令", "warn");
+      else setUploadResult("上传请求失败: " + error.message, "bad");
+    } finally {
+      els.photoUpload.disabled = !(els.photoFile.files && els.photoFile.files.length > 0);
+    }
+  }
+
+  function onPhotoFileChange() {
+    var count = els.photoFile.files ? els.photoFile.files.length : 0;
+    els.photoUpload.disabled = count === 0;
+    if (count > 0) setUploadResult("已选 " + count + " 张", "");
+    else setUploadResult("", "");
+  }
+
+  // 大图：口令为空直接 URL，口令非空 fetch 成 blob + object URL；换图或关闭前 revoke 旧的。
+  // The view image: a plain URL without a password, a blob + object URL with one; the previous URL is
+  // revoked before replacing or closing.
+  async function loadViewerImage(id) {
+    viewerGeneration += 1;
+    var generation = viewerGeneration;
+    revokeViewerUrl();
+    var path = photoImagePath(id) + "/view";
+    if (password === "") {
+      els.photoViewImg.src = path;
+      return;
+    }
+    try {
+      var response = await api(path);
+      if (!response.ok) throw new Error("view " + response.status);
+      var blob = await response.blob();
+      var url = URL.createObjectURL(blob);
+      if (generation !== viewerGeneration) {
+        URL.revokeObjectURL(url);
         return;
       }
-      setSelectedImage(payload.id);
-      setResult("已上传，" + Math.max(1, Math.round(payload.bytes / 1024)) + " KB", "good");
-      els.photoFile.value = "";
-      await loadImages();
-      await loadPreview();
+      viewerUrl = url;
+      els.photoViewImg.src = url;
     } catch (error) {
-      if (error.message === "unauthorized") setResult("需要口令", "warn");
-      else setResult("上传请求失败: " + error.message, "bad");
-    } finally {
-      els.photoUpload.disabled = false;
+      if (error.message === "unauthorized") return;
     }
+  }
+
+  function openViewer(image) {
+    viewerId = image.id;
+    els.photoViewMeta.textContent =
+      image.id + " · " + formatKiB(image.bytes) + " · " + formatTime(image.modified);
+    els.photoViewer.hidden = false;
+    loadViewerImage(image.id);
+  }
+
+  function closeViewer() {
+    viewerId = null;
+    viewerGeneration += 1;
+    revokeViewerUrl();
+    els.photoViewImg.removeAttribute("src");
+    els.photoViewer.hidden = true;
   }
 
   // 设为定时内容：先读盘上那份完整配置再只改 push 里两格，其余字段原样带回去。
   // Use for the timer: the whole config is read off the disk and only two cells of `push` change, so
   // the other fields ride along untouched.
-  async function usePhotoForTimer() {
-    if (selectedImage === null) {
-      setResult("先选一张照片", "warn");
-      return;
-    }
-    els.photoSet.disabled = true;
-    setResult("设置中…", "");
+  async function setViewedPhotoForTimer() {
+    if (viewerId === null) return;
+    els.photoViewSet.disabled = true;
     try {
       var read = await api("/api/config");
       if (!read.ok) throw new Error("HTTP " + read.status);
       var config = await read.json();
-      var push = Object.assign({}, config.push, { source: "image", image: selectedImage });
+      var push = Object.assign({}, config.push, { source: "image", image: viewerId });
       var response = await api("/api/config", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(Object.assign({}, config, { push: push })),
       });
-      var payload = null;
-      try {
-        payload = await response.json();
-      } catch (error) {
-        payload = null;
-      }
+      var payload = await readJson(response);
       if (!response.ok) {
-        var reason =
-          payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
-        setResult("设置失败: " + reason, "bad");
+        setResult("设置失败: " + failureText(payload, response), "bad");
         return;
       }
       setResult("已设为定时内容", "good");
-      await loadInterval();
+      await loadSource();
       await loadPreview();
     } catch (error) {
       if (error.message === "unauthorized") setResult("需要口令", "warn");
       else setResult("设置请求失败: " + error.message, "bad");
     } finally {
-      els.photoSet.disabled = false;
+      els.photoViewSet.disabled = false;
+    }
+  }
+
+  // 删除当前大图：确认后 DELETE；后端会把当前源换到最新剩余，所以源与预览一起刷新。
+  // Delete the viewed photo: a DELETE after confirmation; the backend moves the source to the newest
+  // remaining one, so the source and the preview are refreshed together.
+  async function deleteViewedPhoto() {
+    if (viewerId === null) return;
+    if (!window.confirm("删除这张照片？")) return;
+    els.photoViewDelete.disabled = true;
+    try {
+      var response = await api(photoImagePath(viewerId), { method: "DELETE" });
+      var payload = await readJson(response);
+      if (!response.ok) {
+        setResult("删除失败: " + failureText(payload, response), "bad");
+        return;
+      }
+      setResult("已删除", "good");
+      closeViewer();
+      await loadImages();
+      await loadSource();
+      await loadPreview();
+    } catch (error) {
+      if (error.message === "unauthorized") setResult("需要口令", "warn");
+      else setResult("删除请求失败: " + error.message, "bad");
+    } finally {
+      els.photoViewDelete.disabled = false;
+    }
+  }
+
+  function removeDynamicSecondsOptions() {
+    var options = Array.prototype.slice.call(els.photoSlideshowSeconds.options);
+    options.forEach(function (option) {
+      if (option.dataset && option.dataset.dynamic !== undefined) option.remove();
+    });
+  }
+
+  // 配置里的间隔不在固定选项里时补一个「N 秒」，否则下拉会显示不出来。
+  // When the configured cadence is not among the fixed options, add an `N 秒` option so the select
+  // can show it.
+  function ensureSecondsOption(seconds) {
+    var value = String(seconds);
+    var options = Array.prototype.slice.call(els.photoSlideshowSeconds.options);
+    for (var index = 0; index < options.length; index += 1) {
+      if (options[index].value === value) return value;
+    }
+    var option = document.createElement("option");
+    option.value = value;
+    option.textContent = seconds + " 秒";
+    option.dataset.dynamic = "";
+    els.photoSlideshowSeconds.appendChild(option);
+    return value;
+  }
+
+  async function loadPhotoSettings() {
+    try {
+      var response = await api("/api/config");
+      var config = await response.json();
+      var push = config !== null && typeof config === "object" && config.push ? config.push : {};
+      els.photoOrder.value = push.order === "shuffle" ? "shuffle" : "sequential";
+      var seconds = typeof push.slideshowSeconds === "number" ? push.slideshowSeconds : 300;
+      removeDynamicSecondsOptions();
+      els.photoSlideshowSeconds.value = ensureSecondsOption(seconds);
+    } catch (error) {
+      if (error.message === "unauthorized") return;
+    }
+  }
+
+  async function savePhotoSettings() {
+    els.photoSettingsSave.disabled = true;
+    setSettingsResult("保存中…", "");
+    try {
+      var read = await api("/api/config");
+      if (!read.ok) throw new Error("HTTP " + read.status);
+      var config = await read.json();
+      var push = Object.assign({}, config.push, {
+        order: els.photoOrder.value,
+        slideshowSeconds: Number(els.photoSlideshowSeconds.value),
+      });
+      var response = await api("/api/config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(Object.assign({}, config, { push: push })),
+      });
+      var payload = await readJson(response);
+      if (!response.ok) {
+        setSettingsResult("保存失败: " + failureText(payload, response), "bad");
+        return;
+      }
+      setSettingsResult("设置已保存", "good");
+      await loadPreview();
+    } catch (error) {
+      if (error.message === "unauthorized") setSettingsResult("需要口令", "warn");
+      else setSettingsResult("保存请求失败: " + error.message, "bad");
+    } finally {
+      els.photoSettingsSave.disabled = false;
     }
   }
 
@@ -834,6 +1064,7 @@
     loadSource();
     loadPreview();
     loadImages();
+    loadPhotoSettings();
     loadBooks();
   }
 
@@ -894,12 +1125,22 @@
     els.sourceNote = document.getElementById("source-note");
     els.sourceButtons = Array.prototype.slice.call(document.querySelectorAll(".source"));
     els.photoFile = document.getElementById("photo-file");
+    els.photoDrop = document.getElementById("photo-drop");
     els.photoUpload = document.getElementById("photo-upload");
-    els.photoActions = document.getElementById("photo-actions");
-    els.photoSet = document.getElementById("photo-set");
-    els.photoPush = document.getElementById("photo-push");
-    els.photoSelected = document.getElementById("photo-selected");
+    els.photoUploadResult = document.getElementById("photo-upload-result");
+    els.photoSlideshow = document.getElementById("photo-slideshow");
+    els.photoOrder = document.getElementById("photo-order");
+    els.photoSlideshowSeconds = document.getElementById("photo-slideshow-seconds");
+    els.photoSettingsSave = document.getElementById("photo-settings-save");
+    els.photoSettingsResult = document.getElementById("photo-settings-result");
     els.photoList = document.getElementById("photo-list");
+    els.photoViewer = document.getElementById("photo-viewer");
+    els.photoViewImg = document.getElementById("photo-view-img");
+    els.photoViewMeta = document.getElementById("photo-view-meta");
+    els.photoViewSet = document.getElementById("photo-view-set");
+    els.photoViewPush = document.getElementById("photo-view-push");
+    els.photoViewDelete = document.getElementById("photo-view-delete");
+    els.photoViewClose = document.getElementById("photo-view-close");
     els.booksDevice = document.getElementById("books-device");
     els.bookFile = document.getElementById("book-file");
     els.bookUpload = document.getElementById("book-upload");
@@ -964,9 +1205,33 @@
         setGear(button.dataset.gear);
       });
     });
-    els.photoUpload.addEventListener("click", uploadPhoto);
-    els.photoSet.addEventListener("click", usePhotoForTimer);
-    els.photoPush.addEventListener("click", pushNow);
+    els.photoFile.addEventListener("change", onPhotoFileChange);
+    els.photoUpload.addEventListener("click", function () {
+      uploadFiles(els.photoFile.files);
+    });
+    ["dragover", "dragenter"].forEach(function (type) {
+      els.photoDrop.addEventListener(type, function (event) {
+        event.preventDefault();
+        els.photoDrop.classList.add("drag");
+      });
+    });
+    els.photoDrop.addEventListener("dragleave", function (event) {
+      event.preventDefault();
+      els.photoDrop.classList.remove("drag");
+    });
+    els.photoDrop.addEventListener("drop", function (event) {
+      event.preventDefault();
+      els.photoDrop.classList.remove("drag");
+      if (event.dataTransfer && event.dataTransfer.files) uploadFiles(event.dataTransfer.files);
+    });
+    els.photoSlideshow.addEventListener("submit", function (event) {
+      event.preventDefault();
+      savePhotoSettings();
+    });
+    els.photoViewSet.addEventListener("click", setViewedPhotoForTimer);
+    els.photoViewPush.addEventListener("click", pushNow);
+    els.photoViewDelete.addEventListener("click", deleteViewedPhoto);
+    els.photoViewClose.addEventListener("click", closeViewer);
     els.bookUpload.addEventListener("click", uploadBook);
     els.bookSync.addEventListener("click", syncBooks);
     // 图片取不到（401 之外的原因：路由缺失、渲染 500）也要说出来，不让空格子沉默。
@@ -988,6 +1253,12 @@
     });
 
     document.addEventListener("visibilitychange", onVisibilityChange);
+    // 页面离开时放掉照片的 object URL，不在标签页里留到下次刷新。
+    // Release the photos' object URLs when the page goes away instead of keeping them until a reload.
+    window.addEventListener("pagehide", function () {
+      revokeThumbUrls();
+      revokeViewerUrl();
+    });
 
     refreshAll();
     startPolling();

@@ -403,10 +403,11 @@ code {
   border-radius: 4px;
 }
 
-/* 照片卡：选文件、上传、选中态与已存照片列表，全部沿用卡片的 token，不新造一套视觉。
+/* 照片卡：选文件、拖拽上传、轮播设置、缩略图宫格与大图查看，全部沿用卡片的 token，不新造一套视觉。
    名字列用等宽字，12 位哈希在手机上也能对齐着看。
-   The photo card: file picker, upload, the selection and the stored list, all on the card tokens
-   rather than a second look. The ids use a monospace face so 12 hex characters line up on a phone. */
+   The photo card: file picker, drag-and-drop upload, slideshow settings, thumbnail grid and the
+   viewer, all on the card tokens rather than a second look. The ids use a monospace face so 12 hex
+   characters line up on a phone. */
 .photo-pick {
   display: grid;
   gap: 6px;
@@ -425,16 +426,20 @@ code {
   border-radius: 10px;
 }
 
-.photo-selected {
-  margin: 10px 0 0;
-  font-size: 13px;
-  overflow-wrap: anywhere;
+.photo-drop {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 2px dashed var(--line);
+  border-radius: 10px;
 }
 
-.photo-list {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
+/* 拖文件到上传区时高亮：只看边框与底色，不靠鼠标指针。
+   Dragging a file over the drop zone highlights it with the border and background alone, no pointer
+   cursor trick. */
+.photo-drop.drag {
+  border-color: var(--accent);
+  background: var(--paper);
 }
 
 .photo-empty {
@@ -443,40 +448,97 @@ code {
   color: var(--ink-soft);
 }
 
-/* 一行已存照片：整行可点，选中态靠边框与内描边标出，不靠颜色深浅。
-   One stored photo: the whole row is the target, and the selection shows as a border plus an inner
-   line rather than a shade. */
-.photo-row {
-  display: flex;
-  flex-wrap: wrap;
+/* 所有已存照片的缩略图宫格：窄屏两列，768 px 以上自适应列宽。
+   The thumbnail grid of every stored photo: two columns on a narrow screen, auto-filling from 768 px. */
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  align-items: baseline;
-  justify-content: space-between;
+  margin-top: 12px;
+}
+
+/* 一格缩略图：图在上、时间与大小在下；整格可点，复写全局按钮的绿底与弹性宽度。
+   One tile: image above, time and size below; the whole tile is the target, overriding the global
+   button's green fill and flex basis. */
+.photo-tile {
+  display: grid;
+  gap: 4px;
   flex: 0 0 auto;
-  min-height: 40px;
-  padding: 8px 12px;
-  font: inherit;
-  font-size: 13px;
+  min-height: 0;
+  padding: 4px;
+  font-size: 11px;
   font-weight: 400;
   text-align: left;
+  color: var(--ink-soft);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.photo-thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  background: #fff;
+  border-radius: 6px;
+}
+
+.photo-meta {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+/* 轮播设置：两个下拉与保存按钮上下排，沿用卡片 token。
+   The slideshow settings: two selects and the save button stacked, on the card tokens. */
+.photo-slideshow {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.photo-slideshow label {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.photo-slideshow select {
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
   color: var(--ink);
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 10px;
 }
 
-.photo-row[data-selected] {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+/* 大图查看：最大宽 100%，图下是元信息与四个动作按钮。
+   The photo viewer: up to 100% wide, with the meta line and the four actions below the image. */
+.photo-viewer {
+  display: grid;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 12px;
+  padding: 10px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
 }
 
-.photo-id {
-  font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
-  overflow-wrap: anywhere;
+.photo-view-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 6px;
 }
 
-.photo-time {
+.photo-viewer p {
+  margin: 0;
+  font-size: 12px;
   color: var(--ink-soft);
+  overflow-wrap: anywhere;
 }
 
 /* 书库卡：选文件与按钮直接沿用照片卡的那一套 token；只有书行自己的名字、大小/时间与设备状态
@@ -579,7 +641,11 @@ code {
     align-items: start;
   }
 
-  .photo-list,
+  .photo-grid {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  }
+
+  .photo-grid,
   .book-list {
     margin-top: 0;
     max-height: 56vh;

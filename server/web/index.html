@@ -55,23 +55,44 @@
       <div class="pane" data-pane="photo" role="tabpanel" id="pane-photo">
         <section class="card card-photo" aria-labelledby="photo-heading">
           <h2 id="photo-heading">照片</h2>
-          <div class="card-split">
-            <div class="card-pane">
-              <label class="photo-pick" for="photo-file">
-                <span>选一张 PNG / JPEG / WebP，最多 8 MiB</span>
-                <input id="photo-file" type="file" accept="image/png,image/jpeg,image/webp" />
-              </label>
-              <div class="buttons">
-                <button type="button" id="photo-upload">上传</button>
-              </div>
-              <div class="buttons" id="photo-actions" hidden>
-                <button type="button" id="photo-set">设为定时内容</button>
-                <button type="button" id="photo-push" class="secondary">立即推送</button>
-              </div>
-              <p class="photo-selected" id="photo-selected" hidden></p>
+          <div class="photo-drop" id="photo-drop">
+            <label class="photo-pick" for="photo-file">
+              <span>选照片或把文件拖到这里 · PNG/JPEG/WebP/GIF/BMP/HEIC · 单张 ≤ 50 MB</span>
+              <input id="photo-file" type="file" multiple accept="image/*,.heic,.heif" />
+            </label>
+            <div class="buttons">
+              <button type="button" id="photo-upload" disabled>上传</button>
             </div>
-            <div class="card-pane">
-              <div class="photo-list" id="photo-list"></div>
+            <p class="result" id="photo-upload-result" role="status" aria-live="polite"></p>
+          </div>
+          <form id="photo-slideshow" class="photo-slideshow">
+            <label for="photo-order">轮播顺序</label>
+            <select id="photo-order">
+              <option value="sequential">顺序</option>
+              <option value="shuffle">随机</option>
+            </select>
+            <label for="photo-slideshow-seconds">自动翻页间隔</label>
+            <select id="photo-slideshow-seconds">
+              <option value="0">关闭</option>
+              <option value="60">1 分钟</option>
+              <option value="300">5 分钟</option>
+              <option value="1800">30 分钟</option>
+              <option value="3600">1 小时</option>
+            </select>
+            <div class="buttons">
+              <button type="submit" id="photo-settings-save">保存轮播设置</button>
+            </div>
+            <p class="result" id="photo-settings-result" role="status" aria-live="polite"></p>
+          </form>
+          <div class="photo-grid" id="photo-list"></div>
+          <div class="photo-viewer" id="photo-viewer" hidden>
+            <img id="photo-view-img" class="photo-view-img" alt="" />
+            <p id="photo-view-meta"></p>
+            <div class="buttons">
+              <button type="button" id="photo-view-set">设为定时内容</button>
+              <button type="button" id="photo-view-push" class="secondary">立即推送</button>
+              <button type="button" id="photo-view-delete" class="secondary">删除</button>
+              <button type="button" id="photo-view-close" class="secondary">关闭</button>
             </div>
           </div>
         </section>
