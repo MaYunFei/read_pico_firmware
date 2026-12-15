@@ -43,6 +43,8 @@
 #include "canvas_decode.h"
 #include "canvas_persist.h"
 #include "charge_policy.h"
+#include "clock_board_layout.h"
+#include "clock_board_render.h"
 #include "display.h"
 #include "e0470_epaper_waveform.h"
 #include "esp_heap_caps.h"
@@ -51,6 +53,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "read_pico_canvas.h"
+#include "read_pico_clock.h"
 #include "read_pico_init.h"
 #include "read_pico_listen.h"
 #include "read_pico_net.h"
@@ -127,6 +130,10 @@ static screen_mode_t s_screen = SCREEN_MODE_CANVAS;
 // 图片在 HTTP 任务里到达；由主循环下一轮切回画布，避免在 HTTP 任务里碰显示。
 // An image lands in the HTTP task; the next tick switches back to canvas so display work stays out of HTTP.
 static volatile bool s_image_pending;
+// 时钟快照已到达，等主循环本轮重画整板。/ A clock snapshot arrived; the main loop repaints the whole board this tick.
+static volatile bool s_clock_payload_pending;
+// 当前显示的是设备自绘时钟板。/ The screen currently shows the device-drawn clock board.
+static bool s_board_active;
 
 /* ---- 画布状态 / Canvas state ---- */
 
@@ -248,6 +255,13 @@ static struct {
     bool font_swapped;
 } s_clock;
 
+// 时钟快照回调：HTTP 任务内只置标志，不绘制、不睡眠。
+// Clock snapshot callback: in the HTTP task set the flag only; no drawing or sleeping.
+static void clock_payload_updated(void* ctx) {
+    (void)ctx;
+    s_clock_payload_pending = true;
+}
+
 /* ---- 配网状态 / Provisioning state ---- */
 static canvas_view_t s_view = CANVAS_STATUS;
 static read_pico_net_network_t s_networks[READ_PICO_NET_SCAN_MAX], s_selected;
@@ -299,6 +313,8 @@ static void clock_paint(uint8_t* fb);
 static void clock_restore_font(void);
 static app_redraw_t clock_tick(app_ctx_t* ctx);
 static void canvas_clock_font_state(const char** name, bool* matched, void* ctx);
+static bool render_clock_board_page(void);
+static void clock_read_base(bool allow_sync);
 
 /* ---- 朝向 / Orientation ---- */
 
@@ -559,6 +575,7 @@ static bool canvas_turn_page(int delta) {
     int next = (int)s_current_page + delta;
     if (next < 0 || next >= (int)s_page_count) return false;
     s_current_page = (unsigned)next;
+    s_board_active = false;
     return true;
 }
 
@@ -607,6 +624,7 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
         adopt_clock_locked(frame->clock, land);
         note_page_locked(page_count, page_index);
         if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
+        s_board_active = false;
         s_image_pending = true;
         xSemaphoreGive(s_frame_lock);
         return READ_PICO_CANVAS_SINK_OK;
@@ -654,6 +672,7 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
     adopt_clock_locked(frame->clock, land);
     note_page_locked(page_count, page_index);
     if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
+    s_board_active = false;
     s_image_pending = true;
     xSemaphoreGive(s_frame_lock);
     return READ_PICO_CANVAS_SINK_OK;
@@ -810,6 +829,7 @@ static void canvas_set_orientation(const char* gear, void* ctx) {
 }
 
 static esp_err_t start_service(read_pico_net_mode_t mode) {
+    read_pico_clock_detach_http();
     read_pico_canvas_stop();
     // 任何重启都从此时起重新计自动重连。
     // Any restart resets the auto-retry clock from here.
@@ -834,6 +854,13 @@ static esp_err_t start_service(read_pico_net_mode_t mode) {
     s_listen_started = false;
     s_listen_error = ESP_OK;
     if (err == ESP_OK) {
+        // 时钟快照路由挂到同一个 HTTP 实例；失败不阻断画布。
+        // Clock snapshot route attaches to the same HTTP instance; failure never blocks canvas.
+        esp_err_t clock_err = read_pico_clock_attach_http(
+            read_pico_canvas_http(), &(read_pico_clock_cfg_t){.on_update = clock_payload_updated});
+        if (clock_err != ESP_OK) {
+            ESP_LOGW(TAG, "clock attach failed: %s", esp_err_to_name(clock_err));
+        }
         // 听书路由挂到画布的同一个 HTTP 实例，不再单独启网络或端口。
         // Listen routes attach to the canvas HTTP instance; no extra network or port.
         read_pico_listen_cfg_t listen_cfg = {
@@ -931,6 +958,7 @@ static void open_networks(void) {
     s_service_started = false;
     s_listen_started = false;
     s_show_status = true;
+    s_board_active = false;
     s_view = CANVAS_NETWORKS;
     s_network_count = s_network_page = 0;
     s_scan_pending = true;
@@ -945,6 +973,7 @@ static void return_to_status(void) {
     s_view = CANVAS_STATUS;
     s_scan_pending = false;
     s_show_status = true;
+    s_board_active = false;
     clear_password();
     esp_err_t err = start_service(s_mode);
     if (err == ESP_ERR_NOT_FOUND) start_service(READ_PICO_NET_MODE_AP);
@@ -1374,6 +1403,7 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
         s_frame_land = s_land;
         s_last_ms = 0;
         s_show_status = false;
+        s_board_active = false;
         return APP_REDRAW_FULL;
     }
     if (id == 0) { open_networks(); return APP_REDRAW_PAGE; }
@@ -1396,6 +1426,7 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
     // A tap on blank space toggles image and status; buttons and the menu handle are excluded.
     if (id < 0 && s_frame_seq) {
         s_show_status = !s_show_status;
+        if (s_show_status) s_board_active = false;
         return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
     }
     return APP_REDRAW_NONE;
@@ -2113,6 +2144,8 @@ static void canvas_enter(app_ctx_t* ctx) {
 
     s_screen = SCREEN_MODE_CANVAS;
     s_image_pending = false;
+    s_clock_payload_pending = false;
+    s_board_active = false;
     listen_reset();
     s_listen_px = app_settings_book_px();
     if (s_listen_px < LISTEN_PX_MIN || s_listen_px > LISTEN_PX_MAX) s_listen_px = 48;
@@ -2166,6 +2199,7 @@ static void canvas_exit(app_ctx_t* ctx) {
     }
     // 先停服务：画布停止会先停 HTTP、解绑听书路由，之后才能释放正文与版面。
     // Stop first: canvas stop tears down HTTP and detaches listen routes before text and layout are freed.
+    read_pico_clock_detach_http();
     read_pico_canvas_stop();
     book_layout_free();
     // 其他页面沿用默认行距，不继承听书页的选择。
@@ -2206,6 +2240,8 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_view = CANVAS_STATUS;
     s_screen = SCREEN_MODE_CANVAS;
     s_image_pending = false;
+    s_clock_payload_pending = false;
+    s_board_active = false;
     // 时钟随页离开：停走、丢掉几何、换回进页前的字体。
     // The clock leaves with the page: stop ticking, drop the geometry, restore the font.
     s_clock.pending = false;
@@ -2225,6 +2261,7 @@ static void canvas_exit(app_ctx_t* ctx) {
 // After media loss the loop falls back fonts and redraws; clear the layout and rebuild on the next tick.
 static void canvas_media_lost(app_ctx_t* ctx) {
     (void)ctx;
+    read_pico_clock_detach_http();
     book_layout_free();
     s_font_path[0] = 0;
     s_listen_page = 0;
@@ -2410,7 +2447,10 @@ static app_redraw_t orientation_tick(app_ctx_t* ctx) {
     s_auto_since_ms = ctx->now_ms;
     // 屏上那张帧属于另一种朝向，换向后不能继续显示，退回状态页或重新排版。
     // The frame on screen belongs to the other orientation and cannot be shown after the turn.
-    if (s_screen == SCREEN_MODE_CANVAS) s_show_status = true;
+    if (s_screen == SCREEN_MODE_CANVAS) {
+        s_show_status = true;
+        s_board_active = false;
+    }
     relayout_after_orientation();
     ESP_LOGI(TAG, "auto orientation -> %s", want_land ? "landscape" : "portrait");
     return present_orientation_change(ctx);
@@ -2429,6 +2469,7 @@ static app_redraw_t apply_orientation(app_ctx_t* ctx, app_canvas_orient_t next) 
             // 屏上那张帧是另一种朝向的物理位图，换向后不能再显示，退回状态页。
             // The frame on screen is a physical bitmap of the other orientation, so the page falls back to the status view.
             s_show_status = true;
+            s_board_active = false;
         }
         relayout_after_orientation();
     }
@@ -2508,6 +2549,16 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
             s_view = CANVAS_STATUS;
             s_toolbar = false;
             s_show_status = false;
+        }
+    }
+
+    // 时钟快照到达：在横版画布下重画整板并整页刷新，其余状态只丢弃标志。
+    // Clock snapshot arrival: repaint the whole board and full-refresh in landscape canvas;
+    // otherwise drop the flag only.
+    if (s_clock_payload_pending) {
+        s_clock_payload_pending = false;
+        if (s_land && s_screen == SCREEN_MODE_CANVAS && render_clock_board_page()) {
+            return APP_REDRAW_FULL;
         }
     }
 
@@ -2651,6 +2702,129 @@ static void clock_civil_from_days(int64_t days, int* year, int* month, int* day)
 static uint32_t clock_now_unix(void) {
     const int64_t elapsed_ms = esp_timer_get_time() / 1000 - s_clock.base_ms;
     return s_clock.base_unix + (uint32_t)(elapsed_ms > 0 ? elapsed_ms / 1000 : 0);
+}
+
+// 看板字体度量：两种 role 都用当前无衬线字度量，role 只在绘制阶段换字体。
+// Board font metrics: both roles measure with the current sans font; role only swaps fonts while painting.
+static void board_metrics_measure(void* ctx, clock_font_role_t role, int em_px, const char* text,
+                                  int* width, int* above, int* below) {
+    (void)ctx;
+    (void)role;
+    const int px = ttf_pixel_height_for_em(em_px);
+    const char* run = text != NULL ? text : "";
+    if (width != NULL) *width = ttf_text_width_px(px, run);
+    int a = 0, b = 0;
+    ttf_measure_line_px(px, run, &a, &b);
+    if (above != NULL) *above = a;
+    if (below != NULL) *below = b;
+}
+
+// 找卡上名称（不含扩展名）含大小写不敏感 serif 的字体路径；没有返回 NULL。
+// Find a card font whose name (without extension) contains case-insensitive serif; NULL if none.
+static const char* find_serif_font_path(void) {
+    const int count = ttf_font_scan();
+    for (int i = 0; i < count; ++i) {
+        const ttf_font_item_t* item = ttf_font_item(i);
+        if (item == NULL) continue;
+        char base[TTF_FONT_NAME_MAX];
+        copy_str(base, sizeof(base), item->name);
+        char* dot = strrchr(base, '.');
+        if (dot != NULL) *dot = '\0';
+        for (char* p = base; *p; ++p) {
+            if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+        }
+        if (strstr(base, "serif") != NULL) return item->path;
+    }
+    return NULL;
+}
+
+// 用最新快照把整板画进 s_pages[0]，绑定时钟几何；只做绘制，不做持久化。
+// Paint the whole board into s_pages[0] from the latest snapshot and bind the clock geometry;
+// paint only, never persist.
+static bool render_clock_board_page(void) {
+    if (!s_land) return false;
+    clock_payload_t payload;
+    if (!read_pico_clock_get(&payload)) return false;
+
+    // 首份快照到达时基准可能还没校准；先用 payload.utc 对齐 RTC 再排日期。
+    // The base may be uncalibrated on the first snapshot; align the RTC from payload.utc first.
+    s_clock.utc = payload.utc;
+    clock_read_base(payload.utc != 0);
+    const uint32_t local = clock_now_unix() + CLOCK_TZ_OFFSET_SECONDS;
+    const int64_t days = (int64_t)local / 86400;
+    int year = 0, month = 0, day = 0;
+    clock_civil_from_days(days, &year, &month, &day);
+    int weekday = (int)((days + 4) % 7);
+    if (weekday < 0) weekday += 7;
+
+    clock_board_input_t in = {
+        .year = (unsigned)year,
+        .month = (unsigned)month,
+        .day = (unsigned)day,
+        .weekday = (unsigned)weekday,
+        .hour = (unsigned)((local / 3600) % 24),
+        .minute = (unsigned)((local / 60) % 60),
+        .payload = &payload,
+    };
+    clock_metrics_t metrics = { .ctx = NULL, .measure = board_metrics_measure };
+    static clock_draw_op_t ops[CLOCK_BOARD_LAYOUT_MAX_OPS];
+    static char pool[CLOCK_BOARD_LAYOUT_POOL];
+    size_t count = 0;
+    clock_board_geom_t geom;
+    if (clock_board_layout(&in, &metrics, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
+                           pool, sizeof(pool), &geom) != 0) {
+        return false;
+    }
+
+    if (!s_frame_lock) return false;
+    if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) return false;
+    if (!s_pages[0]) s_pages[0] = heap_caps_malloc(s_frame_bytes, PSRAM_CAPS);
+    if (!s_pages[0]) {
+        xSemaphoreGive(s_frame_lock);
+        return false;
+    }
+    memset(s_pages[0], 0xFF, s_frame_bytes);
+
+    const char* current = ttf_font_path();
+    char sans_path[TTF_FONT_PATH_MAX];
+    char restore_path[TTF_FONT_PATH_MAX];
+    copy_str(sans_path, sizeof(sans_path), current);
+    copy_str(restore_path, sizeof(restore_path), current);
+    const char* serif_path = find_serif_font_path();
+    clock_board_fonts_t fonts = {
+        .sans_path = sans_path,
+        .serif_path = serif_path,
+        .restore_path = restore_path,
+    };
+    // 绘制原语依赖全局旋转：按本页朝向进入，画完恢复。
+    // Drawing primitives use the global rotation: enter this page's orientation and restore after.
+    const enum EpdRotation prev = enter_page_rotation();
+    const esp_err_t rendered = clock_board_render(ops, count, s_pages[0], &fonts);
+    leave_page_rotation(prev);
+    if (rendered != ESP_OK) {
+        ESP_LOGW(TAG, "clock board render failed");
+    }
+
+    s_frame_land = true;
+    s_page_count = 1;
+    s_current_page = 0;
+    s_frame_seq++;
+    s_show_status = false;
+    s_board_active = true;
+    read_pico_canvas_clock_t clock = {
+        .x = geom.x,
+        .y = geom.y,
+        .width = geom.w,
+        .height = geom.h,
+        .time_px = geom.time_em,
+        .date_px = 0,
+        .date_gap = 0,
+        .utc = payload.utc,
+    };
+    adopt_clock_locked(&clock, true);
+    xSemaphoreGive(s_frame_lock);
+    ESP_LOGI(TAG, "clock board %dx%d ops=%u", geom.w, geom.h, (unsigned)count);
+    return true;
 }
 
 // 把当前走时写回 PMU RTC，供断电后继续走时；写失败只记录，不改走时基准。
@@ -3044,6 +3218,7 @@ static app_redraw_t canvas_key(app_ctx_t* ctx, int key) {
     if (key == UI_KEY_2) {
         if (!s_frame_seq) return APP_REDRAW_NONE;
         s_show_status = !s_show_status;
+        if (s_show_status) s_board_active = false;
         return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
     }
     if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
