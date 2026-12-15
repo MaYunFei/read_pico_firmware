@@ -143,9 +143,9 @@ function pngUpload(name = "file"): { payload: Buffer; headers: Record<string, st
 
 // 内容源是照片的一份配置。
 // A config whose content source is a photo.
-function imageConfigBody(image: string): Record<string, unknown> {
+function imageConfigBody(image: string, port = 80): Record<string, unknown> {
   return {
-    device: { host: "127.0.0.1", port: 80 },
+    device: { host: "127.0.0.1", port },
     push: { intervalMs: 300000, persist: false, source: "image", image },
     dashboard: dashboardBody(),
   };
@@ -178,12 +178,17 @@ interface FakeDevice {
   close(): Promise<void>;
 }
 
-async function startFakeDevice(): Promise<FakeDevice> {
+async function startFakeDevice(options: { orientation?: "portrait" | "landscape" } = {}): Promise<FakeDevice> {
   let frames = 0;
   const server: Server = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/state") {
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ page: "canvas", on_usb: true, charge_state: "", frames }));
+      // 可选朝向：不传就按旧固件省略字段，预览回落到横版。
+      // Optional orientation: omitting it matches older firmware and makes the preview fall back
+      // to landscape.
+      const state: Record<string, unknown> = { page: "canvas", on_usb: true, charge_state: "", frames };
+      if (options.orientation !== undefined) state.orientation = options.orientation;
+      response.end(JSON.stringify(state));
       return;
     }
     if (request.method === "POST" && request.url === "/image") {
@@ -716,13 +721,95 @@ test("push.source=image：PUT 配置后预览回那张照片的 PNG", async () =
     });
     assert.equal(saved.statusCode, 200);
 
-    // 照片恒一页：页码参数被忽略，page=2 也照样出图。
-    // A photo is always one page, so the page parameter is ignored and page=2 still paints.
+    // 预览是单张当前图：页码参数被忽略，page=2 也照样出图；设备不可读时按横版 1216×684。
+    // The preview is the single current photo: page is ignored and page=2 still paints; an
+    // unreadable device falls back to landscape 1216x684.
     const preview = await app.inject({ method: "GET", url: "/api/preview.png?page=2" });
     assert.equal(preview.statusCode, 200);
     assert.match(String(preview.headers["content-type"]), /image\/png/);
     assert.deepEqual([...preview.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
   });
+});
+
+test("push.source=image：预览按设备 /state 朝向出横版或竖版 PNG", async () => {
+  for (const [deviceOrientation, expected] of [
+    [undefined, { width: 1216, height: 684 }],
+    ["portrait", { width: 684, height: 1216 }],
+  ] as const) {
+    const device = await startFakeDevice(
+      deviceOrientation === undefined ? {} : { orientation: deviceOrientation },
+    );
+    try {
+      await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+        const upload = pngUpload();
+        const created = await app.inject({
+          method: "POST",
+          url: "/api/image",
+          headers: upload.headers,
+          payload: upload.payload,
+        });
+        const id = (created.json() as { id: string }).id;
+        const saved = await app.inject({
+          method: "PUT",
+          url: "/api/config",
+          headers: JSON_HEADERS,
+          payload: JSON.stringify(imageConfigBody(id, device.port)),
+        });
+        assert.equal(saved.statusCode, 200);
+        const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+        assert.equal(preview.statusCode, 200);
+        assert.match(String(preview.headers["content-type"]), /image\/png/);
+        assert.deepEqual(pngSize(preview.rawPayload), expected);
+      });
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("push.source=image：POST /api/push 推照片组，多页分别送达假设备", async () => {
+  const device = await startFakeDevice();
+  try {
+    await withApp({ auth: NO_PASSWORD, now: clockNow }, async ({ app }) => {
+      const firstUpload = multipartPayload([
+        { name: "file", filename: "a.png", type: "image/png", value: samplePng(240, 320, "#2a3b8f") },
+      ]);
+      const first = await app.inject({
+        method: "POST",
+        url: "/api/image",
+        headers: firstUpload.headers,
+        payload: firstUpload.payload,
+      });
+      const firstId = (first.json() as { id: string }).id;
+      const secondUpload = multipartPayload([
+        { name: "file", filename: "b.png", type: "image/png", value: samplePng(240, 320, "#b83b2a") },
+      ]);
+      const second = await app.inject({
+        method: "POST",
+        url: "/api/image",
+        headers: secondUpload.headers,
+        payload: secondUpload.payload,
+      });
+      const secondId = (second.json() as { id: string }).id;
+
+      const saved = await app.inject({
+        method: "PUT",
+        url: "/api/config",
+        headers: JSON_HEADERS,
+        payload: JSON.stringify(imageConfigBody(firstId, device.port)),
+      });
+      assert.equal(saved.statusCode, 200);
+
+      const pushed = await app.inject({ method: "POST", url: "/api/push" });
+      assert.equal(pushed.statusCode, 200);
+      assert.deepEqual(pushed.json(), { status: "pushed", pages: 2 });
+      assert.equal(device.frames(), 2);
+      assert.ok(secondId.length > 0);
+    });
+  } finally {
+    await device.close();
+  }
 });
 
 test("push.source=image 但文件不存在：预览 500 且 code 是 image", async () => {

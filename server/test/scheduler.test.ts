@@ -64,6 +64,8 @@ function testConfig(
     persist?: boolean;
     source?: "image" | "clock";
     image?: string | null;
+    order?: "sequential" | "shuffle";
+    slideshowSeconds?: number;
   } = {},
 ): AppConfig {
   const config = defaultConfig();
@@ -72,6 +74,8 @@ function testConfig(
   config.push.persist = overrides.persist ?? config.push.persist;
   config.push.source = overrides.source ?? config.push.source;
   config.push.image = overrides.image ?? config.push.image;
+  config.push.order = overrides.order ?? config.push.order;
+  config.push.slideshowSeconds = overrides.slideshowSeconds ?? config.push.slideshowSeconds;
   return config;
 }
 
@@ -108,7 +112,12 @@ test("runOnce 成功 → pushed，且 persist / minIntervalMs 与配置一致", 
     image: "sunset.png",
   });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({ config, push, loadImage: async () => whitePng() });
+  const outcome = await runOnce({
+    config,
+    push,
+    loadImage: async () => whitePng(),
+    listImages: async () => ["sunset.png"],
+  });
 
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
@@ -143,6 +152,7 @@ test("source=image：读图、推的是一页 PNG", async () => {
       names.push(name);
       return whitePng();
     },
+    listImages: async () => ["sunset.png"],
   });
 
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
@@ -166,6 +176,7 @@ test("source=image：loadImage 抛错 → render_failed 且不推", async () => 
     loadImage: async () => {
       throw new Error("ENOENT: missing.png");
     },
+    listImages: async () => ["missing.png"],
   });
 
   assert.equal(outcome.status, "render_failed");
@@ -181,6 +192,208 @@ test("source=image 但没注入 loadImage → render_failed，不崩", async () 
   assert.equal(outcome.status, "render_failed");
   assert.match(outcome.status === "render_failed" ? outcome.message : "", /loadImage/);
   assert.equal(calls.length, 0);
+});
+
+test("source=image 但没注入 listImages → render_failed，不崩", async () => {
+  const config = testConfig({ source: "image", image: "sunset.png" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({ config, push, loadImage: async () => whitePng() });
+
+  assert.equal(outcome.status, "render_failed");
+  assert.match(outcome.status === "render_failed" ? outcome.message : "", /listImages/);
+  assert.equal(calls.length, 0);
+});
+
+test("source=image：空照片池 → render_failed 且不推", async () => {
+  const config = testConfig({ source: "image", image: "sunset.png" });
+  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const outcome = await runOnce({
+    config,
+    push,
+    loadImage: async () => whitePng(),
+    listImages: async () => [],
+  });
+
+  assert.equal(outcome.status, "render_failed");
+  assert.match(outcome.status === "render_failed" ? outcome.message : "", /没有照片/);
+  assert.equal(calls.length, 0);
+});
+
+// 推上去的 PNG 的 IHDR 宽高：签名 8 字节 + 长度 4 + 类型 4，随后是大端 32 位的宽与高。
+// The pushed PNG's IHDR size: 8 signature bytes + 4 length + 4 type, then big-endian 32-bit
+// width and height.
+function pushedPngSize(page: Uint8Array | PushFrame): { width: number; height: number } {
+  const png = Buffer.from((page as PushFrame).bytes);
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
+
+test("source=image：池 10 张顺序取组，第一拍 8 页且成功后推进游标，第二拍下一组", async () => {
+  const pool = Array.from({ length: 10 }, (_, index) => `photo-${index}.png`);
+  const config = testConfig({ source: "image", image: pool[0]! });
+  const gate = newPushGate();
+  const names: string[] = [];
+  const { push, calls } = pushWith(async () => ({ ok: true, pages: 8, elapsedMs: 5 }));
+  const deps: RunDeps = {
+    config,
+    push,
+    loadImage: async (name) => {
+      names.push(name);
+      return whitePng();
+    },
+    listImages: async () => [...pool],
+  };
+
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 8 });
+  assert.deepEqual(names, pool.slice(0, 8));
+  assert.equal(calls[0]!.pages.length, 8);
+  assert.equal(gate.imageCursor, 1);
+
+  names.length = 0;
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 8 });
+  assert.deepEqual(names, [...pool.slice(8), ...pool.slice(0, 6)]);
+  assert.equal(calls[1]!.pages.length, 8);
+  assert.equal(gate.imageCursor, 2);
+});
+
+test("source=image：池 3 张取 3 页；同组内容不变第二拍跳过且不推进游标", async () => {
+  const pool = ["a.png", "b.png", "c.png"];
+  const config = testConfig({ source: "image", image: pool[0]! });
+  const gate = newPushGate();
+  const names: string[] = [];
+  const { push, calls } = pushWith(async () => ({ ok: true, pages: 3, elapsedMs: 5 }));
+  const deps: RunDeps = {
+    config,
+    push,
+    loadImage: async (name) => {
+      names.push(name);
+      return whitePng();
+    },
+    listImages: async () => [...pool],
+  };
+
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 3 });
+  assert.deepEqual(names, pool);
+  assert.equal(gate.imageCursor, 1);
+
+  names.length = 0;
+  assert.deepEqual(await runOnce(deps, gate), { status: "skipped", reason: "unchanged" });
+  assert.equal(calls.length, 1);
+  assert.equal(gate.imageCursor, 1);
+});
+
+test("source=image：shuffle 同池同游标结果稳定，且与顺序不同", async () => {
+  const pool = Array.from({ length: 10 }, (_, index) => `p-${index}.png`);
+  const runGroup = async (order: "sequential" | "shuffle"): Promise<string[]> => {
+    const config = testConfig({ source: "image", image: pool[0]!, order });
+    const names: string[] = [];
+    const outcome = await runOnce(
+      {
+        config,
+        push: async () => OK_ONE_PAGE,
+        loadImage: async (name) => {
+          names.push(name);
+          return whitePng();
+        },
+        listImages: async () => [...pool],
+      },
+      newPushGate(),
+    );
+    assert.equal(outcome.status, "pushed");
+    return names;
+  };
+
+  const first = await runGroup("shuffle");
+  const second = await runGroup("shuffle");
+  const sequential = await runGroup("sequential");
+  assert.equal(first.length, 8);
+  assert.deepEqual(first, second);
+  assert.notDeepEqual(first, sequential);
+});
+
+test("source=image：多页组透传 slideshowSeconds，配置为 0 时 undefined", async () => {
+  const pool = ["a.png", "b.png"];
+  for (const [seconds, expected] of [
+    [300, 300],
+    [0, undefined],
+  ] as const) {
+    const config = testConfig({ source: "image", image: pool[0]!, slideshowSeconds: seconds });
+    const { push, calls } = pushWith(async () => ({ ok: true, pages: 2, elapsedMs: 5 }));
+    const outcome = await runOnce({
+      config,
+      push,
+      loadImage: async () => whitePng(),
+      listImages: async () => [...pool],
+    });
+    assert.deepEqual(outcome, { status: "pushed", pages: 2 });
+    assert.equal(calls[0]!.opts?.slideshowSeconds, expected);
+  }
+});
+
+test("source=image：probe 报 portrait 生成 684×1216，其余生成 1216×684", async () => {
+  const pool = ["a.png"];
+  const cases: { probe: RunDeps["probe"]; size: { width: number; height: number } }[] = [
+    { probe: async () => ({ ...PROBED_WITH_FRAMES, orientation: "portrait" }), size: { width: 684, height: 1216 } },
+    { probe: async () => ({ ...PROBED_WITH_FRAMES, orientation: "landscape" }), size: { width: 1216, height: 684 } },
+    { probe: async () => ({ ...PROBED_WITH_FRAMES, orientation: null }), size: { width: 1216, height: 684 } },
+    {
+      probe: async () => {
+        throw new Error("offline");
+      },
+      size: { width: 1216, height: 684 },
+    },
+    { probe: undefined, size: { width: 1216, height: 684 } },
+  ];
+  for (const item of cases) {
+    const config = testConfig({ source: "image", image: pool[0]! });
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce({
+      config,
+      push,
+      loadImage: async () => whitePng(),
+      listImages: async () => [...pool],
+      probe: item.probe,
+    });
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+    assert.deepEqual(pushedPngSize(calls[0]!.pages[0]!), item.size);
+  }
+});
+
+test("source=image：推送失败不推进游标，下一拍仍是第一组", async () => {
+  const pool = Array.from({ length: 10 }, (_, index) => `p-${index}.png`);
+  const config = testConfig({ source: "image", image: pool[0]! });
+  const gate = newPushGate();
+  const names: string[] = [];
+  const failed = await runOnce(
+    {
+      config,
+      push: async () => ({ ok: false, reason: "http_error", status: 500, message: "HTTP 500" }),
+      loadImage: async (name) => {
+        names.push(name);
+        return whitePng();
+      },
+      listImages: async () => [...pool],
+    },
+    gate,
+  );
+  assert.equal(failed.status, "push_failed");
+  assert.equal(gate.imageCursor, 0);
+
+  names.length = 0;
+  const retried = await runOnce(
+    {
+      config,
+      push: async () => OK_ONE_PAGE,
+      loadImage: async (name) => {
+        names.push(name);
+        return whitePng();
+      },
+      listImages: async () => [...pool],
+    },
+    gate,
+  );
+  assert.equal(retried.status, "pushed");
+  assert.deepEqual(names, pool.slice(0, 8));
+  assert.equal(gate.imageCursor, 1);
 });
 
 test("createScheduler：到点才推，间隔前进后才推第三拍", async () => {
@@ -734,7 +947,7 @@ test("立即推送 force：push 的 minIntervalMs 改为 0", async () => {
   const config = testConfig({ intervalMs: 600000, persist: true, source: "image", image: "sunset.png" });
   const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const outcome = await runOnce(
-    { config, push, loadImage: async () => whitePng(), now: () => CLOCK_NOW },
+    { config, push, loadImage: async () => whitePng(), listImages: async () => ["sunset.png"], now: () => CLOCK_NOW },
     newPushGate(),
     { force: true },
   );

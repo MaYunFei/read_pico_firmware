@@ -67,10 +67,13 @@ const CALIBRATE_MS = 6 * 60 * 60 * 1000;
 export interface PushGate {
   fingerprint: string;
   pushedAt: number;
+  /// 照片轮播的下一组游标；成功推送一组后才推进。
+  /// Cursor of the next photo slideshow group; advances only after a successful push.
+  imageCursor: number;
 }
 
 export function newPushGate(): PushGate {
-  return { fingerprint: "", pushedAt: 0 };
+  return { fingerprint: "", pushedAt: 0, imageCursor: 0 };
 }
 
 /// 到点没有：首次（lastAttemptAt === 0）也算到点。
@@ -157,6 +160,9 @@ export interface RunDeps {
   ) => Promise<PushResult>;
   /// source === "image" 时用来读图；测试注入假的。/ Reads the image when source is image; a fake in tests.
   loadImage?: (name: string) => Promise<Uint8Array>;
+  /// source === "image" 时列出全部照片 id（新的在前）；测试注入假的。
+  /// Lists every photo id when source is image (newest first); a fake in tests.
+  listImages?: () => Promise<string[]>;
   /// 取天气；返回 null 表示这次没有。抛错由调度器吞掉当 null。
   /// Fetches weather; null means nothing this time. Throws are swallowed into null.
   weather?: (city: WeatherCity) => Promise<ClockWeather | null>;
@@ -209,31 +215,106 @@ interface Prepared {
   /// The content fingerprint: the frame bytes' sha1 (clock source: the snapshot JSON without utc),
   /// with no time in it.
   fingerprint: string;
+  /// 照片组的多页自动翻页间隔；配置为 0 时缺省。
+  /// Auto-paging interval of a photo set; omitted when configured as 0.
+  slideshowSeconds?: number;
+  /// 照片组成功推送后写回的下一组游标。
+  /// The next group's cursor written back after a photo set is pushed successfully.
+  nextCursor?: number;
 }
 
-// source 是 image 时的一页：读图 → 换算成帧 → 量化到 16 级 → 编成 PNG。
+// 单组照片最多 8 页，与设备一组的页数上限一致。
+// A photo group carries at most 8 pages, matching the device's per-set page limit.
+const SLIDESHOW_MAX_PAGES = 8;
+// 照片帧的横向与竖向尺寸：朝向取自设备 /state 的 orientation。
+// Photo frame sizes for landscape and portrait; orientation comes from device /state.
+const LANDSCAPE_FRAME = { width: 1216, height: 684 } as const;
+const PORTRAIT_FRAME = { width: 684, height: 1216 } as const;
+
+// 确定性 32 位种子伪随机数：shuffle 顺序只由 cursor 与池大小决定，便于指纹与测试。
+// Deterministic 32-bit seeded PRNG: the shuffle order depends only on cursor and pool size, which
+// keeps fingerprints and tests stable.
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// 取一组照片 id：顺序按 cursor 切段，随机则按 cursor 的种子洗牌后取前 count 张。
+// Picks one group of photo ids: sequential slices by cursor, shuffle deterministically seeds a
+// Fisher-Yates copy from cursor and takes the first count.
+function pickPhotoGroup(
+  pool: readonly string[],
+  cursor: number,
+  order: "sequential" | "shuffle",
+): string[] {
+  const count = Math.min(SLIDESHOW_MAX_PAGES, pool.length);
+  if (order === "sequential") {
+    const start = (cursor * count) % pool.length;
+    return Array.from({ length: count }, (_, i) => pool[(start + i) % pool.length]!);
+  }
+  const random = mulberry32((((cursor + 1) * 2654435761) >>> 0) ^ pool.length);
+  const shuffled = [...pool];
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1));
+    const swap = shuffled[i]!;
+    shuffled[i] = shuffled[j]!;
+    shuffled[j] = swap;
+  }
+  return shuffled.slice(0, count);
+}
+
+// source 是 image 时的一组：按游标取最多 8 张 → 逐张读图、换算、量化、编 PNG。
 // 任何一步失败都往上报，由 runOnce 折成 render_failed，一页都不推。
-// One page when source is image: read the file, convert it to a frame, quantise to 16 levels,
-// then encode a PNG. A failing step goes up and runOnce folds it into render_failed, pushing
+// One group when source is image: pick up to 8 photos by cursor, then read, convert, quantise and
+// encode each as PNG. A failing step goes up and runOnce folds it into render_failed, pushing
 // nothing at all.
-async function imagePage(deps: RunDeps): Promise<Prepared> {
+async function imagePage(deps: RunDeps, cursor: number): Promise<Prepared> {
   const loadImage = deps.loadImage;
-  if (loadImage === undefined) {
+  const listImages = deps.listImages;
+  if (loadImage === undefined || listImages === undefined) {
     throw new Error(
-      "push.source 是 image，但 loadImage 未接线 / push.source is image but loadImage is not wired",
+      "push.source 是 image，但 loadImage / listImages 未接线 / push.source is image but loadImage / listImages is not wired",
     );
   }
-  const name = deps.config.push.image;
-  if (name === null || name === "") {
-    throw new Error("push.source 是 image，但 push.image 为空 / push.source is image but push.image is empty");
+  const pool = await listImages();
+  if (pool.length === 0) {
+    throw new Error("没有照片 / no photos");
   }
-  const bytes = await loadImage(name);
-  const gray = quantize16(await photoToFrame(bytes));
-  const png = await frameToPng(gray);
-  const frame = new Uint8Array(png);
+  const order = deps.config.push.order;
+  const ids = pickPhotoGroup(pool, cursor, order);
+  const target = { host: deps.config.device.host, port: deps.config.device.port };
+  let state: StateRead | null = null;
+  if (deps.probe !== undefined) {
+    // 探活自己抛错按「读不到朝向」处理，回落横版，不让异常漏出 imagePage。
+    // A throwing probe counts as an unreadable orientation and falls back to landscape instead
+    // of escaping imagePage.
+    state = await deps.probe(target).catch(() => null);
+  }
+  const portrait = state !== null && state.ok && state.orientation === "portrait";
+  const { width, height } = portrait ? PORTRAIT_FRAME : LANDSCAPE_FRAME;
+  const frames: Uint8Array[] = [];
+  for (const id of ids) {
+    const bytes = await loadImage(id);
+    const gray = quantize16(await photoToFrame(bytes, { width, height }));
+    const png = await frameToPng(gray, "gray", width, height);
+    frames.push(new Uint8Array(png));
+  }
+  const slideshow = deps.config.push.slideshowSeconds;
+  // 图组、顺序、翻页间隔或朝向任一变化都会改变指纹，从而触发下一拍推送。
+  // Any change in the group, order, slideshow interval or orientation moves the fingerprint, so
+  // the next tick pushes.
+  const meta = new TextEncoder().encode(`${ids.join(",")}|${order}|${slideshow}|${width}x${height}`);
   return {
-    pages: [{ bytes: frame, contentType: "image/png" }],
-    fingerprint: fingerprintOf([frame]),
+    pages: frames.map((bytes) => ({ bytes, contentType: "image/png" as const })),
+    fingerprint: fingerprintOf([...frames, meta]),
+    slideshowSeconds: slideshow > 0 ? slideshow : undefined,
+    nextCursor: cursor + 1,
   };
 }
 
@@ -383,7 +464,7 @@ export async function runOnce(
   let prepared: Prepared;
   try {
     const source = deps.config.push.source;
-    prepared = source === "image" ? await imagePage(deps) : await clockPage(deps);
+    prepared = source === "image" ? await imagePage(deps, gate.imageCursor) : await clockPage(deps);
   } catch (error) {
     return { status: "render_failed", message: describe(error) };
   }
@@ -437,6 +518,7 @@ export async function runOnce(
         // A manual forced push bypasses the client rate limit to deliver the current snapshot now.
         minIntervalMs: force ? 0 : deps.config.push.intervalMs,
         persist: deps.config.push.persist,
+        slideshowSeconds: prepared.slideshowSeconds,
       });
     }
   } catch (error) {
@@ -450,6 +532,10 @@ export async function runOnce(
     // Only a success is recorded: a failure keeps the gate so the next tick retries the same content.
     gate.fingerprint = prepared.fingerprint;
     gate.pushedAt = now;
+    // 照片组只有推送成功才推进游标；失败或跳过时下一拍还是同一组。
+    // A photo group advances the cursor only after a successful push; a failed or skipped tick
+    // keeps the same group for the next one.
+    if (prepared.nextCursor !== undefined) gate.imageCursor = prepared.nextCursor;
     // 时钟快照一次只发一份，成功统一记 1 页。/ A clock snapshot goes out as one body, so a success reports one page.
     return { status: "pushed", pages: isClock ? 1 : result.pages };
   }

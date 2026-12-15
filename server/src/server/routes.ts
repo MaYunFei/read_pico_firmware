@@ -296,6 +296,9 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // With source image the scheduler reads, converts and encodes; the injected step only takes
       // the bytes off the disk.
       loadImage: (name) => readImageBytes(deps.configPath, name),
+      // 照片池的 id 列表（新的在前）：调度器按它取下一组轮播照片。
+      // The photo pool's ids (newest first): the scheduler picks the next slideshow group from it.
+      listImages: async () => (await listPhotos(deps.configPath)).map((photo) => photo.id),
       // 天气走建服务时那一份缓存，一小时内不重复取；失败保留旧值。
       // Weather goes through the cache built once here, so an hour passes between fetches and a
       // failure keeps the last good reading.
@@ -517,22 +520,36 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   // splits them at the device threshold and expands back. A paint failure folds into a 500: a
   // missing font is the operator-actionable case and the message already names what to install.
   app.get(PREVIEW_PATH, async (request, reply) => {
-    // 内容源是照片时，预览就是那张照片：读字节 → 换算成帧 → 量化到 16 级 → 编 PNG，与调度器
-    // 走同一串步骤，网页看到的因此正是会被推上去的那一帧。图片恒一页，`page` 不参与。
-    // With source image the preview is that photo: read, convert, quantise and encode along the same
-    // path the scheduler takes, so the page shows exactly the frame that gets pushed. A photo is
-    // always one page, so `page` plays no part.
+    // 内容源是照片时，预览就是当前图：`push.image` 非空用它，否则取照片池第一张。朝向跟随
+    // 设备 `/state`（竖版 684×1216，其余含失败/缺字段按横版 1216×684），再走换算成帧 → 量化到
+    // 16 级 → 编 PNG，与调度器的单图路径同一串步骤。`page` 不参与，`mono=1` 仍生效。
+    // With source image the preview is the current photo: `push.image` when non-empty, otherwise
+    // the first photo in the pool. Orientation follows the device `/state` (portrait 684x1216,
+    // everything else including failure or a missing field is landscape 1216x684), then goes
+    // through frame, quantise and encode along the scheduler's single-image path. `page` plays no
+    // part; `mono=1` still applies.
     if (config.push.source === "image") {
       const mode = previewMode(request.query);
-      const name = config.push.image ?? "";
       let gray: Uint8Array;
+      let width = 1216;
+      let height = 684;
       try {
-        if (name === "") throw new Error("push.image 为空 / push.image is empty");
-        gray = quantize16(await photoToFrame(await readImageBytes(deps.configPath, name)));
+        let name = config.push.image ?? "";
+        if (name === "") {
+          const photos = await listPhotos(deps.configPath);
+          if (photos.length === 0) throw new Error("没有照片 / no photos");
+          name = photos[0]!.id;
+        }
+        const state = await readState(deviceTarget());
+        if (state.ok && state.orientation === "portrait") {
+          width = 684;
+          height = 1216;
+        }
+        gray = quantize16(await photoToFrame(await readImageBytes(deps.configPath, name), { width, height }));
       } catch (error) {
         return reply.code(500).send({ code: "image", message: describe(error) });
       }
-      const png = await frameToPng(gray, mode);
+      const png = await frameToPng(gray, mode, width, height);
       return reply.header("cache-control", "no-store").type("image/png").send(png);
     }
 
