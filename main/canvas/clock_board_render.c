@@ -258,8 +258,8 @@ static void icon_cloud(const icon_ctx_t* c, float top_frac, float height_frac) {
                  bx + round_to_int(0.72f * (float)(bw - 1)), base_y);
 }
 
-// 84×84 图标盒内的天气符号；未知 id 落到一条横线。
-// Weather symbol inside the 84×84 icon box; unknown ids fall back to a single bar.
+// 84×84 图标盒内的天气符号：0=未知、1=晴、2=多云、3=阴、4=雾、5=雨、6=雪、7=雷；其余 id 落到一条横线。
+// Weather symbols in the 84×84 icon box: 0=unknown, 1=clear, 2=partlyCloudy, 3=cloudy, 4=fog, 5=rain, 6=snow, 7=thunder; other ids fall back to a single bar.
 static void draw_icon(int x, int y, int w, int h, uint8_t id, uint8_t level, uint8_t* fb) {
     if (w < 8 || h < 8) return;
     icon_ctx_t c = { .x = x, .y = y, .w = w, .h = h, .level = epd_gray(level), .fb = fb };
@@ -268,28 +268,28 @@ static void draw_icon(int x, int y, int w, int h, uint8_t id, uint8_t level, uin
     if (c.thick < 3) c.thick = 3;
     c.stamp = c.thick / 2;
     switch (id) {
-    case 0: // clear：太阳 / sun
+    case 1: // clear：太阳 / sun
         icon_sun(&c, 0.50f, 0.50f, 0.20f);
         break;
-    case 1: // partlyCloudy：左上太阳 + 右下云 / sun upper-left, cloud lower-right
+    case 2: // partlyCloudy：左上太阳 + 右下云 / sun upper-left, cloud lower-right
         icon_sun(&c, 0.27f, 0.27f, 0.11f);
         icon_cloud(&c, 0.38f, 0.62f);
         break;
-    case 2: // cloudy：一朵云 / one cloud
+    case 3: // cloudy：一朵云 / one cloud
         icon_cloud(&c, 0.02f, 0.96f);
         break;
-    case 3: // fog：三横线 / three bars
+    case 4: // fog：三横线 / three bars
         icon_line_n(&c, 0.16f, 0.32f, 0.84f, 0.32f);
         icon_line_n(&c, 0.24f, 0.50f, 0.76f, 0.50f);
         icon_line_n(&c, 0.16f, 0.68f, 0.84f, 0.68f);
         break;
-    case 4: // rain：云 + 三条斜雨线 / cloud plus three slanted rain strokes
+    case 5: // rain：云 + 三条斜雨线 / cloud plus three slanted rain strokes
         icon_cloud(&c, 0.00f, 0.64f);
         icon_line_n(&c, 0.34f, 0.74f, 0.28f, 0.94f);
         icon_line_n(&c, 0.52f, 0.74f, 0.46f, 0.94f);
         icon_line_n(&c, 0.70f, 0.74f, 0.64f, 0.94f);
         break;
-    case 5: // snow：云 + 三个雪花十字 / cloud plus three snow crosses
+    case 6: // snow：云 + 三个雪花十字 / cloud plus three snow crosses
         icon_cloud(&c, 0.00f, 0.64f);
         for (int i = 0; i < 3; i++) {
             const float nx = 0.30f + 0.20f * (float)i;
@@ -298,13 +298,13 @@ static void draw_icon(int x, int y, int w, int h, uint8_t id, uint8_t level, uin
             icon_line_n(&c, nx, ny - 0.07f, nx, ny + 0.07f);
         }
         break;
-    case 6: // thunder：云 + 闪电折线 / cloud plus lightning polyline
+    case 7: // thunder：云 + 闪电折线 / cloud plus lightning polyline
         icon_cloud(&c, 0.00f, 0.62f);
         icon_line_n(&c, 0.56f, 0.66f, 0.44f, 0.82f);
         icon_line_n(&c, 0.44f, 0.82f, 0.58f, 0.82f);
         icon_line_n(&c, 0.58f, 0.82f, 0.46f, 0.97f);
         break;
-    default: // unknown/7+：一条横线 / single horizontal bar
+    default: // unknown：0 与 8+ 一条横线 / single horizontal bar for 0 and 8+
         icon_line_n(&c, 0.18f, 0.50f, 0.82f, 0.50f);
         break;
     }
