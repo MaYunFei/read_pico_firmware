@@ -26,7 +26,14 @@ import { DEFAULT_CITY } from "../src/weather.js";
 function fullConfig(): AppConfig {
   return {
     device: { host: "192.168.1.20", port: 8080 },
-    push: { intervalMs: 600000, persist: true, source: "image", image: "sunset.png" },
+    push: {
+      intervalMs: 600000,
+      persist: true,
+      source: "image",
+      image: "sunset.png",
+      slideshowSeconds: 120,
+      order: "shuffle",
+    },
     clock: {
       city: { name: "上海", latitude: 31.23, longitude: 121.47 },
       quote: { text: "学而时习之。", author: "孔子" },
@@ -58,6 +65,8 @@ test("缺省配置：intervalMs 300000、port 80、persist false", () => {
   assert.equal(config.device.host, "127.0.0.1");
   assert.equal(config.push.source, "clock");
   assert.equal(config.push.image, null);
+  assert.equal(config.push.slideshowSeconds, 300);
+  assert.equal(config.push.order, "sequential");
 });
 
 test("缺省配置带 clock：保定·徐水与按日轮换的名言", () => {
@@ -238,6 +247,69 @@ test("旧配置没有 source / image → clock / null", () => {
   });
   assert.equal(config.push.source, "clock");
   assert.equal(config.push.image, null);
+  assert.equal(config.push.slideshowSeconds, 300);
+  assert.equal(config.push.order, "sequential");
+});
+
+test("无 push 段或旧 push 缺新字段 → slideshowSeconds 300、order sequential", () => {
+  const noPush = parseConfig({ device: { host: "127.0.0.1", port: 80 } });
+  assert.equal(noPush.push.slideshowSeconds, 300);
+  assert.equal(noPush.push.order, "sequential");
+  const oldPush = parseConfig({
+    device: { host: "127.0.0.1", port: 80 },
+    push: { intervalMs: 300000, persist: false, source: "clock" },
+  });
+  assert.equal(oldPush.push.slideshowSeconds, 300);
+  assert.equal(oldPush.push.order, "sequential");
+});
+
+test("slideshowSeconds 合法值 0 / 60 / 300 / 86400 与 order shuffle 通过并往返保持", async () => {
+  for (const slideshowSeconds of [0, 60, 300, 86400]) {
+    const config = parseConfig({
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, slideshowSeconds, order: "shuffle" },
+    });
+    assert.equal(config.push.slideshowSeconds, slideshowSeconds);
+    assert.equal(config.push.order, "shuffle");
+    const dir = await tempDir();
+    try {
+      const path = join(dir, "config.json");
+      await saveConfig(path, config);
+      const back = await loadConfig(path);
+      assert.equal(back.push.slideshowSeconds, slideshowSeconds);
+      assert.equal(back.push.order, "shuffle");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("slideshowSeconds 非法值 → ConfigError push.slideshowSeconds", () => {
+  for (const slideshowSeconds of [-1, 1, 59, 86401, 1.5, "300"]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, slideshowSeconds },
+    };
+    assert.throws(
+      () => parseConfig(raw),
+      (error: unknown) => error instanceof ConfigError && error.code === "push.slideshowSeconds",
+      `slideshowSeconds ${String(slideshowSeconds)} should be rejected`,
+    );
+  }
+});
+
+test("order 非法值 → ConfigError push.order", () => {
+  for (const order of ["random", "", null, 1]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, order },
+    };
+    assert.throws(
+      () => parseConfig(raw),
+      (error: unknown) => error instanceof ConfigError && error.code === "push.order",
+      `order ${String(order)} should be rejected`,
+    );
+  }
 });
 
 test("旧值 source=dashboard 迁移成 clock", () => {

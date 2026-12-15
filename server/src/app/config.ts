@@ -10,10 +10,12 @@
  * no environment, no clock.
  *
  * 冻结：旧盘顶层多出的 dashboard 段读取时整体忽略、不报错；旧值 push.source=dashboard 归一成
- * clock（竖版看板已下线），所以存量配置无需手工迁移。
+ * clock（竖版看板已下线），所以存量配置无需手工迁移。push.slideshowSeconds 缺省 300（0 关闭，
+ * 或 60..86400 的整数），push.order 缺省 sequential（只允许 sequential / shuffle）。
  * Frozen: A legacy top-level dashboard section is ignored on read without error; a legacy
  * push.source=dashboard normalizes to clock (the portrait board is retired), so stored configs
- * need no manual migration.
+ * need no manual migration. push.slideshowSeconds defaults to 300 (0 off, or an integer in
+ * 60..86400); push.order defaults to sequential (only sequential / shuffle are allowed).
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -28,6 +30,10 @@ const DEFAULT_PORT = 80;
 const MIN_INTERVAL_MS = 60000;
 /// 缺省 5 分钟一拍。/ One tick every 5 minutes by default.
 const DEFAULT_INTERVAL_MS = 300000;
+/// 缺省组内轮播间隔 5 分钟；0 关闭。/ Default in-group slideshow interval, 5 minutes; 0 turns it off.
+const DEFAULT_SLIDESHOW_SECONDS = 300;
+/// 缺省轮播顺序。/ Default slideshow order.
+const DEFAULT_PUSH_ORDER = "sequential";
 /// 缺省设备地址：本机。/ Default device address: this host.
 const DEFAULT_HOST = "127.0.0.1";
 /// 一份完整配置：设备地址、推送节奏与时钟看板设置。
@@ -46,6 +52,11 @@ export interface AppConfig {
     /// `source` 为 image 时要读的文件名，相对 `data/images/`；否则 null。
     /// The file to read when `source` is image, relative to `data/images/`; null otherwise.
     image: string | null;
+    /// 组内自动翻页间隔秒；0 关闭，否则 60..86400 的整数。
+    /// Seconds between automatic paging in a group; 0 turns it off, otherwise an integer in 60..86400.
+    slideshowSeconds: number;
+    /// 照片轮播取图顺序。/ Photo slideshow order.
+    order: "sequential" | "shuffle";
   };
   /// 横版时钟看板的设置。/ Landscape clock board settings.
   clock: {
@@ -98,7 +109,14 @@ const DEFAULT_PUSH_SOURCE = "clock";
 export function defaultConfig(): AppConfig {
   return {
     device: { host: DEFAULT_HOST, port: DEFAULT_PORT },
-    push: { intervalMs: DEFAULT_INTERVAL_MS, persist: false, source: DEFAULT_PUSH_SOURCE, image: null },
+    push: {
+      intervalMs: DEFAULT_INTERVAL_MS,
+      persist: false,
+      source: DEFAULT_PUSH_SOURCE,
+      image: null,
+      slideshowSeconds: DEFAULT_SLIDESHOW_SECONDS,
+      order: DEFAULT_PUSH_ORDER,
+    },
     clock: { city: DEFAULT_CITY, quote: null, deviceFont: null },
   };
 }
@@ -120,10 +138,12 @@ function parseDevice(raw: unknown): AppConfig["device"] {
 
 // push 段：intervalMs 不足 60 s 或不是整数就报错，persist 缺省 false，
 // source 缺省 clock（旧值 dashboard 归一成 clock），image 缺省 null；
-// source 为 image 时 image 必须是非空字符串。
+// source 为 image 时 image 必须是非空字符串；slideshowSeconds 缺省 300（0 或 60..86400 的整数），
+// order 缺省 sequential（只允许 sequential / shuffle）。
 // The push section: a non-integer or sub-60 s intervalMs is an error, persist defaults to false,
 // source to clock (a legacy dashboard normalizes to clock) and image to null;
-// with source image the image must be a non-empty string.
+// with source image the image must be a non-empty string; slideshowSeconds defaults to 300
+// (0 or an integer in 60..86400) and order to sequential (only sequential / shuffle).
 function parsePush(raw: unknown): AppConfig["push"] {
   if (raw === undefined) {
     return {
@@ -131,6 +151,8 @@ function parsePush(raw: unknown): AppConfig["push"] {
       persist: false,
       source: DEFAULT_PUSH_SOURCE,
       image: null,
+      slideshowSeconds: DEFAULT_SLIDESHOW_SECONDS,
+      order: DEFAULT_PUSH_ORDER,
     };
   }
   if (!isRecord(raw)) throw new ConfigError("push", "push must be an object");
@@ -154,7 +176,22 @@ function parsePush(raw: unknown): AppConfig["push"] {
   if (source === "image" && (image === null || image.trim() === "")) {
     throw new ConfigError("push.image", "push.image must name a file when push.source is image");
   }
-  return { intervalMs, persist, source: normalized, image };
+  const slideshowSeconds = raw.slideshowSeconds === undefined ? DEFAULT_SLIDESHOW_SECONDS : raw.slideshowSeconds;
+  if (
+    typeof slideshowSeconds !== "number" ||
+    !Number.isInteger(slideshowSeconds) ||
+    !(slideshowSeconds === 0 || (slideshowSeconds >= 60 && slideshowSeconds <= 86400))
+  ) {
+    throw new ConfigError(
+      "push.slideshowSeconds",
+      "push.slideshowSeconds 必须是 0（关闭）或 60..86400 的整数秒 / push.slideshowSeconds must be 0 or an integer in 60..86400",
+    );
+  }
+  const order = raw.order === undefined ? DEFAULT_PUSH_ORDER : raw.order;
+  if (order !== "sequential" && order !== "shuffle") {
+    throw new ConfigError("push.order", 'push.order must be "sequential" or "shuffle"');
+  }
+  return { intervalMs, persist, source: normalized, image, slideshowSeconds, order };
 }
 
 // clock 段：city 缺省保定·徐水，quote 缺省 null，deviceFont 缺省 null；
@@ -286,6 +323,8 @@ function toJson(config: AppConfig): Record<string, unknown> {
       persist: config.push.persist,
       source: config.push.source,
       image: config.push.image,
+      slideshowSeconds: config.push.slideshowSeconds,
+      order: config.push.order,
     },
     clock: clockSectionToJson(config.clock),
   };
