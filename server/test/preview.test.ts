@@ -169,11 +169,17 @@ const NOW = Date.UTC(2026, 11, 14, 10, 0);
 type Blocks = Parameters<typeof todayPlan>[0];
 const BLOCKS: Blocks = [{ type: "list", heading: "今日任务", items: [{ text: "手填甲", due: "2026-12-14" }] }];
 
+// 设备字体名：预览与推送共用快照里的 font 字段，路由要把 config.clock.deviceFont 带进来。
+// The device font name: preview and push share the snapshot's font field, so the route must
+// forward config.clock.deviceFont.
+const DEVICE_FONT = "SourceHanSansSC";
+
 // 落盘的那份配置：只给解析必填的几层，其余走缺省。
 // The config on disk: only the layers parsing requires, the rest falls back to the defaults.
 const CONFIG = {
   device: { host: "127.0.0.1" },
   push: { source: "clock" },
+  clock: { deviceFont: DEVICE_FONT },
   dashboard: { title: "看板", blocks: BLOCKS },
 };
 
@@ -208,6 +214,7 @@ async function expectedPreview(plan: ClockTaskPlan): Promise<Buffer> {
     plan,
     almanac: almanacSegments(almanacFor(today.year, today.month, today.day)),
     now: NOW,
+    font: DEVICE_FONT,
   });
   const gray = await renderClockPreviewFrame(json, NOW);
   return frameToPng(gray, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);

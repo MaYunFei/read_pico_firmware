@@ -542,7 +542,14 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // 快照由调度器导出的同一份组装函数产出，预览与推送共用一套字段。
       // The snapshot comes from the same exported assembler the scheduler uses, so preview and push
       // share one field list.
-      const { json } = buildClockSnapshot({ weather, quote, plan, almanac, now });
+      const { json } = buildClockSnapshot({
+        weather,
+        quote,
+        plan,
+        almanac,
+        now,
+        font: config.clock.deviceFont,
+      });
       let gray: Uint8Array;
       try {
         gray = await renderClockPreviewFrame(json, now);

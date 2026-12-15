@@ -1235,6 +1235,7 @@ function clockConfigBody(source: "dashboard" | "clock"): Record<string, unknown>
   return {
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 300000, persist: false, source },
+    clock: { deviceFont: "SourceHanSansSC" },
     dashboard: dashboardBody(),
   };
 }
@@ -1406,7 +1407,18 @@ test("push.source=clock：预览帧与共享 helper 直出的灰度逐字节一�
     const plan = todayPlan(config.dashboard.blocks, now, CLOCK_TZ);
     const today = shanghaiDay(now);
     const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-    const { json } = buildClockSnapshot({ weather: null, quote, plan, almanac, now });
+    // 预览与推送共用快照里的 font 字段：路由带 config.clock.deviceFont，期望值同源。
+    // Preview and push share the snapshot's font field: the route forwards
+    // config.clock.deviceFont, and the expected value comes from the same source.
+    assert.equal(config.clock.deviceFont, "SourceHanSansSC");
+    const { json } = buildClockSnapshot({
+      weather: null,
+      quote,
+      plan,
+      almanac,
+      now,
+      font: config.clock.deviceFont,
+    });
     const expected = await renderClockPreviewFrame(json, now);
 
     const actual = await decodeGrayPng(preview.rawPayload);

@@ -539,9 +539,10 @@ test("source=clock：取一次天气、推一份 JSON 快照，字段顺序与�
   assert.equal(calls[0]!.opts?.now?.(), CLOCK_NOW);
 
   const body = bodyOf(calls[0]!);
-  // 字段顺序固定：v、utc、lunar、festival、weather、quote、tasks。
-  // Field order is fixed: v, utc, lunar, festival, weather, quote, tasks.
-  assert.deepEqual(Object.keys(body), ["v", "utc", "lunar", "festival", "weather", "quote", "tasks"]);
+  // 字段顺序固定：v、utc、lunar、festival、font、weather、quote、tasks。
+  // Field order is fixed: v, utc, lunar, festival, font, weather, quote, tasks.
+  assert.deepEqual(Object.keys(body), ["v", "utc", "lunar", "festival", "font", "weather", "quote", "tasks"]);
+  assert.equal(body.font, "");
   assert.equal(body.v, 1);
   assert.equal(body.utc, Math.floor(CLOCK_NOW / 1000));
   const almanac = almanacSegments(almanacFor(2026, 1, 15));
@@ -595,29 +596,49 @@ test("source=clock：没接 weather → weather 为 null，仍推送", async () 
   assert.equal(bodyOf(calls[0]!).weather, null);
 });
 
-test("source=clock：clock.deviceFont 不进快照，配了也与不配逐字相同", async () => {
+test("source=clock：clock.deviceFont 进快照，null 时写空串", async () => {
   const withFont = testConfig({ source: "clock" });
-  withFont.clock.deviceFont = "SourceHanSansSC";
+  withFont.clock.deviceFont = "NotoSansSC-VF";
   const first = clockPushWith();
   assert.deepEqual(
     await runOnce(clockDeps(withFont, first.pushClock, { weather: async () => FAKE_WEATHER })),
     { status: "pushed", pages: 1 },
   );
+  assert.equal(bodyOf(first.calls[0]!).font, "NotoSansSC-VF");
   const second = clockPushWith();
   assert.deepEqual(
     await runOnce(clockDeps(testConfig({ source: "clock" }), second.pushClock, { weather: async () => FAKE_WEATHER })),
     { status: "pushed", pages: 1 },
   );
-  assert.equal(first.calls[0]!.payload, second.calls[0]!.payload);
-  assert.deepEqual(Object.keys(bodyOf(first.calls[0]!)), [
-    "v",
-    "utc",
-    "lunar",
-    "festival",
-    "weather",
-    "quote",
-    "tasks",
-  ]);
+  assert.equal(bodyOf(second.calls[0]!).font, "");
+});
+
+test("source=clock：只改 clock.deviceFont → 指纹不同，门控再推", async () => {
+  const withFont = testConfig({ source: "clock" });
+  withFont.clock.deviceFont = "SourceHanSansSC";
+  const gate = newPushGate();
+  const first = clockPushWith();
+  assert.deepEqual(
+    await runOnce(clockDeps(withFont, first.pushClock, { weather: async () => FAKE_WEATHER }), gate),
+    { status: "pushed", pages: 1 },
+  );
+  // 同字体、同内容：指纹不变，第二拍跳过。
+  // Same font and same content: the fingerprint is unchanged, so the second tick is skipped.
+  const repeat = clockPushWith();
+  assert.deepEqual(
+    await runOnce(clockDeps(withFont, repeat.pushClock, { weather: async () => FAKE_WEATHER }), gate),
+    { status: "skipped", reason: "unchanged" },
+  );
+  assert.equal(repeat.calls.length, 0);
+  // 只改 deviceFont，其余内容相同：font 在指纹里，必须再推一次。
+  // Only deviceFont changes and everything else stays: font is in the fingerprint, so it must push again.
+  const withoutFont = clockPushWith();
+  assert.deepEqual(
+    await runOnce(clockDeps(testConfig({ source: "clock" }), withoutFont.pushClock, { weather: async () => FAKE_WEATHER }), gate),
+    { status: "pushed", pages: 1 },
+  );
+  assert.equal(withoutFont.calls.length, 1);
+  assert.equal(bodyOf(withoutFont.calls[0]!).font, "");
 });
 
 test("source=clock：pushClock 未接线 → render_failed，push 不被调用", async () => {

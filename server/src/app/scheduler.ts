@@ -258,6 +258,9 @@ export interface ClockSnapshotParts {
   almanac: readonly AlmanacSegment[];
   /// 当前毫秒时间。/ Current time in milliseconds.
   now: number;
+  /// 设备按名加载的卡上字体；null 或未给时快照写空串。
+  /// On-card font the device loads by name; null or omitted writes an empty string.
+  font?: string | null;
 }
 
 /// 组装时钟快照：payload 对象、送给设备的 JSON，以及去掉 utc 的指纹输入。
@@ -267,7 +270,7 @@ export function buildClockSnapshot(parts: ClockSnapshotParts): {
   json: string;
   contentJson: string;
 } {
-  const { weather, quote, plan, almanac, now } = parts;
+  const { weather, quote, plan, almanac, now, font } = parts;
   // 农历段单独出一个字段，其余段（节日、节气、倒数）用「 · 」连成节日字段。
   // The lunar segment gets its own field; the rest (festivals, terms, countdowns) join into the
   // festival field with " · ".
@@ -281,6 +284,7 @@ export function buildClockSnapshot(parts: ClockSnapshotParts): {
     utc: Math.floor(now / 1000),
     lunar,
     festival,
+    font: font ?? "",
     weather:
       weather === null
         ? null
@@ -348,7 +352,14 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
   // fingerprint gate pushes on the day boundary on its own.
   const today = clockDay(now);
   const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-  const { json, contentJson } = buildClockSnapshot({ weather, quote, plan, almanac, now });
+  const { json, contentJson } = buildClockSnapshot({
+    weather,
+    quote,
+    plan,
+    almanac,
+    now,
+    font: deps.config.clock.deviceFont,
+  });
   // 指纹吃去掉 utc 后的整份内容：utc 每拍都走，喂进去门控就每拍必推，设备每 15 s 重画一次。
   // The fingerprint takes the whole content without utc: utc moves every tick, so hashing it would
   // push every tick and repaint the screen every 15 s.
