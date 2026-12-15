@@ -681,6 +681,9 @@ const PROBED_WITH_FRAMES: StateRead = {
   chargeState: "",
   frames: 5,
   clockFrames: 3,
+  orientation: null,
+  width: 684,
+  height: 1216,
 };
 
 // 一块可变的时钟 + 假天气 + 假探活：cases 用同一个 gate 连跑两拍。

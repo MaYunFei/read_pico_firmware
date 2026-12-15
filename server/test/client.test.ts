@@ -5,7 +5,8 @@
  * 中文：设备客户端的宿主测试：用 `node:http` 起一个假设备，验证整组推送的请求头与顺序、
  * 持久化落点、页数/长度校验、页面不对与掉线的原因归类、单页、`/state` 缺字段、
  * 极短超时与限频，PNG 帧的 Content-Type、混发与文件头／长度校验，以及时钟快照推送
- * `POST /clock` 的成功与各失败归类、`clock_frames` 解析。
+ * `POST /clock` 的成功与各失败归类、`clock_frames` 解析、`orientation`/`width`/`height` 解析
+ * 与 `X-Canvas-Slideshow` 的下发与校验。
  * 不联网、不碰真机，假设备只认 `/state`、`/image` 与 `/clock` 三个地址。
  *
  * English: Host tests for the device client: a fake device on `node:http` checks the header set
@@ -13,7 +14,8 @@
  * reason classification for a wrong page and a dead device, a single page, a `/state` with
  * missing fields, a tiny timeout, the rate limit, a PNG frame's Content-Type, mixed sets and
  * its signature and length guards, plus the clock snapshot push `POST /clock` with its outcomes
- * and the `clock_frames` parse. Nothing touches the network or the device; the fake serves
+ * and the `clock_frames` parse, the `orientation`/`width`/`height` parse and the
+ * `X-Canvas-Slideshow` header with its guard. Nothing touches the network or the device; the fake serves
  * only `/state`, `/image` and `/clock`.
  */
 
@@ -205,6 +207,65 @@ test("persist 只挂在最后一页 / persist rides the last page", async () => 
     assert.equal(header(images[1]!.headers, "x-canvas-persist"), "1");
     // 时钟段透传到每一页。/ The clock segment goes down on every page.
     for (const image of images) assert.equal(header(image.headers, "x-canvas-clock"), "12,60,600,180,96,36,10,0");
+  } finally {
+    await device.close();
+  }
+});
+
+test("多页带 slideshowSeconds：每一页都带 X-Canvas-Slideshow", async () => {
+  const device = await startFakeDevice();
+  try {
+    const pushed = expectSuccess(
+      await pushPages({ host: "127.0.0.1", port: device.port }, [frame(), frame()], {
+        ...NO_LIMIT,
+        slideshowSeconds: 120,
+      }),
+    );
+    assert.equal(pushed.pages, 2);
+    const images = device.imageRequests();
+    assert.equal(images.length, 2);
+    for (const image of images) {
+      assert.equal(header(image.headers, "x-canvas-slideshow"), "120");
+      // 既有头行为不变。/ The existing headers stay unchanged.
+      assert.equal(header(image.headers, "x-canvas-pages"), "2");
+    }
+  } finally {
+    await device.close();
+  }
+});
+
+test("单页带 slideshowSeconds：不发 X-Canvas-Slideshow", async () => {
+  const device = await startFakeDevice();
+  try {
+    const pushed = expectSuccess(
+      await pushPages({ host: "127.0.0.1", port: device.port }, [frame()], {
+        ...NO_LIMIT,
+        slideshowSeconds: 120,
+      }),
+    );
+    assert.equal(pushed.pages, 1);
+    const images = device.imageRequests();
+    assert.equal(images.length, 1);
+    assert.equal(header(images[0]!.headers, "x-canvas-slideshow"), undefined);
+  } finally {
+    await device.close();
+  }
+});
+
+test("slideshowSeconds 非法：发请求前抛错，设备一个请求都没收到", async () => {
+  const device = await startFakeDevice();
+  try {
+    for (const bad of [0, 86401, 1.5, "120"] as const) {
+      await assert.rejects(
+        pushPages({ host: "127.0.0.1", port: device.port }, [frame(), frame()], {
+          ...NO_LIMIT,
+          slideshowSeconds: bad as unknown as number,
+        }),
+        /slideshowSeconds.*1.*86400/,
+        `slideshowSeconds=${String(bad)}`,
+      );
+      assert.equal(device.requests.length, 0, `slideshowSeconds=${String(bad)}`);
+    }
   } finally {
     await device.close();
   }
@@ -422,6 +483,49 @@ test("readState 解析 clock_frames：有值取用，缺字段/非数字/负数�
       assert.equal(read.ok === true && read.clockFrames, expected, `clock_frames=${String(value)}`);
       // 既有字段不受影响。/ The existing fields stay untouched.
       assert.equal(read.ok === true && read.frames, CANVAS_STATE.frames);
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("readState 解析 orientation/width/height：合法取用，缺字段与非法值回 null/0", async () => {
+  // 合法值：朝向只认两个字符串，宽高只认正有限整数。
+  // Valid values: only the two orientation strings count, and only positive finite integers for size.
+  const valid = await startFakeDevice({
+    state: { ...CANVAS_STATE, orientation: "landscape", width: 1216, height: 684 },
+  });
+  try {
+    const read = await readState({ host: "127.0.0.1", port: valid.port });
+    assert.equal(read.ok, true);
+    assert.equal(read.ok === true && read.orientation, "landscape");
+    assert.equal(read.ok === true && read.width, 1216);
+    assert.equal(read.ok === true && read.height, 684);
+  } finally {
+    await valid.close();
+  }
+  // 缺字段与非法值：朝向回 null，宽高回 0。
+  // Missing fields and invalid values: orientation falls back to null, width/height to 0.
+  const cases: readonly [
+    Record<string, unknown>,
+    "portrait" | "landscape" | null,
+    number,
+    number,
+  ][] = [
+    [{}, null, 0, 0],
+    [{ orientation: "portrait", width: 684, height: 1216 }, "portrait", 684, 1216],
+    [{ orientation: "auto", width: 0, height: -1 }, null, 0, 0],
+    [{ orientation: "LANDSCAPE", width: 1.5, height: "684" }, null, 0, 0],
+    [{ orientation: 1, width: null, height: Number.POSITIVE_INFINITY }, null, 0, 0],
+  ];
+  for (const [extra, expectedOrientation, expectedWidth, expectedHeight] of cases) {
+    const device = await startFakeDevice({ state: { ...CANVAS_STATE, ...extra } });
+    try {
+      const read = await readState({ host: "127.0.0.1", port: device.port });
+      assert.equal(read.ok, true);
+      assert.equal(read.ok === true && read.orientation, expectedOrientation, JSON.stringify(extra));
+      assert.equal(read.ok === true && read.width, expectedWidth, JSON.stringify(extra));
+      assert.equal(read.ok === true && read.height, expectedHeight, JSON.stringify(extra));
     } finally {
       await device.close();
     }

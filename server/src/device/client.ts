@@ -90,6 +90,15 @@ export type StateRead =
       frames: number;
       /// 成功接收的时钟快照数。/ Accepted clock snapshots.
       clockFrames: number;
+      /// 设备报的朝向；旧固件缺字段或非法值按 null。
+      /// The orientation the device reports; null when older firmware omits it or the value is invalid.
+      orientation: "portrait" | "landscape" | null;
+      /// 设备当前画布宽（像素）；缺字段或非法值按 0。
+      /// Current canvas width in pixels; 0 when the field is missing or invalid.
+      width: number;
+      /// 设备当前画布高（像素）；缺字段或非法值按 0。
+      /// Current canvas height in pixels; 0 when the field is missing or invalid.
+      height: number;
     }
   | { ok: false; reason: "unreachable" };
 
@@ -99,6 +108,10 @@ export interface PushOptions {
   persist?: boolean;
   /// 透传 `X-Canvas-Clock`，默认不发。/ Passes `X-Canvas-Clock` through; omitted by default.
   clock?: string;
+  /// 多页自动翻页间隔秒（1..86400）；多页组每页都带，单页忽略。
+  /// Auto-paging interval in seconds (1..86400); every page of a multi-page set carries it, a
+  /// single page ignores it.
+  slideshowSeconds?: number;
   /// 距上次成功推送的最小间隔，默认 60000。/ Minimum gap since the last accepted set, 60000 by default.
   minIntervalMs?: number;
   /// 单页推送超时，默认 8000。/ Per-page push timeout, 8000 by default.
@@ -173,6 +186,22 @@ export async function readState(
       Number.isFinite(state.clock_frames) &&
       state.clock_frames >= 0
         ? state.clock_frames
+        : 0,
+    // 旧固件没有 `orientation`；只有严格的 portrait / landscape 才取，其余按 null。
+    // Older firmware omits `orientation`; only an exact portrait / landscape is taken, else null.
+    orientation:
+      state.orientation === "portrait" || state.orientation === "landscape"
+        ? state.orientation
+        : null,
+    // 旧固件没有 `width` / `height`；只有正有限整数才取，其余按 0。
+    // Older firmware omits `width` / `height`; only a positive finite integer is taken, else 0.
+    width:
+      typeof state.width === "number" && Number.isInteger(state.width) && state.width > 0
+        ? state.width
+        : 0,
+    height:
+      typeof state.height === "number" && Number.isInteger(state.height) && state.height > 0
+        ? state.height
         : 0,
   };
 }
@@ -336,6 +365,21 @@ export async function pushPages(
   const minIntervalMs = opts.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
 
+  // 自动翻页间隔必须是 1..86400 的整数秒，写错在发任何请求前就抛。
+  // The auto-paging interval must be an integer between 1 and 86400 seconds; a bad value throws
+  // before any request goes out.
+  if (
+    opts.slideshowSeconds !== undefined &&
+    (typeof opts.slideshowSeconds !== "number" ||
+      !Number.isInteger(opts.slideshowSeconds) ||
+      opts.slideshowSeconds < 1 ||
+      opts.slideshowSeconds > 86400)
+  ) {
+    throw new Error(
+      `slideshowSeconds must be an integer between 1 and 86400, got ${String(opts.slideshowSeconds)} / 自动翻页间隔必须是 1..86400 的整数秒`,
+    );
+  }
+
   // 载荷先校验：长度或页数不对时一个请求都不发，探活也不发。
   // Validate the payload first: a wrong length or count sends nothing at all, probe included.
   if (pages.length > MAX_PAGES) {
@@ -399,6 +443,11 @@ export async function pushPages(
     // set down on the first page, and the last page is the one left on screen for a reboot.
     if (opts.persist === true && page === pages.length) headers["X-Canvas-Persist"] = "1";
     if (opts.clock !== undefined && opts.clock !== "") headers["X-Canvas-Clock"] = opts.clock;
+    // 自动翻页间隔只对多页组有效，单页忽略。
+    // Auto-paging applies to multi-page sets only; a single page ignores it.
+    if (opts.slideshowSeconds !== undefined && pages.length > 1) {
+      headers["X-Canvas-Slideshow"] = String(opts.slideshowSeconds);
+    }
 
     let response: Response;
     try {
