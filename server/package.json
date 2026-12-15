@@ -23,6 +23,7 @@
     "@fastify/multipart": "10.1.9",
     "@fastify/static": "11.0.0",
     "@napi-rs/canvas": "1.2.1",
-    "fastify": "5.12.9"
+    "fastify": "5.12.9",
+    "heic-convert": "^2.1.0"
   }
 }

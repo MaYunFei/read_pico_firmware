@@ -11,7 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
 import { CANVAS_HEIGHT, CANVAS_WIDTH, grayTo1bpp } from "../src/render/bits.js";
-import { PhotoError, photoToFrame, quantize16, type PhotoOptions } from "../src/render/photo.js";
+import { PhotoError, photoToFrame, quantize16, sniffImageFormat, type PhotoOptions } from "../src/render/photo.js";
 
 const PIXELS = CANVAS_WIDTH * CANVAS_HEIGHT;
 // 判黑白的分界；测试只关心纯黑/纯白，边缘抗锯齿不算在内。
@@ -40,6 +40,12 @@ function leftHalfBlack(width: number, height: number): Uint8Array {
 
 function pixelAt(gray: Uint8Array, x: number, y: number): number {
   return gray[y * CANVAS_WIDTH + x]!;
+}
+
+// 字符串 → ASCII 字节数组，构造最小魔数用。
+// String to ASCII bytes, for building minimal magic headers.
+function ascii(text: string): number[] {
+  return Array.from(text, (char) => char.charCodeAt(0));
 }
 
 // 深色像素的包围盒，用来断言 contain 的等比。/ Bounding box of the dark pixels, for contain's aspect.
@@ -164,4 +170,100 @@ test("quantize16 的帧与 photoToFrame 同尺寸，可直接交给 frameToPng",
   for (let index = 0; index < levels.length; index += 1) {
     assert.equal(levels[index]! % 17, 0, `第 ${index} 个像素不是 17 的倍数 / pixel ${index} is off the grid`);
   }
+});
+
+test("默认字节上限 50 MiB：8 MiB 以上不再 too_large，50 MiB 以上仍 too_large", async () => {
+  const over = new Uint8Array(50 * 1024 * 1024 + 1);
+  await assert.rejects(
+    () => frame(over),
+    (error: unknown) => error instanceof PhotoError && error.code === "too_large",
+  );
+  // 8 MiB + 1 已不再是上限，所以走解码失败而不是 too_large。
+  // 8 MiB + 1 is no longer over the limit, so it fails decoding rather than too_large.
+  const between = new Uint8Array(8 * 1024 * 1024 + 1);
+  await assert.rejects(
+    () => frame(between),
+    (error: unknown) => error instanceof PhotoError && error.code === "decode",
+  );
+});
+
+test("目标尺寸 width 1216 height 684：横版白帧 1216×684", async () => {
+  const white = await frame(solid(100, 100, "#ffffff"), { width: 1216, height: 684 });
+  assert.equal(white.length, 1216 * 684);
+  for (let index = 0; index < white.length; index += 1) {
+    assert.equal(white[index], 255, `第 ${index} 个像素不是 255 / pixel ${index} is not 255`);
+  }
+
+  // 横版画布下黑块居中、四角留白。
+  // On the landscape canvas the black block is centred and the corners stay white.
+  const dark = await frame(solid(100, 100, "#000000"), { width: 1216, height: 684 });
+  assert.equal(dark.length, 1216 * 684);
+  assert.equal(dark[(684 / 2) * 1216 + 1216 / 2], 0);
+  assert.equal(dark[0], 255);
+  assert.equal(dark[1216 * 684 - 1], 255);
+});
+
+test("非法目标尺寸报 decode", async () => {
+  const bytes = solid(10, 10, "#ffffff");
+  for (const options of [
+    { width: 0 },
+    { width: -10 },
+    { width: 120.5 },
+    { width: Number.NaN },
+    { height: 0 },
+    { height: -1 },
+    { height: 10.5 },
+  ]) {
+    await assert.rejects(
+      () => frame(bytes, options),
+      (error: unknown) => error instanceof PhotoError && error.code === "decode",
+      `options ${JSON.stringify(options)} 没报 decode / did not raise decode`,
+    );
+  }
+});
+
+test("maxPixels：超限报 too_large，恰好等于上限通过", async () => {
+  const bytes = solid(100, 100, "#ffffff");
+  await assert.rejects(
+    () => frame(bytes, { maxPixels: 100 * 100 - 1 }),
+    (error: unknown) => error instanceof PhotoError && error.code === "too_large",
+  );
+  const gray = await frame(bytes, { maxPixels: 100 * 100 });
+  assert.equal(gray.length, PIXELS);
+});
+
+test("sniffImageFormat：六种格式的魔数与 unknown", () => {
+  assert.equal(sniffImageFormat(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "png");
+  assert.equal(sniffImageFormat(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])), "jpeg");
+  assert.equal(sniffImageFormat(Uint8Array.from(ascii("GIF87a"))), "gif");
+  assert.equal(sniffImageFormat(Uint8Array.from(ascii("GIF89a"))), "gif");
+  assert.equal(sniffImageFormat(Uint8Array.from([...ascii("RIFF"), 0, 0, 0, 0, ...ascii("WEBP")])), "webp");
+  assert.equal(sniffImageFormat(Uint8Array.from(ascii("BM"))), "bmp");
+  for (const brand of ["heic", "heix", "hevc", "hevx", "mif1", "msf1"]) {
+    const header = Uint8Array.from([0, 0, 0, 0x18, ...ascii("ftyp"), ...ascii(brand)]);
+    assert.equal(sniffImageFormat(header), "heic", `${brand} 没认成 heic / not sniffed as heic`);
+  }
+
+  // 长度不够或魔数不对 → unknown。
+  // Too short or a wrong magic yields unknown.
+  assert.equal(sniffImageFormat(new Uint8Array(0)), "unknown");
+  assert.equal(sniffImageFormat(Uint8Array.from([0x89, 0x50])), "unknown");
+  assert.equal(sniffImageFormat(Uint8Array.from([0xff, 0xd8])), "unknown");
+  assert.equal(sniffImageFormat(Uint8Array.from(ascii("GIF80a"))), "unknown");
+  assert.equal(sniffImageFormat(Uint8Array.from([...ascii("RIFF"), 0, 0, 0, 0])), "unknown");
+  assert.equal(
+    sniffImageFormat(Uint8Array.from([0, 0, 0, 0x18, ...ascii("ftyp"), ...ascii("avif")])),
+    "unknown",
+  );
+});
+
+test("坏 HEIC：嗅探成 heic 但解码失败报 decode", async () => {
+  // 只有 ftyp/heic 文件头、后面是垃圾字节。
+  // Just an ftyp/heic file header followed by garbage bytes.
+  const broken = Uint8Array.from([0, 0, 0, 0x18, ...ascii("ftyp"), ...ascii("heic"), 0, 0, 0, 0x10]);
+  assert.equal(sniffImageFormat(broken), "heic");
+  await assert.rejects(
+    () => frame(broken),
+    (error: unknown) => error instanceof PhotoError && error.code === "decode",
+  );
 });
