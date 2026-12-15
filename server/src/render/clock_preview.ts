@@ -19,7 +19,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { createCanvas, type SKRSContext2D } from "@napi-rs/canvas";
 import { clockTimeText } from "./clock.js";
-import { resolveFontFamily, resolveFontFilePath, resolveSerifFamily } from "./fonts.js";
+import { registerFontPath, resolveFontFamily, resolveFontFilePath, resolveSerifFamily } from "./fonts.js";
 
 /* ---- 常量 / Constants ---- */
 
@@ -397,11 +397,21 @@ function drawOp(
       if (op.text === "") break;
       const family = op.font === 1 ? serifFamily : sansFamily;
       ctx.save();
-      ctx.font = `${op.bold ? "700" : "400"} ${op.emPx}px "${family}"`;
+      // 中文：一律用 400 字重绘制，与 helper 的常规字重量宽一致。
+      // English: Always paint at weight 400 so widths match the helper's regular advance.
+      ctx.font = `400 ${op.emPx}px "${family}"`;
       ctx.fillStyle = color;
       ctx.textAlign = "left";
       ctx.textBaseline = "alphabetic";
       ctx.fillText(op.text, op.x, op.y);
+      if (op.bold) {
+        // 中文：粗体用同坐标描边加粗，不改 x/y 与字距。
+        // English: Bold comes from a same-position stroke, leaving x/y and advances untouched.
+        ctx.strokeStyle = color;
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(1, op.emPx * 0.025);
+        ctx.strokeText(op.text, op.x, op.y);
+      }
       ctx.restore();
       break;
     }
@@ -443,7 +453,9 @@ export async function renderClockPreviewFrame(
 ): Promise<Uint8Array> {
   const helperPath = resolveHelperPath(opts.helperPath);
   const sansPath = opts.sansPath ?? resolveFontFilePath();
-  const sansFamily = resolveFontFamily();
+  // 中文：显式传了 sansPath 就用同一份文件注册 Skia 家族，免得与 helper 量宽字体不一致。
+  // English: An explicit sansPath registers the same file for Skia, so its metrics match the helper.
+  const sansFamily = opts.sansPath === undefined ? resolveFontFamily() : registerFontPath(opts.sansPath);
   const serifFamily = opts.serifFamily ?? resolveSerifFamily();
 
   const time = shanghaiFields(now);

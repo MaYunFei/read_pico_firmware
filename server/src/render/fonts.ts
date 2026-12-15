@@ -156,6 +156,20 @@ function lookup(): string {
   );
 }
 
+/// 按给定路径注册一个预览专用字体家族并返回家族名；文件不存在或不可注册时抛 Error。
+/// Register a preview-only font family from the given path and return its family name; throws
+/// when the file is missing or not registerable.
+export function registerFontPath(path: string, alias: string = "ReadPicoPreviewSans"): string {
+  if (!existsSync(path)) {
+    throw new Error(`预览字体文件不存在 / preview font file does not exist: ${path}`);
+  }
+  const family = register(path, alias);
+  if (family === null) {
+    throw new Error(`预览字体文件不可注册 / preview font file is not registerable: ${path}`);
+  }
+  return family;
+}
+
 // 注册一个字体文件并返回家族别名；文件读不了或不是字体重返回 null，让调用方继续找下一个。
 // Register one font file and return the family alias; a file that cannot be read or is not a
 // font returns null so the caller moves on to the next candidate.

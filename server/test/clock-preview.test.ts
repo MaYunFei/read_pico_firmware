@@ -90,6 +90,52 @@ function countInkBands(frame: Uint8Array, left: number, top: number, right: numb
   return bands;
 }
 
+// 中文：按列统计区域内是否有墨，连续白列 ≤7px 视为同一块，返回墨块数。
+// English: Count inked columns in a region, treating white runs of at most 7 columns as one block.
+const INK_BLOCK_MAX_GAP = 7;
+function countInkBlocks(
+  frame: Uint8Array,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): number {
+  let blocks = 0;
+  let lastInk = -1;
+  for (let x = Math.max(0, left); x <= Math.min(WIDTH - 1, right); x += 1) {
+    let hasInk = false;
+    for (let y = Math.max(0, top); y <= Math.min(HEIGHT - 1, bottom); y += 1) {
+      if (frame[y * WIDTH + x]! !== 255) {
+        hasInk = true;
+        break;
+      }
+    }
+    if (!hasInk) continue;
+    if (lastInk < 0 || x - lastInk - 1 > INK_BLOCK_MAX_GAP) blocks += 1;
+    lastInk = x;
+  }
+  return blocks;
+}
+
+test("clock-preview: bold top banner keeps four separate ink blocks", async () => {
+  assert.ok(
+    existsSync(helperPath),
+    `helper missing: ${helperPath}; 先跑 / run "npm run build:helper"`,
+  );
+  assert.ok(existsSync(testFontPath), `test font missing: ${testFontPath}`);
+
+  const frame = await renderClockPreviewFrame(JSON.stringify(SAMPLE_PAYLOAD), SAMPLE_NOW, {
+    helperPath,
+    sansPath: testFontPath,
+  });
+
+  // 中文：顶部通栏 x=40..600, y=40..103（避开 y=104 的横线）里日期、周几、`·` 与农历各成一块。
+  // English: In the top banner x=40..600, y=40..103 (above the y=104 rule) the date, weekday,
+  // the `·` separator and the lunar text each form their own block.
+  const blocks = countInkBlocks(frame, 40, 40, 600, 103);
+  assert.equal(blocks, 4, `top banner has ${blocks} ink blocks, expected 4`);
+});
+
 test("clock-preview: paints the snapshot ops into a 1216x684 gray frame", async () => {
   assert.ok(
     existsSync(helperPath),
