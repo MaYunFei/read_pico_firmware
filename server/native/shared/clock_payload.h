@@ -44,6 +44,8 @@ extern "C" {
 #define CLOCK_PAYLOAD_MAX_TASK_TEXT 64u
 /// 任务到期文本上限（含结尾 NUL）/ Task due text limit including the NUL.
 #define CLOCK_PAYLOAD_MAX_DUE 16u
+/// 无衬线字体名上限（含结尾 NUL）/ Sans font name limit including the NUL.
+#define CLOCK_PAYLOAD_MAX_FONT 32u
 
 /// 天气块；只在 `has_weather` 为真时有效。/ Weather block; valid only when `has_weather` is true.
 typedef struct {
@@ -81,6 +83,7 @@ typedef struct {
     uint32_t utc;                               ///< 快照 UTC 秒，缺省 0 / Snapshot UTC seconds, 0 by default
     char lunar[CLOCK_PAYLOAD_MAX_LUNAR];        ///< 农历文本，可为空串 / Lunar text, may be empty
     char festival[CLOCK_PAYLOAD_MAX_FESTIVAL];  ///< 节日文本，可为空串 / Festival text, may be empty
+    char font[CLOCK_PAYLOAD_MAX_FONT];          ///< 可选：无衬线字体名（不含扩展名）/ optional sans font name without suffix
     bool has_weather;                           ///< 是否带天气块 / Whether the weather block is present
     clock_payload_weather_t weather;            ///< 天气块 / Weather block
     bool has_quote;                             ///< 是否带名言块 / Whether the quote block is present

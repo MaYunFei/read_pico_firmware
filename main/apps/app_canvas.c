@@ -2757,6 +2757,31 @@ static const char* find_serif_font_path(void) {
     return NULL;
 }
 
+// 按名称找卡上字体路径（去掉扩展名后不区分大小写比较）；只读扫描，不打开，没有返回 NULL。
+// Find a card font path by name (extension stripped, case-insensitive); scan only, never opens, NULL if none.
+static const char* find_font_path_by_name(const char* name) {
+    if (name == NULL || name[0] == '\0') return NULL;
+    char wanted[CLOCK_PAYLOAD_MAX_FONT];
+    copy_str(wanted, sizeof(wanted), name);
+    for (char* p = wanted; *p; ++p) {
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    }
+    const int count = ttf_font_scan();
+    for (int i = 0; i < count; ++i) {
+        const ttf_font_item_t* item = ttf_font_item(i);
+        if (item == NULL) continue;
+        char base[TTF_FONT_NAME_MAX];
+        copy_str(base, sizeof(base), item->name);
+        char* dot = strrchr(base, '.');
+        if (dot != NULL) *dot = '\0';
+        for (char* p = base; *p; ++p) {
+            if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+        }
+        if (strcmp(base, wanted) == 0) return item->path;
+    }
+    return NULL;
+}
+
 // 用最新快照把整板画进 s_pages[0]，绑定时钟几何；只做绘制，不做持久化。
 // Paint the whole board into s_pages[0] from the latest snapshot and bind the clock geometry;
 // paint only, never persist.
@@ -2764,6 +2789,25 @@ static bool render_clock_board_page(void) {
     if (!s_land) return false;
     clock_payload_t payload;
     if (!read_pico_clock_get(&payload)) return false;
+
+    // 快照指定字体时先按名找到并打开，后续排版度量与整板绘制都用它。
+    // A snapshot-named font is located and opened first so layout metrics and the whole board use it.
+    const char* prev_path = ttf_font_path();
+    char restore_path[TTF_FONT_PATH_MAX];
+    copy_str(restore_path, sizeof(restore_path), prev_path);
+    const char* active_path = restore_path;
+    if (payload.font[0] != '\0') {
+        const char* wanted = find_font_path_by_name(payload.font);
+        if (wanted != NULL && strcmp(wanted, restore_path) != 0) {
+            if (ttf_font_open(wanted) == ESP_OK) {
+                active_path = wanted;
+            } else {
+                ESP_LOGW(TAG, "clock font %s open failed", payload.font);
+            }
+        } else if (wanted != NULL) {
+            active_path = wanted;
+        }
+    }
 
     // 首份快照到达时基准可能还没校准；先用 payload.utc 对齐 RTC 再排日期。
     // The base may be uncalibrated on the first snapshot; align the RTC from payload.utc first.
@@ -2805,12 +2849,9 @@ static bool render_clock_board_page(void) {
     }
     memset(s_pages[0], 0xFF, s_frame_bytes);
 
-    const char* current = ttf_font_path();
-    char sans_path[TTF_FONT_PATH_MAX];
-    char restore_path[TTF_FONT_PATH_MAX];
-    copy_str(sans_path, sizeof(sans_path), current);
-    copy_str(restore_path, sizeof(restore_path), current);
     const char* serif_path = find_serif_font_path();
+    char sans_path[TTF_FONT_PATH_MAX];
+    copy_str(sans_path, sizeof(sans_path), active_path);
     clock_board_fonts_t fonts = {
         .sans_path = sans_path,
         .serif_path = serif_path,
@@ -2841,6 +2882,7 @@ static bool render_clock_board_page(void) {
         .date_gap = 0,
         .utc = payload.utc,
     };
+    copy_str(clock.font, sizeof(clock.font), payload.font);
     adopt_clock_locked(&clock, true);
     xSemaphoreGive(s_frame_lock);
     ESP_LOGI(TAG, "clock board %dx%d ops=%u", geom.w, geom.h, (unsigned)count);

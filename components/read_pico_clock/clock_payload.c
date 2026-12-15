@@ -293,6 +293,11 @@ clock_payload_err_t clock_payload_parse(const char* json, size_t len, clock_payl
     if (err != CLOCK_PAYLOAD_OK) {
         goto done;
     }
+    err = copy_optional_string(
+        cJSON_GetObjectItemCaseSensitive(root, "font"), out->font, sizeof(out->font));
+    if (err != CLOCK_PAYLOAD_OK) {
+        goto done;
+    }
     err = parse_weather(root, out);
     if (err != CLOCK_PAYLOAD_OK) {
         goto done;
