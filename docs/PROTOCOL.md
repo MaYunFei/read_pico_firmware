@@ -170,8 +170,8 @@ X-Canvas-Clock: <x>,<y>,<w>,<h>,<time_px>,<date_px>,<date_gap>,<utc>[,<font>]
 | --- | --- |
 | `x,y,w,h` | 设备负责绘制的矩形，横版逻辑坐标；必须整块落在 1216×684 内 / the rectangle the device paints, in landscape logical coordinates; it must lie inside 1216x684 |
 | `time_px` | `HH:MM` 的像素高（8–255）/ pixel height of `HH:MM` (8–255) |
-| `date_px` | 日期行的像素高（8–255）/ pixel height of the date line (8–255) |
-| `date_gap` | 日期行**底边与矩形底边**之间的间距（0–255）。旧含义是「时间行底到日期行顶」，已废止 / gap between the date row's bottom and the rectangle's bottom (0–255); the old "time row bottom to date row top" meaning is retired |
+| `date_px` | 日期行的像素高（8–255）；`0` 表示只画时间，不画日期与周几，`1–7` 非法 / pixel height of the date line (8–255); `0` means time only, no date or weekday, and 1–7 is invalid |
+| `date_gap` | 日期行**底边与矩形底边**之间的间距（0–255）；`date_px=0` 时忽略。旧含义是「时间行底到日期行顶」，已废止 / gap between the date row's bottom and the rectangle's bottom (0–255), ignored when `date_px=0`; the old "time row bottom to date row top" meaning is retired |
 | `utc` | 客户端渲染时刻的 UTC 秒；`0` 表示客户端不对时 / the client's render-time UTC second; `0` means the client does not set the clock |
 | `font` | 可选：板载字体名（不含扩展名）；缺省用当前阅读字体 / optional on-board font name without extension; the current reading font when absent |
 
@@ -179,10 +179,10 @@ X-Canvas-Clock: <x>,<y>,<w>,<h>,<time_px>,<date_px>,<date_gap>,<utc>[,<font>]
 Without the header the M16 behaviour is unchanged: full-page refreshes and no local clock. A malformed header returns `422`.
 
 配套端把该矩形留白：帧里这块区域不画时间、日期与周几，其余排版不变。设备在同一矩形里画
-`HH:MM` 与 `YYYY 年 M 月 D 日 · 周X`，左对齐于 `x`，时间行基线是 `y + ceil(time_px × 字体升部比例)`，
+`HH:MM` 与 `YYYY 年 M 月 D 日 · 周X`；`date_px=0` 时只画 `HH:MM`。左对齐于 `x`，时间行基线是 `y + ceil(time_px × 字体升部比例)`，
 日期行**底边**是「矩形底 − `date_gap`」，即日期贴着矩形底往上挂：设备不再用本机字体升部推日期位置，两侧字体度量不同也不会错位；时间行仍按该字体的升部比例落基线（行高与升部取自 hhea / OS2 表）。
 The companion leaves that rectangle blank: no time, date or weekday is painted there, and the rest of the layout is unchanged. The device paints `HH:MM` and `YYYY 年 M 月 D 日 · 周X` in the same rectangle,
-left-aligned at `x`, with the time baseline at `y + ceil(time_px × the font's ascent ratio)` and the date row's **bottom** at "rectangle bottom − `date_gap`". The date therefore hangs off the rectangle's bottom and no longer depends on the local font's ascent, so a metric mismatch between the two sides cannot shift it; the time row still uses the font's ascent ratio from its hhea / OS2 table.
+left-aligned at `x`; with `date_px=0` only `HH:MM` is painted. The time baseline is at `y + ceil(time_px × the font's ascent ratio)` and the date row's **bottom** at "rectangle bottom − `date_gap`". The date therefore hangs off the rectangle's bottom and no longer depends on the local font's ascent, so a metric mismatch between the two sides cannot shift it; the time row still uses the font's ascent ratio from its hhea / OS2 table.
 
 时钟文字用该字体 `wght = 700`（可变字体轴），与 M16 定稿的粗体钟面一致。
 Clock text uses `wght = 700` on that font's variable axis, matching the bold clock face of the M16 design.

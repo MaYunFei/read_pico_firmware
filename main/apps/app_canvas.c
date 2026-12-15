@@ -2806,10 +2806,16 @@ static void clock_paint(uint8_t* fb) {
     // 协议里的 time_px / date_px 是 em 尺寸，这里换成 stb 的 pixel_height 再排版。
     // The protocol's time_px / date_px are em sizes; convert to stb pixel_height before laying out.
     const int time_stb = ttf_pixel_height_for_em(s_clock.time_px);
-    const int date_stb = ttf_pixel_height_for_em(s_clock.date_px);
+    // date_px=0 只画时间，不量日期字号。
+    // date_px 0 paints time only, so the date size is never measured.
+    const int date_stb = s_clock.date_px == 0 ? 0 : ttf_pixel_height_for_em(s_clock.date_px);
     // 时钟落字的实际字重与行高：设备偏细时先确认这里是不是预期值。
     // The clock's effective weight and row heights; check here first when the device looks thin.
-    ESP_LOGI(TAG, "clock text weight=%d time_stb=%d date_stb=%d", ttf_get_weight(), time_stb, date_stb);
+    if (s_clock.date_px == 0) {
+        ESP_LOGI(TAG, "clock text weight=%d time_stb=%d", ttf_get_weight(), time_stb);
+    } else {
+        ESP_LOGI(TAG, "clock text weight=%d time_stb=%d date_stb=%d", ttf_get_weight(), time_stb, date_stb);
+    }
     int above = 0, below = 0;
     ttf_measure_line_px(time_stb, time_text, &above, &below);
     const int time_row = above + below;
@@ -2819,6 +2825,13 @@ static void clock_paint(uint8_t* fb) {
     (void)time_row;
     const int time_y = s_clock.rect.y + ttf_ascender_px(time_stb);
     ttf_draw_text_px(fb, s_clock.rect.x, time_y, time_stb, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15);
+
+    // date_px=0 只画时间：画完时间即收尾，不测量也不画日期。
+    // date_px 0 paints time only: stop right after the time, with no date measure or row.
+    if (s_clock.date_px == 0) {
+        ttf_set_weight(weight);
+        return;
+    }
 
     ttf_measure_line_px(date_stb, date_text, &above, &below);
     const int date_row = above + below;

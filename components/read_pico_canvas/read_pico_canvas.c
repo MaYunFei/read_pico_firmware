@@ -217,7 +217,9 @@ static bool read_clock_header(
     if (values[0] + values[2] > READ_PICO_CANVAS_LANDSCAPE_WIDTH) return false;
     if (values[1] + values[3] > READ_PICO_CANVAS_LANDSCAPE_HEIGHT) return false;
     if (values[4] < 8 || values[4] > 255) return false;
-    if (values[5] < 8 || values[5] > 255) return false;
+    // date_px 0 表示只画时间，1–7 非法。
+    // date_px 0 means time only; 1–7 is invalid.
+    if (values[5] < 0 || (values[5] > 0 && values[5] < 8) || values[5] > 255) return false;
     if (values[6] < 0 || values[6] > 255) return false;
     if (values[7] < 0) return false;
 
