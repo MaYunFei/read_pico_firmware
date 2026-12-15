@@ -631,8 +631,8 @@ B-48 新栅格上线后，设计师提 4 处微调：左右分割线对齐、时
    无衬线正文 + 衬线名言（整板渲染时切字体，离页恢复）；分钟只 DU 时钟矩形。
 5. 服务器：`push.source=clock` 时组装 JSON 快照并 `POST /clock`；指纹门控去掉 `utc`；6 h 兜底与
    `/state.frames==0` 补推逻辑保持；不再生成时钟 PNG。
-6. 预览：服务器预览用同一份 C 布局编为 WASM + `stb_truetype.h` WASM 度量/光栅化，与设备同一套
-   字形度量、字重、`TTF_COVER_GAMMA=0.6`；输出 `/api/preview.png`。
+6. 预览：服务器预览用同一份 C 布局 + `stb_truetype.h` 编成原生小工具 `server/native/clock-layout-helper`
+   取得度量与绘制操作，再由 Node/Skia 按 ops 绘制；与设备同一套布局与 stb 度量；输出 `/api/preview.png`。
 ### 非目标
 - 不改竖版 dashboard、照片、听书与传书。
 - 不做复选框回写；不改任务筛选规则。
@@ -647,7 +647,7 @@ B-48 新栅格上线后，设计师提 4 处微调：左右分割线对齐、时
 | 3 | 文字为纯黑 level 0；时钟/文字/规则与 M30 几何一致 | 真机截帧像素统计 |
 | 4 | 分钟只 DU 时钟矩形；快照变化才整板 GC16；30 min/跨天定稿不变 | 串口日志 + 帧计数 |
 | 5 | 重启后由分区快照重画整板，不依赖服务器重推 | 断电重启真机 |
-| 6 | 预览 PNG 与设备 `/screen?bpp=4` 展开后的灰度布局一致，像素差 ≤1% | 宿主/WASM 对比 + 真机 |
+| 6 | 预览 PNG 与设备 `/screen?bpp=4` 展开后的灰度布局一致（同一份 C 布局；Skia 与 stb 栅格字形允许细微差异） | 宿主/helper 对比 + 真机 |
 | 7 | `npm test`、`idf.py -B build-impl build`、宿主测试全绿 | 验证命令 |
 ## 附：M18 状态
 

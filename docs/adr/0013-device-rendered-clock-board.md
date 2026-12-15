@@ -9,7 +9,8 @@
 ## 决定
 1. 时钟看板由设备端按内容快照完整绘制；服务器 `push.source=clock` 改为 `POST /clock` 发送 JSON，不再画帧。
 2. 排版规则写成不依赖 ESP 的纯 C `clock_board_layout.{c,h}`，输出绘制操作列表；固件执行绘制，
-   服务器将该 C 模块与同一份 `main/font/stb_truetype.h` 编为 WASM 生成预览。
+   服务器用同一份 C 模块 + `main/font/stb_truetype.h` 编成原生 helper（`server/native/clock-layout-helper`）
+   取得绘制操作与 stb 度量，再由 Node/Skia 绘制预览（原 WASM 方案因环境无 wasm 工具链，改为原生 helper）。
 3. 设备正文用无衬线（NotoSansSC-VF），名言用衬线（NotoSerifSC/NotoSerifCJK，随卡存放）；
    整板渲染时切字体，离页恢复阅读字体（沿用 `ttf_font_borrow` 模式）。
 4. 日期/周几由设备 RTC 计算；农历/节日/天气/名言/任务由服务器快照提供。
@@ -21,8 +22,8 @@
 - `main/canvas/clock_board_layout.c`：纯 C，回调式量宽/行高/字形框；用 host test 验证几何与断言。
 - 设备绘制：`ttf_draw_text_px`（纯黑 level 0）+ `epd_fill_rect`；时间仍走 `clock_tick` 分钟 DU。
 - 服务器：`clock_payload.ts` 组 JSON、指纹去 `utc`、`POST /clock`；`/api/preview.png` 走 WASM。
-- stb WASM：npm 无现成包；参考 `tsoding/wasm-stb-truetype`，用 emsdk 将 stb_truetype.h + 共享布局 C
-  编为一个 wasm，Node 侧封装调用；若运行环境不支持 wasm 则构建失败而不是回退 Skia。
+- 原生 helper：npm 无现成 stb 包；Docker 构建阶段用 gcc 把 `stb_truetype.h` + 共享布局 C + payload/cJSON
+  编成 `clock-layout-helper`，Node 预览调用它取 ops，再按 ops 用 Skia 绘制；共享源副本由 `sync-clock-shared.mjs` 同步。
 ## 备选方案
 | 方案 | 为什么淘汰 |
 | --- | --- |
@@ -38,7 +39,7 @@
   `tools/clock_payload_host_test.c`、`server/src/app/clock_payload.ts`、`server/src/render/clock_wasm/*` 等。
 ## 什么时候要推翻它
 - 若设备端渲染一帧超过 2 s 或内存不足（PSRAM < 1 MB 余量），回退到服务器渲染 + 纯黑阈值方案。
-- 若 stb WASM 在服务器构建/运行不可行，退化到「fontkit 度量 + Skia 画字」近似预览，并重新确认一致性预期。
+- 若原生 helper 在服务器构建/运行不可行，退化到「fontkit 度量 + Skia 画字」近似预览，并重新确认一致性预期。
 - 若以后改用不支持 stb 的字体特性（复杂排版/竖排），重评字体链路。
 ## 后续任务
 - [ ] T-090 payload 解析 + host test
