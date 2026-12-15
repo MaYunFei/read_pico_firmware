@@ -861,6 +861,9 @@ static bool push_text(layout_ctx_t* ctx, int x, int baseline, int em_px, clock_f
     op->font = (uint8_t)font;
     op->bold = bold;
     op->level = level;
+    // 中文：写入 helper 量得的文本宽度，供预览按此宽度横向缩放。
+    // English: Record the helper-measured text width so the preview can scale to it.
+    op->w = measure_width(ctx, font, em_px, text);
     op->text = text;
     return true;
 }
