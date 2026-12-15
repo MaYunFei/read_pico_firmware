@@ -871,7 +871,9 @@ static bool push_text(layout_ctx_t* ctx, int x, int baseline, int em_px, clock_f
 static bool emit_texts(layout_ctx_t* ctx, const top_plan_t* top, const weather_plan_t* weather,
                        const quote_plan_t* quote, const tasks_plan_t* tasks)
 {
-    if (!push_text(ctx, BOARD_MARGIN, top->baseline, TOP_DATE_EM, CLOCK_FONT_SANS, true,
+    // 中文：顶部日期为常规字重。
+    // English: Top date uses the regular weight.
+    if (!push_text(ctx, BOARD_MARGIN, top->baseline, TOP_DATE_EM, CLOCK_FONT_SANS, false,
                    LEVEL_BLACK, top->date_text)) return false;
     if (!push_text(ctx, top->weekday_x, top->baseline, TOP_SMALL_EM, CLOCK_FONT_SANS, false,
                    LEVEL_BLACK, top->weekday_text)) return false;
