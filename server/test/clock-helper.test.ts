@@ -265,11 +265,11 @@ test("clock-helper: emits clock board ops and compact pool", () => {
     assert.equal(rule.h, 1, "y=315 rule must be 1px tall");
   }
   const leftRule = rulesAt315.find((op) => op.x === 40);
-  const rightRule = rulesAt315.find((op) => op.x === 622);
+  const rightRule = rulesAt315.find((op) => op.x === 586);
   assert.ok(leftRule !== undefined, "left rule at x=40 missing");
-  assert.ok(rightRule !== undefined, "right rule at x=622 missing");
+  assert.ok(rightRule !== undefined, "right rule at x=586 missing");
   assert.equal(leftRule.w, 545, "left rule width mismatch");
-  assert.equal(rightRule.w, 554, "right rule width mismatch");
+  assert.equal(rightRule.w, 590, "right rule width mismatch");
 
   const columnRule = decoded.ops.find((op) => op.type === OP_RULE && op.x === 585);
   assert.ok(columnRule !== undefined, "vertical rule at x=585 missing");

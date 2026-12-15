@@ -787,11 +787,13 @@ static bool emit_shapes(layout_ctx_t* ctx, const top_plan_t* top, const weather_
     op->level = LEVEL_RULE;
     op->line_width = 1;
 
+    // 右横线从竖线右侧 1px 起笔，与左横线和竖线在 (585,315) 连成不断口的十字。
+    // Right rule starts 1px right of the column line so the cross at (585,315) has no gap.
     op = push_op(ctx, CLOCK_OP_RULE);
     if (op == NULL) return false;
-    op->x = RIGHT_LEFT;
+    op->x = COLUMN_LINE_X + 1;
     op->y = COMMON_RULE_Y;
-    op->w = RIGHT_EDGE - RIGHT_LEFT;
+    op->w = RIGHT_EDGE - (COLUMN_LINE_X + 1);
     op->h = 1;
     op->level = LEVEL_RULE;
     op->line_width = 1;
