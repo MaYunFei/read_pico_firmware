@@ -35,6 +35,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "read_pico_clock.h"
 #include "read_pico_font_store.h"
 #include "read_pico_listen.h"
 
@@ -255,6 +256,8 @@ static esp_err_t state_handler(httpd_req_t* req) {
 
     read_pico_listen_status_t listen;
     read_pico_listen_get_status(&listen);
+    read_pico_clock_status_t clock_status;
+    read_pico_clock_get_status(&clock_status);
 
     if (listen_page) {
         // 听书页数不受画布页上限约束。/ Listen pages are not capped by the canvas page limit.
@@ -286,6 +289,8 @@ static esp_err_t state_handler(httpd_req_t* req) {
     cJSON_AddNumberToObject(json, "page_count", page_count);
     cJSON_AddNumberToObject(json, "page_index", page_index);
     cJSON_AddNumberToObject(json, "frames", frames);
+    // 时钟快照计数：组件未挂/未启动时报告 0。/ Clock snapshot count: reports 0 while unattached or not started.
+    cJSON_AddNumberToObject(json, "clock_frames", clock_status.started ? clock_status.frames : 0u);
     cJSON_AddNumberToObject(json, "failures", failures);
     cJSON_AddNumberToObject(json, "last_ms", last_ms);
     cJSON_AddNumberToObject(json, "last_upload_ms", last_upload_ms);

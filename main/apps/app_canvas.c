@@ -134,6 +134,8 @@ static volatile bool s_image_pending;
 static volatile bool s_clock_payload_pending;
 // 当前显示的是设备自绘时钟板。/ The screen currently shows the device-drawn clock board.
 static bool s_board_active;
+// 设备自绘时钟板当前日期序号，-1 表示未设。/ Current day index of the device-drawn clock board, -1 when unset.
+static int s_board_day = -1;
 
 /* ---- 画布状态 / Canvas state ---- */
 
@@ -315,6 +317,7 @@ static app_redraw_t clock_tick(app_ctx_t* ctx);
 static void canvas_clock_font_state(const char** name, bool* matched, void* ctx);
 static bool render_clock_board_page(void);
 static void clock_read_base(bool allow_sync);
+static uint32_t clock_now_unix(void);
 
 /* ---- 朝向 / Orientation ---- */
 
@@ -576,6 +579,7 @@ static bool canvas_turn_page(int delta) {
     if (next < 0 || next >= (int)s_page_count) return false;
     s_current_page = (unsigned)next;
     s_board_active = false;
+    s_board_day = -1;
     return true;
 }
 
@@ -625,6 +629,7 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
         note_page_locked(page_count, page_index);
         if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
         s_board_active = false;
+        s_board_day = -1;
         s_image_pending = true;
         xSemaphoreGive(s_frame_lock);
         return READ_PICO_CANVAS_SINK_OK;
@@ -673,6 +678,7 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
     note_page_locked(page_count, page_index);
     if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
     s_board_active = false;
+    s_board_day = -1;
     s_image_pending = true;
     xSemaphoreGive(s_frame_lock);
     return READ_PICO_CANVAS_SINK_OK;
@@ -959,6 +965,7 @@ static void open_networks(void) {
     s_listen_started = false;
     s_show_status = true;
     s_board_active = false;
+    s_board_day = -1;
     s_view = CANVAS_NETWORKS;
     s_network_count = s_network_page = 0;
     s_scan_pending = true;
@@ -974,6 +981,7 @@ static void return_to_status(void) {
     s_scan_pending = false;
     s_show_status = true;
     s_board_active = false;
+    s_board_day = -1;
     clear_password();
     esp_err_t err = start_service(s_mode);
     if (err == ESP_ERR_NOT_FOUND) start_service(READ_PICO_NET_MODE_AP);
@@ -1404,6 +1412,7 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
         s_last_ms = 0;
         s_show_status = false;
         s_board_active = false;
+        s_board_day = -1;
         return APP_REDRAW_FULL;
     }
     if (id == 0) { open_networks(); return APP_REDRAW_PAGE; }
@@ -1426,7 +1435,7 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
     // A tap on blank space toggles image and status; buttons and the menu handle are excluded.
     if (id < 0 && s_frame_seq) {
         s_show_status = !s_show_status;
-        if (s_show_status) s_board_active = false;
+        if (s_show_status) { s_board_active = false; s_board_day = -1; }
         return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
     }
     return APP_REDRAW_NONE;
@@ -2146,6 +2155,7 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_image_pending = false;
     s_clock_payload_pending = false;
     s_board_active = false;
+    s_board_day = -1;
     listen_reset();
     s_listen_px = app_settings_book_px();
     if (s_listen_px < LISTEN_PX_MIN || s_listen_px > LISTEN_PX_MAX) s_listen_px = 48;
@@ -2242,6 +2252,7 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_image_pending = false;
     s_clock_payload_pending = false;
     s_board_active = false;
+    s_board_day = -1;
     // 时钟随页离开：停走、丢掉几何、换回进页前的字体。
     // The clock leaves with the page: stop ticking, drop the geometry, restore the font.
     s_clock.pending = false;
@@ -2450,6 +2461,7 @@ static app_redraw_t orientation_tick(app_ctx_t* ctx) {
     if (s_screen == SCREEN_MODE_CANVAS) {
         s_show_status = true;
         s_board_active = false;
+        s_board_day = -1;
     }
     relayout_after_orientation();
     ESP_LOGI(TAG, "auto orientation -> %s", want_land ? "landscape" : "portrait");
@@ -2470,6 +2482,7 @@ static app_redraw_t apply_orientation(app_ctx_t* ctx, app_canvas_orient_t next) 
             // The frame on screen is a physical bitmap of the other orientation, so the page falls back to the status view.
             s_show_status = true;
             s_board_active = false;
+            s_board_day = -1;
         }
         relayout_after_orientation();
     }
@@ -2555,6 +2568,12 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
     // 时钟快照到达：在横版画布下重画整板并整页刷新，其余状态只丢弃标志。
     // Clock snapshot arrival: repaint the whole board and full-refresh in landscape canvas;
     // otherwise drop the flag only.
+    // 跨日：用最新快照重排整板，顶部日期与周几跟着换。
+    // Day rollover: repaint the whole board from the latest snapshot so date and weekday follow.
+    if (s_board_active && s_land && s_screen == SCREEN_MODE_CANVAS) {
+        const int today = (int)((clock_now_unix() + CLOCK_TZ_OFFSET_SECONDS) / 86400);
+        if (s_board_day >= 0 && today != s_board_day) s_clock_payload_pending = true;
+    }
     if (s_clock_payload_pending) {
         s_clock_payload_pending = false;
         if (s_land && s_screen == SCREEN_MODE_CANVAS && render_clock_board_page()) {
@@ -2775,6 +2794,7 @@ static bool render_clock_board_page(void) {
                            pool, sizeof(pool), &geom) != 0) {
         return false;
     }
+    s_board_day = (int)days;
 
     if (!s_frame_lock) return false;
     if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(2000)) != pdTRUE) return false;
@@ -3218,7 +3238,7 @@ static app_redraw_t canvas_key(app_ctx_t* ctx, int key) {
     if (key == UI_KEY_2) {
         if (!s_frame_seq) return APP_REDRAW_NONE;
         s_show_status = !s_show_status;
-        if (s_show_status) s_board_active = false;
+        if (s_show_status) { s_board_active = false; s_board_day = -1; }
         return s_show_status ? APP_REDRAW_PAGE : APP_REDRAW_FULL;
     }
     if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;

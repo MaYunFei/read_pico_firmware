@@ -11,6 +11,7 @@ idf_component_register(
         read_pico_net
         read_pico_listen
         read_pico_font_store
+        read_pico_clock
         esp_http_server
         esp_timer
         espressif__cjson
