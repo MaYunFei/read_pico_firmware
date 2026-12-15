@@ -27,6 +27,10 @@ import { BITMAP_BYTES } from "../render/bits.js";
 const DEFAULT_PORT = 80;
 /// 探活的默认超时。/ Default probe timeout.
 const DEFAULT_STATE_TIMEOUT_MS = 3000;
+/// 读画面的默认超时：一帧 4bpp 约 416 KB，弱网下要比状态读取等更久。
+/// Default screen timeout: a 4bpp frame is about 416 KB, and device screen transfer needs longer
+/// than state reads on a weak link.
+const SCREEN_TIMEOUT_MS = 10000;
 /// 推送单页的默认超时。/ Default per-page push timeout.
 const DEFAULT_PUSH_TIMEOUT_MS = 8000;
 /// 距上次成功推送的最小间隔，取插电限频 CHARGE_PRESENT_MIN_MS。/ Minimum gap since the last accepted set, equal to CHARGE_PRESENT_MIN_MS.
@@ -205,7 +209,7 @@ function positiveInt(value: string | null): number | null {
 /// length) both fold into `bad_frame` instead of throwing.
 export async function readScreen(
   target: DeviceTarget,
-  timeoutMs: number = DEFAULT_STATE_TIMEOUT_MS,
+  timeoutMs: number = SCREEN_TIMEOUT_MS,
 ): Promise<ScreenRead> {
   let response: Response;
   try {
@@ -241,9 +245,13 @@ export async function readScreen(
   let bits: Uint8Array;
   try {
     bits = new Uint8Array(await response.arrayBuffer());
-  } catch {
-    // 读到一半断开：与长度不符同样归 `bad_frame`。
-    // A body that breaks mid-read folds into `bad_frame`, the same as a wrong length.
+  } catch (error) {
+    // 超时或主动中止算读不到设备；其余读到一半断开与长度不符同归 `bad_frame`。
+    // A timeout or an abort means the device could not be read; any other break mid-read folds into
+    // `bad_frame`, the same as a wrong length.
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      return { ok: false, reason: "unreachable" };
+    }
     return { ok: false, reason: "bad_frame" };
   }
   // 长度按位深算；`width * height` 为奇数时 `w*h/2` 不是整数，长度天然对不上即 `bad_frame`。

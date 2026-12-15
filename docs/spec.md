@@ -509,6 +509,50 @@ yf-server 每 60 s 一拍
 | 2 | 放弃后 60 s 内自动发起重连；连上后恢复正常推送 | 真机串口日志 + `/state` |
 | 3 | 正常开机自动连上时行为不变，不额外重启服务 | 真机串口日志 |
 | 4 | 代码编译通过且 `./tools/run_canvas_host_tests.sh` 通过 | `idf.py -B build-impl build` + 宿主测试 |
+## M27：设备画面代理的超时与错误归类（2026-12-15）
+状态：已确认
+### 背景
+网页「刷新屏幕」间歇报 `502 {"code":"device","message":"bad_frame"}`。实测设备 `/screen?bpp=4`
+一帧 415,872 字节，弱网下可超 3 s；`readScreen()` 默认超时沿用 `DEFAULT_STATE_TIMEOUT_MS = 3000`
+（`server/src/device/client.ts:29,206`），超时中断读取被 `arrayBuffer()` 的 catch 折成 `bad_frame`，
+错误信息误导。
+### 目标
+1. `readScreen()` 默认超时改为独立常量 `SCREEN_TIMEOUT_MS = 10000`（10 s），不走 3 s 状态超时。
+2. `arrayBuffer()` 读取阶段如果是超时/中止（`TimeoutError` / `AbortError`）归 `unreachable`；其它读取错误
+   仍归 `bad_frame`。
+3. 新增回归测试：假设备发送响应头后半段挂起，短超时下返回 `unreachable`（旧代码会返回 `bad_frame` 而失败）。
+### 非目标
+- 不改设备 `/screen` 固件实现、不改 4bpp 字节布局与 PNG 展开。
+- 不改 `/api/device/screen.png` 的 HTTP 状态码映射（仍 409 / 502）。
+- 不改网页端其他请求的超时。
+### 验收标准
+| # | 标准 | 怎么验证 |
+| --- | --- | --- |
+| 1 | 10 s 超时的默认常量存在且仅 `readScreen` 使用 | 代码审查 + 单测 |
+| 2 | 读取超时归 `unreachable`，其他读错仍 `bad_frame` | 新增单测 |
+| 3 | 服务端测试全绿 | `cd server && npm test` |
+## M28：网页改为纯中文单语言（2026-12-15）
+状态：已确认
+### 背景
+用户确定网页只需中文，不需要现有的「中文主 + 英文小字」同页双语。取舍见 `docs/adr/0011-web-chinese-only.md`。
+### 目标
+1. `server/web/index.html` 去掉所有英文副文（`title-en` / `tab-en` / `btn-en` / `en` 与 `中文 / English` 里的英文），
+   只保留中文；`aria-label`、`alt`、`placeholder` 同步改中文。
+2. `server/web/app.js` 所有用户可见文案去掉英文部分（状态、结果、按钮
+action label、字段标签与占位等），只保留中文。
+3. `server/web/style.css` 删除只服务于英文副文的规则（`.title-en` `.tab-en` `.btn-en` `.en` 等）；
+   不影响其他样式。
+4. `server/test/web.test.ts` 同步更新断言，保持既有功能检查不降级。
+### 非目标
+- 不做语言切换开关；不引入 i18n 框架。
+- 不改后端错误消息、协议、API JSON；不改设备端固件 UI。
+- 不改 `docs/PROTOCOL.md` 与设备端英文文案（产品对外英文名仍保留）。
+### 验收标准
+| # | 标准 | 怎么验证 |
+| --- | --- | --- |
+| 1 | 首页、`app.js` 中无用户可见英文副文（` / ` 双语拼接与 `*-en` 类均消失） | `cd server && npm test` + 目视 |
+| 2 | 按钮、状态条、错误提示、编辑器字段全部为中文，布局不破 | 浏览器目视 + 测试 |
+| 3 | `web.test.ts` 更新后全部通过，功能断言不减少 | `cd server && npm test` |
 ## 附：M18 状态
 
 M18（插电与充电态优化）已收尾，T-001…T-007 全部通过并本地提交。人工验收 4 条的结论与遗留项

@@ -354,6 +354,49 @@ test("readScreen：404 是 not_canvas，连接被拒是 unreachable / 404 is not
   assert.equal(refused.reason, "unreachable");
 });
 
+test("readScreen：正文中途超时算 unreachable 不是 bad_frame / a stalled body past the timeout is unreachable, not bad_frame", async () => {
+  // 头齐全、正文只写 10 字节就不再结束：`arrayBuffer()` 会挂到超时为止，这属于读不到设备。
+  // Complete headers with a 10-byte body that never finishes: `arrayBuffer()` hangs until the
+  // timeout, which means the device could not be read.
+  const seenPaths: string[] = [];
+  const server: Server = http.createServer((request, response) => {
+    const path = request.url ?? "";
+    seenPaths.push(path);
+    if (pathOf(path) !== "/screen") {
+      response.writeHead(404, { "content-length": "0" });
+      response.end();
+      return;
+    }
+    response.writeHead(200, {
+      "content-type": "image/x-readpico-4bpp",
+      "content-length": "1024",
+      "x-screen-width": "16",
+      "x-screen-height": "16",
+      "x-screen-orientation": "landscape",
+      "x-screen-bpp": "4",
+    });
+    response.write(Buffer.alloc(10));
+    // 故意不 `end()`：连接挂住，超时由调用方注入的 150 ms 决定。
+    // Deliberately never ends: the connection stays open and the injected 150 ms decides.
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const failed = expectScreenFailure(await readScreen({ host: "127.0.0.1", port }, 150));
+    // 旧代码把这一类折成 `bad_frame`，本断言是它的反证。
+    // Older code folded this case into `bad_frame`; this assertion disproves that.
+    assert.equal(failed.reason, "unreachable");
+    assert.deepEqual(seenPaths, [SCREEN_REQUEST]);
+  } finally {
+    // 挂住的连接必须先断，否则 `close()` 会一直等到它结束。
+    // A hung connection must be cut first, or `close()` waits for it forever.
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
 test("writeOrientation：PUT + text/plain + 档位正文 / PUT, text/plain and the gear body", async () => {
   const device = await startFakeDevice();
   try {
