@@ -80,7 +80,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
   function formatPower(device) {
     var parts = [];
-    parts.push(device.onUsb ? "已接 USB / USB present" : "未接 USB / no USB");
+    parts.push(device.onUsb ? "已接 USB" : "未接 USB");
     if (typeof device.chargeState === "string" && device.chargeState !== "") parts.push(device.chargeState);
     return parts.join(" · ");
   }
@@ -90,22 +90,22 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // an unknown status is shown verbatim instead of being swallowed.
   function outcomeText(outcome, at) {
     var suffix = typeof at === "number" && isFinite(at) && at > 0 ? " · " + formatTime(at) : "";
-    if (outcome === null || typeof outcome !== "object") return "还没有推送记录 / no push yet" + suffix;
+    if (outcome === null || typeof outcome !== "object") return "还没有推送记录" + suffix;
     switch (outcome.status) {
       case "pushed":
-        return "已推送 " + outcome.pages + " 页 / " + outcome.pages + " pages pushed" + suffix;
+        return "已推送 " + outcome.pages + " 页" + suffix;
       case "skipped":
         if (outcome.reason === "too_soon")
-          return "距上次成功不足一个间隔（限频）/ too soon after the last accepted set" + suffix;
-        if (outcome.reason === "unreachable") return "设备不可达 / device unreachable" + suffix;
-        if (outcome.reason === "not_canvas") return "设备不在画布页 / device is not on the Canvas page" + suffix;
-        if (outcome.reason === "unchanged") return "内容没变，没有推送 / unchanged, nothing pushed" + suffix;
-        return "跳过：" + outcome.reason + " / skipped" + suffix;
+          return "距上次成功不足一个间隔（限频）" + suffix;
+        if (outcome.reason === "unreachable") return "设备不可达" + suffix;
+        if (outcome.reason === "not_canvas") return "设备不在画布页" + suffix;
+        if (outcome.reason === "unchanged") return "内容没变，没有推送" + suffix;
+        return "跳过：" + outcome.reason + suffix;
       case "render_failed":
-        return "渲染失败 / render failed: " + outcome.message + suffix;
+        return "渲染失败: " + outcome.message + suffix;
       case "push_failed":
         return (
-          "推送失败 / push failed: " +
+          "推送失败: " +
           outcome.reason +
           (outcome.message ? " — " + outcome.message : "") +
           suffix
@@ -148,7 +148,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     // from 1970. Health survives a config rebuild, so this says only that nothing has been confirmed
     // since start — not that the device has never been pushed to.
     if (at <= 0)
-      return "还没有与设备同步过（服务启动后尚未确认设备状态） / no sync with the device yet (nothing confirmed since the service started)";
+      return "还没有与设备同步过（服务启动后尚未确认设备状态）";
     // 至少显示 1 分钟：刚过阈值时「0 分钟」看着像没降级。原因取最后一次真实结果，
     // 所以括号用全角开、全角收。
     // At least one minute: "0 min" just past the threshold reads like no degradation at all. The
@@ -159,9 +159,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       minutes +
       " 分钟未更新（" +
       degradedReason(device ? device.lastOutcome : null) +
-      "） / no update for " +
-      minutes +
-      " min"
+      "）"
     );
   }
   /* ---- 请求 / Requests ---- */
@@ -206,7 +204,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.state.dataset.state = "offline";
-      els.state.textContent = "离线 / offline";
+      els.state.textContent = "离线";
       if (!soft) els.hint.hidden = false;
       return;
     }
@@ -229,7 +227,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     }
     if (offline) {
       els.state.dataset.state = "offline";
-      els.state.textContent = "离线 / offline";
+      els.state.textContent = "离线";
       if (soft) return;
       els.power.textContent = "—";
       els.frames.textContent = "—";
@@ -243,10 +241,10 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.hint.hidden = device.page === "canvas";
     if (device.page === "canvas") {
       els.state.dataset.state = "online";
-      els.state.textContent = "在线（画布页）/ online (Canvas page)";
+      els.state.textContent = "在线（画布页）";
     } else {
       els.state.dataset.state = "elsewhere";
-      els.state.textContent = "不在画布页，当前 " + device.page + " / not on the Canvas page";
+      els.state.textContent = "不在画布页，当前 " + device.page;
     }
     els.power.textContent = formatPower(device);
     els.frames.textContent = typeof device.frames === "number" ? String(device.frames) : "—";
@@ -263,23 +261,23 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // fetch on entering the pane. Statuses follow the device: 409 off the Canvas page, 502 unreachable.
   async function loadDeviceScreen() {
     els.screenState.dataset.state = "unknown";
-    els.screenState.textContent = "正在取设备画面… / reading the panel…";
+    els.screenState.textContent = "正在取设备画面…";
     var response;
     try {
       response = await api("/api/device/screen.png?t=" + Date.now());
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.screenState.dataset.state = "offline";
-      els.screenState.textContent = "读不到设备 / the device is unreachable";
+      els.screenState.textContent = "读不到设备";
       return;
     }
     if (!response.ok) {
       if (response.status === 409) {
         els.screenState.dataset.state = "elsewhere";
-        els.screenState.textContent = "设备不在画布页，切到画布页再取 / not on the Canvas page";
+        els.screenState.textContent = "设备不在画布页，切到画布页再取";
       } else {
         els.screenState.dataset.state = "offline";
-        els.screenState.textContent = "读不到设备 / the device is unreachable";
+        els.screenState.textContent = "读不到设备";
       }
       return;
     }
@@ -295,7 +293,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     els.screenShot.hidden = false;
     els.screenOrientation.textContent = response.headers.get("x-device-orientation") || "—";
     els.screenState.dataset.state = "online";
-    els.screenState.textContent = "已取到 / fetched";
+    els.screenState.textContent = "已取到";
   }
 
   // 远程切朝向：PUT {gear}；200 只表示设备受理，结果要用户自己点「刷新屏幕」看。
@@ -314,21 +312,21 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       if (response.status === 200) {
         els.screenState.dataset.state = "online";
         els.screenState.textContent =
-          "已切到 " + (GEAR_LABELS[gear] || gear) + "，点「刷新屏幕」看结果 / accepted, press Refresh screen";
+          "已切到 " + (GEAR_LABELS[gear] || gear) + "，点「刷新屏幕」看结果";
       } else if (response.status === 409) {
         els.screenState.dataset.state = "elsewhere";
-        els.screenState.textContent = "设备不在画布页 / not on the Canvas page";
+        els.screenState.textContent = "设备不在画布页";
       } else if (response.status === 400) {
         els.screenState.dataset.state = "offline";
-        els.screenState.textContent = "档位不被接受 / the gear was refused";
+        els.screenState.textContent = "档位不被接受";
       } else {
         els.screenState.dataset.state = "offline";
-        els.screenState.textContent = "读不到设备 / the device is unreachable";
+        els.screenState.textContent = "读不到设备";
       }
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.screenState.dataset.state = "offline";
-      els.screenState.textContent = "读不到设备 / the device is unreachable";
+      els.screenState.textContent = "读不到设备";
     } finally {
       els.gearButtons.forEach(function (button) {
         button.disabled = false;
@@ -347,7 +345,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       // The content source sits in the device card: a dashboard and a photo look nothing alike, so
       // which one is being pushed must read at a glance.
       els.source.textContent =
-        push.source === "image" ? "照片 / photo" : push.source === "dashboard" ? "看板 / dashboard" : "—";
+        push.source === "image" ? "照片" : push.source === "dashboard" ? "看板" : "—";
       // 定时内容已经是那张照片时，页面载入后先选中它；用户在列表里改选则是另一回事。
       // When a photo is already the timer's source it starts out selected; picking another row in
       // the list is a separate act.
@@ -400,7 +398,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // Switch the source: the whole config is read off the disk and only `push.source` changes, so
   // device, dashboard and clock ride along untouched.
   async function setSource(next) {
-    setResult("切换中… / switching…", "");
+    setResult("切换中…", "");
     try {
       var read = await api("/api/config");
       if (!read.ok) throw new Error("HTTP " + read.status);
@@ -416,8 +414,8 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       await loadSource();
       await loadPreview();
     } catch (error) {
-      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
-      else setResult("切换失败 / switch failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setResult("需要口令", "warn");
+      else setResult("切换失败: " + error.message, "bad");
     }
   }
   // 预览图：换时间戳避开缓存。没设口令时正是卡片要的 <img src="/api/preview.png?page=1&t=…">；
@@ -447,7 +445,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
   async function pushNow() {
     els.push.disabled = true;
-    setResult("推送中… / pushing…", "");
+    setResult("推送中…", "");
     try {
       var response = await api("/api/push", { method: "POST" });
       var outcome = await response.json();
@@ -460,8 +458,8 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
         setResult(outcomeText(outcome), "bad");
       }
     } catch (error) {
-      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
-      else setResult("推送请求失败 / the push request failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setResult("需要口令", "warn");
+      else setResult("推送请求失败: " + error.message, "bad");
     } finally {
       els.push.disabled = false;
     }
@@ -476,7 +474,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     selectedImage = id;
     els.photoActions.hidden = id === null;
     els.photoSelected.hidden = id === null;
-    els.photoSelected.textContent = id === null ? "" : "选中 / selected: " + id;
+    els.photoSelected.textContent = id === null ? "" : "选中: " + id;
     for (var index = 0; index < els.photoList.children.length; index += 1) {
       var row = els.photoList.children[index];
       if (row.dataset && row.dataset.id === id) row.setAttribute("data-selected", "");
@@ -489,7 +487,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   function renderImages(images) {
     els.photoList.textContent = "";
     if (images.length === 0) {
-      els.photoList.appendChild(element("p", "photo-empty", "还没有照片 / no photos yet"));
+      els.photoList.appendChild(element("p", "photo-empty", "还没有照片"));
       return;
     }
     images.slice(0, PHOTO_LIST_LIMIT).forEach(function (image) {
@@ -500,7 +498,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       row.appendChild(element("span", "photo-time", formatTime(image.modified)));
       row.addEventListener("click", function () {
         setSelectedImage(image.id);
-        setResult("已选中 " + image.id + " / selected", "");
+        setResult("已选中 " + image.id, "");
       });
       els.photoList.appendChild(row);
     });
@@ -518,7 +516,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.photoList.textContent = "";
-      els.photoList.appendChild(element("p", "photo-empty", "读不到照片列表 / the photo list could not be read"));
+      els.photoList.appendChild(element("p", "photo-empty", "读不到照片列表"));
     }
   }
 
@@ -528,11 +526,11 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   async function uploadPhoto() {
     var file = els.photoFile.files && els.photoFile.files[0];
     if (!file) {
-      setResult("先选一张照片 / choose an image first", "warn");
+      setResult("先选一张照片", "warn");
       return;
     }
     els.photoUpload.disabled = true;
-    setResult("上传中… / uploading…", "");
+    setResult("上传中…", "");
     try {
       var body = new FormData();
       body.append("file", file, file.name);
@@ -546,17 +544,17 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       if (!response.ok) {
         var reason =
           payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
-        setResult("上传失败 / upload failed: " + reason, "bad");
+        setResult("上传失败: " + reason, "bad");
         return;
       }
       setSelectedImage(payload.id);
-      setResult("已上传，" + Math.max(1, Math.round(payload.bytes / 1024)) + " KB / uploaded", "good");
+      setResult("已上传，" + Math.max(1, Math.round(payload.bytes / 1024)) + " KB", "good");
       els.photoFile.value = "";
       await loadImages();
       await loadPreview();
     } catch (error) {
-      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
-      else setResult("上传请求失败 / the upload request failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setResult("需要口令", "warn");
+      else setResult("上传请求失败: " + error.message, "bad");
     } finally {
       els.photoUpload.disabled = false;
     }
@@ -567,11 +565,11 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // device and dashboard ride along untouched.
   async function usePhotoForTimer() {
     if (selectedImage === null) {
-      setResult("先选一张照片 / pick a photo first", "warn");
+      setResult("先选一张照片", "warn");
       return;
     }
     els.photoSet.disabled = true;
-    setResult("设置中… / saving…", "");
+    setResult("设置中…", "");
     try {
       var read = await api("/api/config");
       if (!read.ok) throw new Error("HTTP " + read.status);
@@ -591,15 +589,15 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       if (!response.ok) {
         var reason =
           payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
-        setResult("设置失败 / failed: " + reason, "bad");
+        setResult("设置失败: " + reason, "bad");
         return;
       }
-      setResult("已设为定时内容 / the timer now pushes this photo", "good");
+      setResult("已设为定时内容", "good");
       await loadInterval();
       await loadPreview();
     } catch (error) {
-      if (error.message === "unauthorized") setResult("需要口令 / password required", "warn");
-      else setResult("设置请求失败 / the request failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setResult("需要口令", "warn");
+      else setResult("设置请求失败: " + error.message, "bad");
     } finally {
       els.photoSet.disabled = false;
     }
@@ -642,15 +640,15 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // Three sentences for the device line: free space when ready, switch pages when elsewhere, and
   // just "unreadable" for anything else.
   function bookDeviceText(device) {
-    if (device === null || typeof device !== "object") return "读不到设备 / the device could not be read";
+    if (device === null || typeof device !== "object") return "读不到设备";
     if (device.ok === true) {
-      if (typeof device.freeBytes !== "number" || !isFinite(device.freeBytes)) return "设备就绪 / the device is ready";
+      if (typeof device.freeBytes !== "number" || !isFinite(device.freeBytes)) return "设备就绪";
       var free = Math.max(0, Math.round(device.freeBytes / 1024));
-      return "设备就绪，" + free + " KB 可用 / ready, " + free + " KB free";
+      return "设备就绪，" + free + " KB 可用";
     }
-    if (device.reason === "not_transfer") return "设备不在传书页，切到传书页后再同步 / the device is not on the Transfer page";
-    if (device.reason === "unreachable") return "读不到设备，是否同一网络？ / the device is unreachable";
-    return "设备暂时不可用：" + String(device.reason) + " / the device is not available right now";
+    if (device.reason === "not_transfer") return "设备不在传书页，切到传书页后再同步";
+    if (device.reason === "unreachable") return "读不到设备，是否同一网络？";
+    return "设备暂时不可用：" + String(device.reason);
   }
 
   // 设备状态沿用设备卡那三个 data-state，配色不用另写一套。
@@ -679,10 +677,10 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   }
 
   var BOOK_STATUS = {
-    same: ["设备已有 / on device", "online"],
-    size: ["大小不同 / size differs", "elsewhere"],
-    only: ["只在服务器 / server only", "elsewhere"],
-    unknown: ["设备状态未知 / device unknown", "offline"],
+    same: ["设备已有", "online"],
+    size: ["大小不同", "elsewhere"],
+    only: ["只在服务器", "elsewhere"],
+    unknown: ["设备状态未知", "offline"],
   };
 
   // 服务器书目一行：名字、大小与时间，右侧一个设备状态小标。设备那一段读不到也把服务器书目列完。
@@ -696,7 +694,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
     els.bookList.textContent = "";
     if (server.length === 0) {
-      els.bookList.appendChild(element("p", "photo-empty", "服务器上还没有书 / no books on the server yet"));
+      els.bookList.appendChild(element("p", "photo-empty", "服务器上还没有书"));
       return;
     }
     server.forEach(function (book) {
@@ -719,9 +717,9 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     } catch (error) {
       if (error.message === "unauthorized") return;
       els.booksDevice.dataset.state = "offline";
-      els.booksDevice.textContent = "读不到书库 / the library could not be read";
+      els.booksDevice.textContent = "读不到书库";
       els.bookList.textContent = "";
-      els.bookList.appendChild(element("p", "photo-empty", "读不到书库列表 / the book list could not be read"));
+      els.bookList.appendChild(element("p", "photo-empty", "读不到书库列表"));
     }
   }
 
@@ -731,26 +729,26 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   async function uploadBook() {
     var file = els.bookFile.files && els.bookFile.files[0];
     if (!file) {
-      setBooksResult("先选一本书 / choose a book first", "warn");
+      setBooksResult("先选一本书", "warn");
       return;
     }
     els.bookUpload.disabled = true;
-    setBooksResult("上传中… / uploading…", "");
+    setBooksResult("上传中…", "");
     try {
       var body = new FormData();
       body.append("file", file, file.name);
       var response = await api("/api/book", { method: "POST", body: body });
       var payload = await readJson(response);
       if (!response.ok) {
-        setBooksResult("上传失败 / upload failed: " + failureText(payload, response), "bad");
+        setBooksResult("上传失败: " + failureText(payload, response), "bad");
         return;
       }
-      setBooksResult("已上传 " + payload.name + " " + formatKiB(payload.bytes) + " / uploaded", "good");
+      setBooksResult("已上传 " + payload.name + " " + formatKiB(payload.bytes), "good");
       els.bookFile.value = "";
       await loadBooks();
     } catch (error) {
-      if (error.message === "unauthorized") setBooksResult("需要口令 / password required", "warn");
-      else setBooksResult("上传请求失败 / the upload request failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setBooksResult("需要口令", "warn");
+      else setBooksResult("上传请求失败: " + error.message, "bad");
     } finally {
       els.bookUpload.disabled = false;
     }
@@ -761,12 +759,12 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // was pushed and what is left are said in that same line.
   async function syncBooks() {
     els.bookSync.disabled = true;
-    setBooksResult("同步中… / syncing…", "");
+    setBooksResult("同步中…", "");
     try {
       var response = await api("/api/books/sync", { method: "POST" });
       var payload = await readJson(response);
       if (!response.ok) {
-        setBooksResult("同步失败 / sync failed: " + failureText(payload, response), "bad");
+        setBooksResult("同步失败: " + failureText(payload, response), "bad");
         return;
       }
       if (payload === null || typeof payload !== "object" || payload.ok !== true) {
@@ -778,18 +776,16 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       var failed = Array.isArray(payload.failed) ? payload.failed : [];
       var text =
         pushed.length === 0
-          ? "设备上已经是最新的 / the device is up to date"
-          : "已推送 " + pushed.length + " 本 / " + pushed.length + " pushed: " + pushed.join("、");
+          ? "设备上已经是最新的"
+          : "已推送 " + pushed.length + " 本: " + pushed.join("、");
       if (typeof payload.remaining === "number" && payload.remaining > 0) {
-        text += "；还有 " + payload.remaining + " 本留给下一次 / " + payload.remaining + " left for next time";
+        text += "；还有 " + payload.remaining + " 本留给下一次";
       }
       if (failed.length > 0) {
         text +=
           "；失败 " +
           failed.length +
-          " 本 / " +
-          failed.length +
-          " failed: " +
+          " 本: " +
           failed
             .map(function (row) {
               return row !== null && typeof row === "object" ? row.name + "（" + row.reason + "）" : String(row);
@@ -799,8 +795,8 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       setBooksResult(text, failed.length > 0 ? "bad" : "good");
       await loadBooks();
     } catch (error) {
-      if (error.message === "unauthorized") setBooksResult("需要口令 / password required", "warn");
-      else setBooksResult("同步请求失败 / the sync request failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setBooksResult("需要口令", "warn");
+      else setBooksResult("同步请求失败: " + error.message, "bad");
     } finally {
       els.bookSync.disabled = false;
     }
@@ -811,9 +807,9 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
   // 表单拥有的键由 model.js 负责，这里只留区块类型的下拉文案。
   // model.js owns the form's keys; only the kind dropdown's wording lives here.
   var BLOCK_KINDS = [
-    ["text", "文字 / Text"],
-    ["list", "清单 / List"],
-    ["cards", "卡片 / Cards"],
+    ["text", "文字"],
+    ["list", "清单"],
+    ["cards", "卡片"],
   ];
 
   function element(tag, className, content) {
@@ -873,10 +869,10 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     if (asCard) {
       row.appendChild(
         field(
-          "状态 / Status",
+          "状态",
           textInput("item-status", item.status, {
-            placeholder: "可空 / optional",
-            label: "状态 / Status",
+            placeholder: "可空",
+            label: "状态",
             onInput: function (value) {
               item.status = value;
             },
@@ -888,19 +884,19 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       done.type = "checkbox";
       done.className = "item-done";
       done.checked = item.done === true;
-      done.setAttribute("aria-label", "完成 / Done");
+      done.setAttribute("aria-label", "完成");
       done.addEventListener("change", function () {
         item.done = done.checked;
       });
-      row.appendChild(field("完成 / Done", done));
+      row.appendChild(field("完成", done));
     }
 
     row.appendChild(
       field(
-        "文字 / Text",
+        "文字",
         textInput("item-text", item.text, {
-          placeholder: "必填 / required",
-          label: "文字 / Text",
+          placeholder: "必填",
+          label: "文字",
           onInput: function (value) {
             item.text = value;
           },
@@ -909,10 +905,10 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     );
     row.appendChild(
       field(
-        "说明 / Detail",
+        "说明",
         textInput("item-detail", item.detail, {
-          placeholder: "可空 / optional",
-          label: "说明 / Detail",
+          placeholder: "可空",
+          label: "说明",
           onInput: function (value) {
             item.detail = value;
           },
@@ -922,17 +918,17 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
     var actions = element("div", "item-actions");
     actions.appendChild(
-      moveButton("↑", "上移 / Move up", function () {
+      moveButton("↑", "上移", function () {
         moveItem(block, item, -1);
       }),
     );
     actions.appendChild(
-      moveButton("↓", "下移 / Move down", function () {
+      moveButton("↓", "下移", function () {
         moveItem(block, item, 1);
       }),
     );
     actions.appendChild(
-      button("删除 / Remove", "secondary small", function () {
+      button("删除", "secondary small", function () {
         removeItem(block, item);
       }),
     );
@@ -948,7 +944,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       wrap.appendChild(itemNode(block, item));
     });
     wrap.appendChild(
-      button("加一条 / Add row", "secondary small", function () {
+      button("加一条", "secondary small", function () {
         block.items.push(emptyItem(block.type === "cards"));
         renderBlocks();
       }),
@@ -964,7 +960,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
 
     var kind = document.createElement("select");
     kind.className = "block-kind";
-    kind.setAttribute("aria-label", "区块类型 / Block kind");
+    kind.setAttribute("aria-label", "区块类型");
     BLOCK_KINDS.forEach(function (pair) {
       var option = document.createElement("option");
       option.value = pair[0];
@@ -978,14 +974,14 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     });
 
     var head = element("div", "block-head");
-    head.appendChild(element("span", "block-no", "区块 " + (index + 1) + " / block " + (index + 1)));
-    head.appendChild(field("类型 / Kind", kind));
+    head.appendChild(element("span", "block-no", "区块 " + (index + 1)));
+    head.appendChild(field("类型", kind));
     head.appendChild(
       field(
-        "小标题 / Heading",
+        "小标题",
         textInput("block-heading", block.heading, {
-          placeholder: "可空 / optional",
-          label: "小标题 / Heading",
+          placeholder: "可空",
+          label: "小标题",
           onInput: function (value) {
             block.heading = value;
           },
@@ -993,7 +989,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       ),
     );
     head.appendChild(
-      button("删除 / Remove", "secondary small", function () {
+      button("删除", "secondary small", function () {
         removeBlock(block);
       }),
     );
@@ -1004,12 +1000,12 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       body.className = "block-body";
       body.rows = 4;
       body.value = block.body;
-      body.setAttribute("aria-label", "正文 / Body");
+      body.setAttribute("aria-label", "正文");
       body.addEventListener("input", function () {
         body.removeAttribute("data-invalid");
         block.body = body.value;
       });
-      node.appendChild(field("正文 / Body", body));
+      node.appendChild(field("正文", body));
     } else {
       node.appendChild(itemsNode(block));
     }
@@ -1023,7 +1019,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     if (draft === null) return;
     if (draft.blocks.length === 0) {
       els.blocks.appendChild(
-        element("p", "blocks-empty", "还没有区块，用下面的按钮加一个 / no blocks yet — add one below"),
+        element("p", "blocks-empty", "还没有区块，用下面的按钮加一个"),
       );
       return;
     }
@@ -1181,7 +1177,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
     });
     if (first !== null) first.focus();
     var message = problems[0].message;
-    if (problems.length > 1) message += "（共 " + problems.length + " 处 / " + problems.length + " problems）";
+    if (problems.length > 1) message += "（共 " + problems.length + " 处）";
     setEditorResult(message, "bad");
   }
 
@@ -1220,13 +1216,13 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       setEditorResult("", "");
     } catch (error) {
       if (error.message === "unauthorized") return;
-      setEditorResult("读不到看板 / the dashboard could not be read: " + error.message, "bad");
+      setEditorResult("读不到看板: " + error.message, "bad");
     }
   }
 
   async function saveDashboard() {
     if (draft === null) {
-      setEditorResult("看板还没读到 / the dashboard has not loaded yet", "bad");
+      setEditorResult("看板还没读到", "bad");
       return;
     }
     // 校验在 model.js：有错就一个字都不发，只把光标与红框放到位，等用户改完再存。
@@ -1238,7 +1234,7 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
       return;
     }
     els.save.disabled = true;
-    setEditorResult("保存中… / saving…", "");
+    setEditorResult("保存中…", "");
     try {
       var response = await api("/api/dashboard", {
         method: "PUT",
@@ -1256,16 +1252,16 @@ import { emptyBlock, emptyItem, fromJson, itemModel, toJson, validate } from "./
         // Nothing is cleared on failure: the form, the caret and the backend message all stay put.
         var message =
           payload !== null && typeof payload.message === "string" ? payload.message : "HTTP " + response.status;
-        setEditorResult("保存失败 / save failed: " + message, "bad");
+        setEditorResult("保存失败: " + message, "bad");
         focusFromCode(payload !== null ? payload.code : undefined, message);
         return;
       }
-      setEditorResult("已保存 / saved · " + clockText(Date.now()), "good");
+      setEditorResult("已保存 · " + clockText(Date.now()), "good");
       clearInvalid();
       await loadPreview();
     } catch (error) {
-      if (error.message === "unauthorized") setEditorResult("需要口令 / password required", "warn");
-      else setEditorResult("保存请求失败 / the save request failed: " + error.message, "bad");
+      if (error.message === "unauthorized") setEditorResult("需要口令", "warn");
+      else setEditorResult("保存请求失败: " + error.message, "bad");
     } finally {
       els.save.disabled = false;
     }

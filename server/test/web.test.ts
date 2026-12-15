@@ -167,7 +167,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
       stale.includes("（") && stale.includes("）") && !stale.includes(")"),
       `括号未配对 / brackets do not pair: ${stale}`,
     );
-    assert.match(stale, /） \/ no update for 40 min$/);
+    assert.match(stale, /）$/);
     // 真机那一拍的样子：设备离线但已经有健康度，原因要说「设备离线」，不是「还没有推送记录」。
     // The shape the field hit: the device is offline but health exists, so the reason must read
     // "the device is offline" rather than "no push record yet".
@@ -178,7 +178,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
       },
       at + 5 * 60 * 1000,
     );
-    assert.equal(offline, "设备已 5 分钟未更新（设备离线） / no update for 5 min");
+    assert.equal(offline, "设备已 5 分钟未更新（设备离线）");
     // 刚过阈值也要说 1 分钟，不说 0。
     // Just past the threshold the line still says one minute, never zero.
     const fresh = degraded.degradedText(
@@ -193,14 +193,14 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     // 状态条真加了 class，样式表里有那一条着色规则，且用的是现有变量。
     // The strip really takes the class, the stylesheet carries the one colour rule, on the existing var.
     assert.match(js.body, /还没有与设备同步过（服务启动后尚未确认设备状态）/);
-    // 模板片段：全角开、全角收，中间夹 degradedReason()；半角收尾不该再出现在源码里。
-    // The template fragment opens and closes in full width around degradedReason(); the half-width
-    // closer must no longer appear anywhere in the source.
+    // 模板片段：全角开、全角收，中间夹 degradedReason()；整句只有中文，不再带英文后缀。
+    // The template fragment opens and closes in full width around degradedReason(); the line is
+    // Chinese-only and no longer carries an English suffix.
     assert.match(
       js.body,
-      /分钟未更新（"[^;]*degradedReason\(device \? device\.lastOutcome : null\)[^;]*"） \/ no update for " \+/,
+      /分钟未更新（"[^;]*degradedReason\(device \? device\.lastOutcome : null\)[^;]*"）/,
     );
-    assert.doesNotMatch(js.body, /"\) \/ no update for "/);
+    assert.doesNotMatch(js.body, /no update for/);
     assert.match(js.body, /classList\.add\("degraded"\)/);
     assert.match(js.body, /classList\.remove\("degraded"\)/);
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
@@ -637,8 +637,8 @@ test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不
 
     // 没有推送记录时不拼时间后缀，既不出 1970，也不出「还没有推送记录 · —」。
     // With no push recorded no time suffix is appended: neither 1970 nor a dangling dash.
-    assert.equal(formatting.outcomeText(null, 0), "还没有推送记录 / no push yet");
-    assert.equal(formatting.outcomeText(null, null), "还没有推送记录 / no push yet");
+    assert.equal(formatting.outcomeText(null, 0), "还没有推送记录");
+    assert.equal(formatting.outcomeText(null, null), "还没有推送记录");
     assert.doesNotMatch(formatting.outcomeText(null, 0), /1970/);
 
     // 有真时间时照旧带上：只验形状，具体串随运行环境的 locale 变。
