@@ -148,6 +148,10 @@ static unsigned s_seen_seq;
 static volatile int64_t s_last_ms;
 static volatile unsigned s_page_count = 1;
 static volatile unsigned s_current_page;
+// 多页组自动翻页间隔秒；0 为不自动翻页。/ Auto-paging interval seconds for a multi-page set; 0 for none.
+static unsigned s_slideshow_s;
+// 自动翻页计时起点；0 表示下一轮重新计时。/ Auto-paging start stamp; 0 means the next tick restarts it.
+static int64_t s_slideshow_last_ms;
 static bool s_show_status = true;
 static bool s_configured;
 static bool s_service_started;
@@ -528,6 +532,8 @@ static void adopt_orientation_locked(bool land) {
     }
     s_page_count = 1;
     s_current_page = 0;
+    s_slideshow_s = 0;
+    s_slideshow_last_ms = 0;
     ESP_LOGI(TAG, "content orientation -> %s", land ? "landscape" : "portrait");
 }
 
@@ -555,6 +561,8 @@ static bool page_slots_ready(unsigned count) {
     if (s_page_count != count) {
         s_page_count = count;
         s_current_page = 0;
+        s_slideshow_s = 0;
+        s_slideshow_last_ms = 0;
     }
     return true;
 }
@@ -566,6 +574,8 @@ static void note_page_locked(unsigned count, unsigned index) {
     if (count == 1) {
         s_page_count = 1;
         s_current_page = 0;
+        s_slideshow_s = 0;
+        s_slideshow_last_ms = 0;
         ++s_frame_seq;
         return;
     }
@@ -578,6 +588,8 @@ static bool canvas_turn_page(int delta) {
     int next = (int)s_current_page + delta;
     if (next < 0 || next >= (int)s_page_count) return false;
     s_current_page = (unsigned)next;
+    // 手动翻页重置计时。/ A manual page turn resets the timer.
+    s_slideshow_last_ms = 0;
     s_board_active = false;
     s_board_day = -1;
     return true;
@@ -627,6 +639,10 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
         s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
         adopt_clock_locked(frame->clock, land);
         note_page_locked(page_count, page_index);
+        // 单页忽略间隔；收帧一律重置计时。
+        // A single page ignores the interval; any frame arrival resets the timer.
+        s_slideshow_s = page_count > 1 ? frame->slideshow_s : 0;
+        s_slideshow_last_ms = 0;
         if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
         s_board_active = false;
         s_board_day = -1;
@@ -676,6 +692,10 @@ static read_pico_canvas_sink_result_t canvas_sink(const read_pico_canvas_frame_t
     s_last_ms = (esp_timer_get_time() - started + 500) / 1000;
     adopt_clock_locked(frame->clock, land);
     note_page_locked(page_count, page_index);
+    // 单页忽略间隔；收帧一律重置计时。
+    // A single page ignores the interval; any frame arrival resets the timer.
+    s_slideshow_s = page_count > 1 ? frame->slideshow_s : 0;
+    s_slideshow_last_ms = 0;
     if (frame->persist) persist_frame(page_index, land ? frame->clock : NULL);
     s_board_active = false;
     s_board_day = -1;
@@ -1407,6 +1427,8 @@ static app_redraw_t status_action(app_ctx_t* ctx, int id, uint16_t x, uint16_t y
         }
         s_page_count = 1;
         s_current_page = 0;
+        s_slideshow_s = 0;
+        s_slideshow_last_ms = 0;
         s_frame_seq = s_seen_seq = 1;
         s_frame_land = s_land;
         s_last_ms = 0;
@@ -2121,6 +2143,8 @@ static void canvas_enter(app_ctx_t* ctx) {
 
     s_page_count = 1;
     s_current_page = 0;
+    s_slideshow_s = 0;
+    s_slideshow_last_ms = 0;
     s_frame_seq = s_seen_seq = 0;
     s_last_ms = 0;
     s_show_status = true;
@@ -2241,6 +2265,8 @@ static void canvas_exit(app_ctx_t* ctx) {
     s_scratch = NULL;
     s_page_count = 1;
     s_current_page = 0;
+    s_slideshow_s = 0;
+    s_slideshow_last_ms = 0;
     s_frame_seq = s_seen_seq = 0;
     s_show_status = true;
     s_has_saved_frame = false;
@@ -2611,6 +2637,34 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
         }
     }
 
+    // 自动翻页：画面可见且非状态视图、非听书模式下按间隔循环翻页。
+    // Auto paging: rotate pages at the interval while the image is visible and neither status nor listen is on.
+    const bool slideshow_visible = s_screen == SCREEN_MODE_CANVAS && s_view == CANVAS_STATUS &&
+        !s_show_status && s_frame_seq && s_page_count > 1 && s_slideshow_s > 0 && s_frame_land == s_land;
+    if (!slideshow_visible) {
+        // 状态视图 / 听书 / 离页：暂停并重新计时。
+        // Status view / listen / page exit: pause and restart the timer.
+        s_slideshow_last_ms = 0;
+    } else if (s_slideshow_last_ms == 0) {
+        s_slideshow_last_ms = ctx->now_ms;
+    } else if (ctx->now_ms - s_slideshow_last_ms >= (int64_t)s_slideshow_s * 1000) {
+        // 与上屏分支同一套插电限频判定，不绕过。
+        // Same mains rate limit as the present branch; never bypassed.
+        const pmu_snapshot_t* pmu = read_pico_pmu_get();
+        const bool on_mains = pmu != NULL && (pmu->flags & PMU_STATUS_CHARGE_PIN_HIGH) != 0;
+        if (charge_present_due(on_mains, ctx->now_ms, s_last_present_ms)) {
+            s_slideshow_last_ms = ctx->now_ms;
+            s_last_present_ms = ctx->now_ms;
+            s_current_page = (s_current_page + 1) % s_page_count;
+            s_board_active = false;
+            s_board_day = -1;
+            ESP_LOGI(TAG, "slideshow page %u/%u", s_current_page + 1, s_page_count);
+            return APP_REDRAW_FULL;
+        }
+        // 插电限频未到：不动计时，下一轮再试。
+        // Mains rate limit not reached: keep the timer and retry next tick.
+    }
+
     // 新章节排好版后自动切到听书；失败时保留上一章继续显示当前模式。
     // A laid-out chapter switches to listen; on failure the previous chapter stays on the current mode.
     if (s_pending_ready) {
@@ -2869,6 +2923,8 @@ static bool render_clock_board_page(void) {
     s_frame_land = true;
     s_page_count = 1;
     s_current_page = 0;
+    s_slideshow_s = 0;
+    s_slideshow_last_ms = 0;
     s_frame_seq++;
     s_show_status = false;
     s_board_active = true;

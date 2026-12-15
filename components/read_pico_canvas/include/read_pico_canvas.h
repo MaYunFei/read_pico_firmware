@@ -96,6 +96,7 @@ typedef struct {
     bool landscape;                ///< 由帧尺寸推出的朝向 / Orientation implied by the frame size
     unsigned page_index;           ///< 0 基页索引；单页为 0 / Zero-based page index; 0 for a single page
     unsigned page_count;           ///< 本组页数；1 为单页 / Pages in this set; 1 for a single page
+    unsigned slideshow_s;          ///< 自动翻页间隔秒；0 为不自动翻页 / Auto-paging interval seconds; 0 for no auto paging
     /// 设备端时钟；NULL 表示这一帧没有时钟头，按旧路径整帧刷新。
     /// Device-side clock; NULL means the frame had no clock header and refreshes as a whole.
     const read_pico_canvas_clock_t* clock;

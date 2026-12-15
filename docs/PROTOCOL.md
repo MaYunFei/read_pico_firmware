@@ -80,6 +80,7 @@ Content-Length: <字节数 / bytes>
 X-Canvas-Persist: 1        （可选 / optional）
 X-Canvas-Pages: <1–8>      （可选 / optional, 本组页数 / pages in this set）
 X-Canvas-Page: <1–8>       （可选 / optional, 1 基页码 / 1-based page number）
+X-Canvas-Slideshow: <1–86400> （可选 / optional, 多页自动翻页间隔秒 / auto-paging interval in seconds）
 X-Canvas-Client: <可选 / optional, 客户端标识 / client id>
 
 <正文 / body>
@@ -137,6 +138,7 @@ X-Canvas-Page: 2          （第 2 页 / the second page, 1 基 / 1-based）
 | 单页 / Single page | 两个头都不带，语义与 M3 完全相同 / omit both headers for exactly the M3 semantics |
 | 多页与旧固件 / Multi-page on old firmware | 旧固件忽略未知头，把每一页当单页显示；不会报错 / old firmware ignores unknown headers and shows each frame as a single page; it does not fail |
 | 刷新 / Refresh | 每页仍按单页语义刷一次；整组结束时画面停在发送的最后一页（配套端按 1→N 顺序发送）/ each page refreshes once as a single frame; the set ends on the last page sent (companions send 1→N in order) |
+| 自动翻页 / Auto paging | `X-Canvas-Slideshow` 取 1–86400 秒；非法值返回 `422`；单页或不带时忽略 / 1–86400 seconds; an invalid value returns `422`; ignored on a single page or when absent |
 
 设备在 PSRAM 中按页缓存整组，最多 8 页（每页 4bpp 约 416 KiB）。页数变化会重新分配缓存；同一组内只重绘当前页，避免每收一页都整屏刷新。
 The device caches the whole set page by page in PSRAM, up to 8 pages (about 416 KiB per 4bpp page). A change in page count reallocates the cache; within one set only the current page is redrawn, so receiving a page does not refresh the screen every time.
@@ -154,6 +156,20 @@ The device caches the whole set page by page in PSRAM, up to 8 pages (about 416 
 
 单页组下左右滑动与 KEY1/KEY3 不翻页。状态视图底部提示当前页，例如 `第 2/3 页 · 左右滑动或 KEY1/KEY3 翻页。`
 With a single page, swipes and KEY1/KEY3 do not page. The status view shows the position, e.g. `第 2/3 页 · 左右滑动或 KEY1/KEY3 翻页。`
+
+### 自动翻页 / Auto paging
+
+多页组带 `X-Canvas-Slideshow: <秒>`（1–86400）时，设备在画面可见且非状态视图、非听书模式下，每隔该秒数自动翻到下一页并循环（末页之后回第 1 页），每次翻页整屏刷新一次。
+When a multi-page set carries `X-Canvas-Slideshow: <seconds>` (1–86400), the device advances to the next page every that many seconds while the image is visible and neither the status view nor listen mode is active, wrapping from the last page back to the first; every page turn is a full-screen refresh.
+
+| 事件 / Event | 计时行为 / Timer behaviour |
+| --- | --- |
+| 手动滑屏或 KEY1/KEY3 翻页 / manual swipe or KEY1/KEY3 page turn | 重置计时 / resets the timer |
+| 新帧到达（含同组其他页）/ new frame arrival (any page of the set) | 重置计时 / resets the timer |
+| 切到状态视图、听书模式或离页 / status view, listen mode or page exit | 暂停；回到画面后重新计时 / pauses and restarts on return |
+| 页数/朝向变化或恢复保存帧 / page count or orientation change, or restoring a saved frame | 清除本组间隔 / clears the interval |
+| 不带该头或单页 / header absent or single page | 不自动翻页 / no auto paging |
+| 旧固件 / old firmware | 忽略未知头，按单页语义显示 / ignores the unknown header and shows each frame as a single page |
 
 ### 设备端时钟 / Device-side clock
 
@@ -234,7 +250,7 @@ companion's `--font <TTF>` — and the app's bundled copy — must be the same f
 | `411` | 缺少 Content-Length / missing Content-Length |
 | `413` | 超过 2 MiB / body too large |
 | `415` | 不是支持的图片类型 / unsupported media type |
-| `422` | 尺寸不对、1bpp 长度不对、解码失败、页头或 `X-Canvas-Clock` 不合法 / wrong size, wrong 1bpp length, decode failure or invalid page / clock headers |
+| `422` | 尺寸不对、1bpp 长度不对、解码失败、页头、`X-Canvas-Clock` 或 `X-Canvas-Slideshow` 不合法 / wrong size, wrong 1bpp length, decode failure or invalid page / clock / slideshow headers |
 | `503` | 画布页未就绪 / canvas sink not ready |
 
 成功响应示例 / Example success response:
@@ -461,8 +477,8 @@ readpico-canvas schedule install --host 192.168.1.50 --spec board.json --yes --l
 
 - 响应带 `X-Canvas-Protocol: 1`；客户端应忽略未知头。
   Responses carry `X-Canvas-Protocol: 1`; clients ignore unknown headers.
-- 新增端点、内容类型或请求头属于兼容变更；改变既有语义需要提升版本号。M3 新增 1bpp 内容类型、`X-Canvas-Persist` 和设备端缩放，PNG 仍按原语义工作。M4.6 新增可选的 `X-Canvas-Pages` / `X-Canvas-Page` 与 `/state` 的 `page_count` / `page_index`；不带页头的请求与 M3 完全相同，版本号仍为 1。
-  New endpoints, content types or headers are compatible additions; changing existing semantics bumps the version. M3 adds the 1bpp content type, `X-Canvas-Persist` and device-side scaling while PNG keeps its original meaning. M4.6 adds the optional `X-Canvas-Pages` / `X-Canvas-Page` headers and `page_count` / `page_index` in `/state`; requests without page headers behave exactly as in M3, and the version stays 1.
+- 新增端点、内容类型或请求头属于兼容变更；改变既有语义需要提升版本号。M3 新增 1bpp 内容类型、`X-Canvas-Persist` 和设备端缩放，PNG 仍按原语义工作。M4.6 新增可选的 `X-Canvas-Pages` / `X-Canvas-Page` 与 `/state` 的 `page_count` / `page_index`；不带页头的请求与 M3 完全相同，版本号仍为 1。M33 新增可选 `X-Canvas-Slideshow`（多页自动翻页间隔秒），不带时行为不变。
+  New endpoints, content types or headers are compatible additions; changing existing semantics bumps the version. M3 adds the 1bpp content type, `X-Canvas-Persist` and device-side scaling while PNG keeps its original meaning. M4.6 adds the optional `X-Canvas-Pages` / `X-Canvas-Page` headers and `page_count` / `page_index` in `/state`; requests without page headers behave exactly as in M3, and the version stays 1. M33 adds the optional `X-Canvas-Slideshow` header (auto-paging interval in seconds); without it nothing changes.
 - M5 新增听书页与 listen v1：`POST /listen/chapter`、WebSocket `/listen`、`/state` 的 `listen` 对象；画布端点与语义不变，版本号仍为 1，见第 7 节。WebSocket 增量帧仍在计划中。
   M5 adds the Listen page and listen v1: `POST /listen/chapter`, the `/listen` WebSocket and the `listen` object in `/state`; canvas endpoints and semantics are unchanged and the version stays 1 (see section 7). WebSocket incremental frames remain planned.
 - M10 在 WS `/listen` 新增 `layout` 下行消息与 `listen` 对象的 `font_px` / `line_spacing` / `layout_seq`；旧客户端不发该消息时行为完全不变，版本号仍为 1。

@@ -552,7 +552,10 @@ static esp_err_t image_handler(httpd_req_t* req) {
     unsigned page_number = 1;
     bool has_pages = false;
     bool has_page = false;
-    if (!read_uint_header(req, "X-Canvas-Pages", 1, READ_PICO_CANVAS_MAX_PAGES,
+    unsigned slideshow_s = 0;
+    bool has_slideshow = false;
+    if (!read_uint_header(req, "X-Canvas-Slideshow", 1, 86400, &slideshow_s, &has_slideshow) ||
+        !read_uint_header(req, "X-Canvas-Pages", 1, READ_PICO_CANVAS_MAX_PAGES,
                           &page_count, &has_pages) ||
         !read_uint_header(req, "X-Canvas-Page", 1, READ_PICO_CANVAS_MAX_PAGES,
                           &page_number, &has_page)) {
@@ -608,6 +611,7 @@ static esp_err_t image_handler(httpd_req_t* req) {
         .landscape = orient == FRAME_ORIENT_UNKNOWN ? page_land : orient == FRAME_ORIENT_LANDSCAPE,
         .page_index = page_number - 1,
         .page_count = page_count,
+        .slideshow_s = slideshow_s,
         .clock = has_clock ? &clock : NULL,
     };
     read_pico_canvas_sink_result_t result = s_cfg.sink(&frame, s_cfg.sink_ctx);
