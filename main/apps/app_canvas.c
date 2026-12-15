@@ -2625,6 +2625,20 @@ static uint32_t clock_now_unix(void) {
     return s_clock.base_unix + (uint32_t)(elapsed_ms > 0 ? elapsed_ms / 1000 : 0);
 }
 
+// 把当前走时写回 PMU RTC，供断电后继续走时；写失败只记录，不改走时基准。
+// Write the running time back to the PMU RTC so it survives power loss; a write failure
+// only logs and never touches the time base.
+static void clock_refresh_rtc(void) {
+    // 先读一次，让随后写入的漂移日志拿到真实差值；读失败忽略，不影响写入。
+    // Read once so the following write's drift log gets the real delta; a read failure is ignored.
+    uint32_t rtc = 0;
+    bool rtc_synced = false;
+    (void)pmu_wall_clock(&rtc, &rtc_synced);
+    if (pmu_wall_clock_set(clock_now_unix()) != ESP_OK) {
+        ESP_LOGW(TAG, "clock rtc refresh failed");
+    }
+}
+
 // 读一次 PMU 墙上时间当基准；allow_sync 时用本帧的客户端 UTC 校准 RTC。
 // 校准过之后 RTC 自己走，配套端退出也不影响。
 // Read the PMU wall clock once as the base; with allow_sync the frame's client UTC calibrates
@@ -2892,7 +2906,7 @@ static app_redraw_t clock_tick(app_ctx_t* ctx) {
     s_clock.last_minute = minute;
     s_clock.last_day = day;
     s_clock.settle = day_changed || (minute % CLOCK_SETTLE_MINUTES) == 0;
-    if (s_clock.settle) clock_read_base(false);
+    if (s_clock.settle) clock_refresh_rtc();
 
     // 先按最新状态重画整帧，只把矩形推上屏；其它像素保持不变。
     // Repaint the whole frame with the latest state and push only the rectangle.
