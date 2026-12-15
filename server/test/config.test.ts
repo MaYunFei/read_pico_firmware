@@ -334,11 +334,29 @@ test("push.source 不是 clock / image → ConfigError push.source", () => {
   }
 });
 
-test("source=image 但 image 空串或缺失 → ConfigError push.image", () => {
-  for (const image of ["", "   ", undefined]) {
+test("source=image 且 image 缺失 / null / 空串 → 通过，原值保留", () => {
+  const cases: { input: string | undefined | null; expected: string | null }[] = [
+    { input: undefined, expected: null },
+    { input: null, expected: null },
+    { input: "", expected: "" },
+    { input: "   ", expected: "   " },
+  ];
+  for (const { input, expected } of cases) {
     const raw = {
       device: { host: "127.0.0.1", port: 80 },
-      push: { intervalMs: 300000, persist: false, source: "image", image },
+      push: { intervalMs: 300000, persist: false, source: "image", image: input },
+    };
+    const config = parseConfig(raw);
+    assert.equal(config.push.source, "image");
+    assert.equal(config.push.image, expected);
+  }
+});
+
+test("image 不是 string / null → ConfigError push.image", () => {
+  for (const image of [1, true, {}, []]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, source: "clock", image },
     };
     assert.throws(
       () => parseConfig(raw),

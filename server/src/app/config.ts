@@ -12,10 +12,13 @@
  * 冻结：旧盘顶层多出的 dashboard 段读取时整体忽略、不报错；旧值 push.source=dashboard 归一成
  * clock（竖版看板已下线），所以存量配置无需手工迁移。push.slideshowSeconds 缺省 300（0 关闭，
  * 或 60..86400 的整数），push.order 缺省 sequential（只允许 sequential / shuffle）。
+ * source=image 时 push.image 可为 null 或空串（照片池轮播，不预选）。
  * Frozen: A legacy top-level dashboard section is ignored on read without error; a legacy
  * push.source=dashboard normalizes to clock (the portrait board is retired), so stored configs
  * need no manual migration. push.slideshowSeconds defaults to 300 (0 off, or an integer in
  * 60..86400); push.order defaults to sequential (only sequential / shuffle are allowed).
+ * With source=image, push.image may be null or an empty string (photo-pool slideshow, no
+ * pre-selection).
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -49,8 +52,9 @@ export interface AppConfig {
     persist: boolean;
     /// 内容源：照片或横版时钟看板。/ What to push: a photo or the clock board.
     source: "clock" | "image";
-    /// `source` 为 image 时要读的文件名，相对 `data/images/`；否则 null。
-    /// The file to read when `source` is image, relative to `data/images/`; null otherwise.
+    /// `source` 为 image 时可选的文件名，相对 `data/images/`；null 表示照片池轮播不预选。
+    /// Optional file name when `source` is image, relative to `data/images/`; null means
+    /// the photo-pool slideshow runs without a pre-selected photo.
     image: string | null;
     /// 组内自动翻页间隔秒；0 关闭，否则 60..86400 的整数。
     /// Seconds between automatic paging in a group; 0 turns it off, otherwise an integer in 60..86400.
@@ -138,12 +142,13 @@ function parseDevice(raw: unknown): AppConfig["device"] {
 
 // push 段：intervalMs 不足 60 s 或不是整数就报错，persist 缺省 false，
 // source 缺省 clock（旧值 dashboard 归一成 clock），image 缺省 null；
-// source 为 image 时 image 必须是非空字符串；slideshowSeconds 缺省 300（0 或 60..86400 的整数），
-// order 缺省 sequential（只允许 sequential / shuffle）。
+// source 为 image 时 image 可为 null 或空串（照片池轮播，不预选）；slideshowSeconds 缺省 300
+// （0 或 60..86400 的整数），order 缺省 sequential（只允许 sequential / shuffle）。
 // The push section: a non-integer or sub-60 s intervalMs is an error, persist defaults to false,
 // source to clock (a legacy dashboard normalizes to clock) and image to null;
-// with source image the image must be a non-empty string; slideshowSeconds defaults to 300
-// (0 or an integer in 60..86400) and order to sequential (only sequential / shuffle).
+// with source image the image may be null or an empty string (photo-pool slideshow, no
+// pre-selection); slideshowSeconds defaults to 300 (0 or an integer in 60..86400) and order to
+// sequential (only sequential / shuffle).
 function parsePush(raw: unknown): AppConfig["push"] {
   if (raw === undefined) {
     return {
@@ -172,9 +177,6 @@ function parsePush(raw: unknown): AppConfig["push"] {
   const image = raw.image === undefined ? null : raw.image;
   if (image !== null && typeof image !== "string") {
     throw new ConfigError("push.image", "push.image must be a string or null");
-  }
-  if (source === "image" && (image === null || image.trim() === "")) {
-    throw new ConfigError("push.image", "push.image must name a file when push.source is image");
   }
   const slideshowSeconds = raw.slideshowSeconds === undefined ? DEFAULT_SLIDESHOW_SECONDS : raw.slideshowSeconds;
   if (
