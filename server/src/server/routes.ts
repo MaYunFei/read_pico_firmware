@@ -42,7 +42,7 @@ import { applyOutcome, createScheduler, isDegraded } from "../app/scheduler.js";
 import type { PushHealth, RunOutcome, Scheduler } from "../app/scheduler.js";
 import { planFromSnapshot } from "../app/taskplan.js";
 import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
-import { pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
+import { pushClock, pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
 import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
@@ -293,6 +293,10 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       // now 一路传到底：调度器的到点判定与 client 的限频用同一个表。
       // now goes all the way down so the due check and the client's rate limit share one clock.
       push: (target, pages, opts) => pushPages(target, pages, { ...opts, now: deps.now }),
+      // source 为 clock 时调度器组装 JSON 快照，走 `POST /clock`；now 同样一路传到底。
+      // With source clock the scheduler assembles the JSON snapshot and posts it to `/clock`; now
+      // goes down the same way.
+      pushClock: (target, payload, opts) => pushClock(target, payload, { ...opts, now: deps.now }),
       // source 为 image 时调度器自己读图、换算、编 PNG；注进去的这一步只管从盘上取字节。
       // With source image the scheduler reads, converts and encodes; the injected step only takes
       // the bytes off the disk.

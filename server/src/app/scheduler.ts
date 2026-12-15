@@ -27,9 +27,6 @@ import type {
 } from "../device/client.js";
 import type { DashboardDocument } from "../render/document.js";
 import {
-  CLOCK_BOARD,
-  clockBoardRect,
-  paintClockBoard,
   todayPlan,
   type ClockWeather,
 } from "../render/clock.js";
@@ -46,6 +43,9 @@ import type { TaskSnapshot } from "./tasks.js";
 const DEFAULT_TICK_MS = 15000;
 /// 时钟看板的时区，与 weather.ts 一致。/ The clock board's time zone, the same as weather.ts.
 const CLOCK_TZ = "Asia/Shanghai";
+/// 单次快照下发的任务条数上限，与设备 `CLOCK_PAYLOAD_MAX_TASKS` 一致。
+/// How many task rows one snapshot carries, equal to the device's `CLOCK_PAYLOAD_MAX_TASKS`.
+const CLOCK_PAYLOAD_MAX_TASKS = 12;
 
 // 东八区的日历日：农历与节日按日算，跨时区时不能拿 UTC 的日子。
 // The UTC+8 calendar day: the lunar line is per day, so UTC's day would be wrong.
@@ -152,6 +152,13 @@ export interface RunDeps {
     pages: readonly (Uint8Array | PushFrame)[],
     opts?: PushOptions,
   ) => Promise<PushResult>;
+  /// 注入 pushClock，测试里换成假的；source === "clock" 时必须接线。
+  /// Injected pushClock, a fake in tests; must be wired when source is clock.
+  pushClock?: (
+    target: DeviceTarget,
+    payload: string,
+    opts?: { minIntervalMs?: number; now?: () => number },
+  ) => Promise<PushResult>;
   /// source === "image" 时用来读图；测试注入假的。/ Reads the image when source is image; a fake in tests.
   loadImage?: (name: string) => Promise<Uint8Array>;
   /// 取天气；返回 null 表示这次没有。抛错由调度器吞掉当 null。
@@ -187,31 +194,24 @@ function skipped(): RunOutcome {
   return { status: "skipped", reason: "too_soon" };
 }
 
-// 一组帧的内容指纹：先把头部内容拼进去（没有就是空串，不增一个字节，其余来源的指纹与以前逐位相同），
-// 再把每页字节依次拼进同一个 sha1。时钟头里的几何量与字体名进不了帧，只能靠这里让指纹跟着变。
-// The content fingerprint of a set: the header content first (empty when there is none, which adds
-// no byte and leaves every other source's fingerprint bit-identical), then every page's bytes fed
-// into one sha1 in order. The clock header's geometry and font name never enter a frame, so only
-// this makes the fingerprint follow them.
-function fingerprintOf(pages: readonly Uint8Array[], header?: string): string {
+// 一组帧的内容指纹：把每页字节依次拼进同一个 sha1。
+// The content fingerprint of a set: every page's bytes fed into one sha1 in order.
+function fingerprintOf(pages: readonly Uint8Array[]): string {
   const hash = createHash("sha1");
-  hash.update(header ?? "");
   for (const page of pages) hash.update(page);
   return hash.digest("hex");
 }
 
-// 这一拍准备好的东西：帧、可选的时钟头与内容指纹。
-// What one tick prepared: the frames, an optional clock header and the content fingerprint.
+// 这一拍准备好的东西：帧或时钟快照与内容指纹。
+// What one tick prepared: the frames or the clock snapshot, and the content fingerprint.
 interface Prepared {
   pages: PushFrame[];
-  /// 只有时钟源有：`x,y,w,h,time_px,date_px,date_gap,utc[,font]`。
-  /// Only the clock source has it: `x,y,w,h,time_px,date_px,date_gap,utc[,font]`.
-  clock?: string;
-  /// 内容指纹（时钟头的几何量与字体名 + 出帧字节的 sha1）：不含时间，因为时间已不画进帧，
-  /// 头部里的 utc 秒也不进指纹。
-  /// The content fingerprint (the clock header's geometry and font name plus the frame bytes' sha1):
-  /// the time is not in it, because the time is no longer painted into the frame, and neither is
-  /// the header's utc second.
+  /// 只有时钟源有：`POST /clock` 的 JSON 快照正文。
+  /// Only the clock source has it: the JSON snapshot body for `POST /clock`.
+  clockPayload?: string;
+  /// 内容指纹：帧字节的 sha1（时钟源：快照去掉 utc 后的 JSON 的 sha1），不含时间。
+  /// The content fingerprint: the frame bytes' sha1 (clock source: the snapshot JSON without utc),
+  /// with no time in it.
   fingerprint: string;
 }
 
@@ -241,13 +241,11 @@ async function imagePage(deps: RunDeps): Promise<Prepared> {
   };
 }
 
-// source 是 clock 时的一页：取天气（可缺）→ 定名言 → 算今日计划 → 画横版帧 → 编 PNG。
-// 时间与日期不画进帧（矩形留白），改为下发 X-Canvas-Clock，由设备自走时；天气抛错当没有
-// weather，不算失败。
-// One page when source is clock: optional weather, then the quote, today's plan, the landscape
-// frame and its PNG. The time and date are not painted (the rectangle stays blank); they go down
-// as X-Canvas-Clock for the device to run itself. A throwing weather fetch counts as no weather
-// rather than a failure.
+// source 是 clock 时的一份快照：取天气（可缺）→ 定名言 → 算今日计划 → 组装 JSON。
+// 时间与日期不进快照正文之外；天气抛错当没有 weather，不算失败。
+// One snapshot when source is clock: optional weather, then the quote, today's plan and the JSON
+// body. Time and date live outside the snapshot body besides utc; a throwing weather fetch counts
+// as no weather rather than a failure.
 async function clockPage(deps: RunDeps): Promise<Prepared> {
   const now = (deps.now ?? Date.now)();
   let weather: ClockWeather | null = null;
@@ -277,50 +275,54 @@ async function clockPage(deps: RunDeps): Promise<Prepared> {
     snapshot === null
       ? todayPlan(deps.config.dashboard.blocks, now, CLOCK_TZ)
       : planFromSnapshot(snapshot, now, CLOCK_TZ);
-  // 时间与日期留给设备自己画：帧里那块矩形留白，七个几何量加 utc 走 X-Canvas-Clock。
-  // 配置了 clock.deviceFont 就在后面追加第九段字体名，没配就不发，设备用当前阅读字体。
-  // The time and date are left to the device: the rect stays blank in the frame and its seven
-  // geometry numbers plus the utc travel in X-Canvas-Clock. A configured clock.deviceFont appends
-  // the font name as a ninth segment; without one nothing is appended and the device keeps using
-  // the reading font it already has.
-  // 农历行按东八区的那一天算；它变了帧字节就变，指纹门控因此在跨日那一拍自然推送。
-  // The lunar line follows the UTC+8 day; when it changes the frame bytes change, so the fingerprint
-  // gate pushes on the day boundary on its own.
+  // 农历行按东八区的那一天算；它变了快照内容就变，指纹门控因此在跨日那一拍自然推送。
+  // The lunar line follows the UTC+8 day; when it changes the snapshot content changes, so the
+  // fingerprint gate pushes on the day boundary on its own.
   const today = clockDay(now);
   const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-  const input = { now, timezone: CLOCK_TZ, weather, quote, plan, paintClock: false, almanac };
-  const rect = clockBoardRect(input);
-  const clockFields: (string | number)[] = [
-    rect.x,
-    rect.y,
-    rect.width,
-    rect.height,
-    rect.timePx,
-    rect.datePx,
-    rect.dateGap,
-    Math.floor(now / 1000),
-  ];
-  if (deps.config.clock.deviceFont !== null) clockFields.push(deps.config.clock.deviceFont);
-  const clock = clockFields.join(",");
-  // 指纹只吃内容（七段几何量 + 可选字体名），不吃第 8 段的 utc 秒：那一秒每拍都变，喂进去
-  // 门控就每拍必推，设备每 15 s 刷一次整屏。字体名只出现在头部，不喂它改了配置指纹不变。
-  // The fingerprint takes the content (the seven geometry numbers plus the optional font name) and
-  // not segment 8's utc second: it moves every tick, so hashing it would push every tick and refresh
-  // the whole screen every 15 s. The font name lives only in the header, so hashing it is what makes
-  // a config change show up on the device.
-  const utcAt = 7;
-  const clockContent = clockFields.filter((_, at) => at !== utcAt).join(",");
-  const frame = paintClockBoard(input);
-  // 横版与竖版的像素总数相同（1216×684 == 684×1216），宽高写错不会抛错，只会编出一张花屏。
-  // Landscape and portrait share the same pixel count, so a wrong size here never throws.
-  const png = await frameToPng(frame, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
+  // 农历段单独出一个字段，其余段（节日、节气、倒数）用「 · 」连成节日字段。
+  // The lunar segment gets its own field; the rest (festivals, terms, countdowns) join into the
+  // festival field with " · ".
+  const lunar = almanac[0]?.text ?? "";
+  const festival = almanac
+    .slice(1)
+    .map((segment) => segment.text)
+    .join(" · ");
+  const payload = {
+    v: 1,
+    utc: Math.floor(now / 1000),
+    lunar,
+    festival,
+    weather:
+      weather === null
+        ? null
+        : {
+            symbol: weather.symbol,
+            temp: weather.temperature,
+            low: weather.low,
+            high: weather.high,
+            summary: weather.code,
+            place: weather.place,
+          },
+    quote: quote === null ? null : { text: quote.text, author: quote.author ?? "" },
+    tasks: {
+      total: plan.shown.length + plan.remaining,
+      items: plan.shown.slice(0, CLOCK_PAYLOAD_MAX_TASKS).map((task) => ({
+        text: task.text,
+        due: task.due,
+        done: task.done,
+      })),
+    },
+  };
+  // 指纹吃去掉 utc 后的整份内容：utc 每拍都走，喂进去门控就每拍必推，设备每 15 s 重画一次。
+  // The fingerprint takes the whole content without utc: utc moves every tick, so hashing it would
+  // push every tick and repaint the screen every 15 s.
+  const { utc: _utc, ...content } = payload;
+  const fingerprint = createHash("sha1").update(JSON.stringify(content)).digest("hex");
   return {
-    pages: [{ bytes: new Uint8Array(png), contentType: "image/png" }],
-    clock,
-    // 时钟头的内容也进指纹：字体名只出现在这里，不喂它就改了配置指纹不变、设备不换字体。
-    // The clock header's content joins the fingerprint: the font name lives only here, and without
-    // it a config change leaves the fingerprint alone and the device keeps the old font.
-    fingerprint: fingerprintOf([frame], clockContent),
+    pages: [],
+    clockPayload: JSON.stringify(payload),
+    fingerprint,
   };
 }
 
@@ -365,23 +367,38 @@ export async function runOnce(deps: RunDeps, gate: PushGate = newPushGate()): Pr
       }
     }
     if (probed !== null && !probed.ok) return { status: "skipped", reason: "unreachable" };
-    if (probed === null || probed.frames !== 0) return { status: "skipped", reason: "unchanged" };
+    // 设备刚重启：帧数与时钟快照数都为 0（缺字段按 0）才补推，任一种有就认为屏上有内容。
+    // A freshly rebooted device has neither frames nor clock snapshots (a missing field counts as
+    // 0); either kind present means the screen has content.
+    const restored = probed === null ? 0 : (probed.frames ?? 0) + (probed.clockFrames ?? 0);
+    if (probed === null || restored > 0) return { status: "skipped", reason: "unchanged" };
   }
 
+  const target = { host: deps.config.device.host, port: deps.config.device.port };
+  const isClock = prepared.clockPayload !== undefined;
   let result: PushResult;
   try {
-    result = await deps.push(
-      { host: deps.config.device.host, port: deps.config.device.port },
-      prepared.pages,
-      {
+    if (prepared.clockPayload !== undefined) {
+      if (deps.pushClock === undefined) {
+        return {
+          status: "render_failed",
+          message:
+            "push.source 是 clock，但 pushClock 未接线 / push.source is clock but pushClock is not wired",
+        };
+      }
+      result = await deps.pushClock(target, prepared.clockPayload, {
+        minIntervalMs: deps.config.push.intervalMs,
+        now: deps.now ?? Date.now,
+      });
+    } else {
+      result = await deps.push(target, prepared.pages, {
         minIntervalMs: deps.config.push.intervalMs,
         persist: deps.config.push.persist,
-        clock: prepared.clock,
-      },
-    );
+      });
+    }
   } catch (error) {
-    // pushPages 本身不抛；注入的实现抛了也折成失败，不让异常漏给定时器。
-    // pushPages does not throw; a throwing injection still becomes a failure instead of an escaping exception.
+    // push 实现本身不抛；注入的实现抛了也折成失败，不让异常漏给定时器。
+    // The push implementations do not throw; a throwing injection still becomes a failure instead of an escaping exception.
     return { status: "push_failed", reason: "threw", message: describe(error) };
   }
 
@@ -390,7 +407,8 @@ export async function runOnce(deps: RunDeps, gate: PushGate = newPushGate()): Pr
     // Only a success is recorded: a failure keeps the gate so the next tick retries the same content.
     gate.fingerprint = prepared.fingerprint;
     gate.pushedAt = now;
-    return { status: "pushed", pages: result.pages };
+    // 时钟快照一次只发一份，成功统一记 1 页。/ A clock snapshot goes out as one body, so a success reports one page.
+    return { status: "pushed", pages: isClock ? 1 : result.pages };
   }
   const reason = result.reason;
   if ((RETRYABLE as readonly string[]).includes(reason)) {

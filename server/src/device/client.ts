@@ -41,6 +41,9 @@ const MAX_PAGES = 8;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 /// PNG 帧的字节上限 2 MiB，与 docs/PROTOCOL.md 的正文上限一致。/ PNG byte cap of 2 MiB, the body limit in docs/PROTOCOL.md.
 const MAX_PNG_BYTES = 2 * 1024 * 1024;
+/// 时钟快照被拒时，抄进 message 的响应正文上限（字符）。
+/// How many characters of a rejected clock snapshot's response text go into the message.
+const CLOCK_REJECT_MAX_CHARS = 200;
 
 /// 一页的帧：字节加它自己的 Content-Type。/ One page's frame: bytes plus its own Content-Type.
 export interface PushFrame {
@@ -85,6 +88,8 @@ export type StateRead =
       chargeState: string;
       /// 成功接收的帧数。/ Accepted frames.
       frames: number;
+      /// 成功接收的时钟快照数。/ Accepted clock snapshots.
+      clockFrames: number;
     }
   | { ok: false; reason: "unreachable" };
 
@@ -160,6 +165,15 @@ export async function readState(
     onUsb: state.on_usb === true,
     chargeState: typeof state.charge_state === "string" ? state.charge_state : "",
     frames: typeof state.frames === "number" && Number.isFinite(state.frames) ? state.frames : 0,
+    // 旧固件没有 `clock_frames`；缺字段、非数字与负数都按 0，与「没收到过快照」同义。
+    // Older firmware omits `clock_frames`; a missing, non-numeric or negative value counts as 0,
+    // the same as "no snapshot accepted".
+    clockFrames:
+      typeof state.clock_frames === "number" &&
+      Number.isFinite(state.clock_frames) &&
+      state.clock_frames >= 0
+        ? state.clock_frames
+        : 0,
   };
 }
 
@@ -412,4 +426,84 @@ export async function pushPages(
 
   lastSuccessAt = now();
   return { ok: true, pages: pages.length, elapsedMs: lastSuccessAt - startedAt };
+}
+
+/// 推送一份时钟快照：先限频、再探活，然后 `POST /clock` 发 JSON 正文。
+/// 与整组推送共用同一个成功时刻与失败归类；这里不画不编，正文由调度器组装。
+/// Push one clock snapshot: rate limit, probe, then `POST /clock` with a JSON body. Shares the one
+/// success timestamp and the failure classification with whole-set pushes; nothing is painted or
+/// encoded here, the scheduler assembles the body.
+export async function pushClock(
+  target: DeviceTarget,
+  payload: string,
+  opts: { minIntervalMs?: number; timeoutMs?: number; now?: () => number } = {},
+): Promise<PushResult> {
+  const now = opts.now ?? Date.now;
+  const minIntervalMs = opts.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS;
+
+  const startedAt = now();
+  // 限频不 sleep：返回 too_soon，交给调度器下一拍。
+  // Rate limiting never sleeps: it returns too_soon and leaves the next tick to the scheduler.
+  if (lastSuccessAt !== null && startedAt - lastSuccessAt < minIntervalMs) {
+    return {
+      ok: false,
+      reason: "too_soon",
+      message: `${startedAt - lastSuccessAt} ms since the last accepted push, minimum is ${minIntervalMs}`,
+    };
+  }
+
+  const state = await readState(target);
+  if (!state.ok) return { ok: false, reason: "unreachable", message: "GET /state failed" };
+  // 设备停在别的页面是正常表现，不是异常。
+  // The device sitting on another page is normal, not an error.
+  if (state.page !== "canvas") {
+    return { ok: false, reason: "not_canvas", message: `device page is ${state.page}` };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl(target)}/clock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    // 超时、连接被拒都归不可达。/ Timeouts and refused connections both fold into unreachable.
+    return { ok: false, reason: "unreachable", message: `clock: ${describe(error)}` };
+  }
+
+  if (response.status === 200) {
+    lastSuccessAt = now();
+    return { ok: true, pages: 1, elapsedMs: lastSuccessAt - startedAt };
+  }
+  // 503 表示设备在线但暂时不能收（例如正在刷新），与链路不通同义，下一拍再试。
+  // A 503 means the device is up but cannot take it for now (mid refresh, say), the same as a dead
+  // link: retry next tick.
+  if (response.status === 503) {
+    return { ok: false, reason: "unreachable", status: 503, message: "clock: 503" };
+  }
+  // 拒绝正文是给人看的短句，读失败不影响状态码这个结论。
+  // The rejection body is a short human sentence; a failed read does not change the status verdict.
+  const detail = (await response.text().catch(() => "")).trim();
+  // 400/413：设备嫌正文不合法或太大，响应文本截到 200 字放进 message。
+  // 400/413: the device rejects the body as malformed or too large; the response text is cut to
+  // 200 characters for the message.
+  if (response.status === 400 || response.status === 413) {
+    const short = detail.slice(0, CLOCK_REJECT_MAX_CHARS);
+    return {
+      ok: false,
+      reason: "bad_payload",
+      status: response.status,
+      message: short === "" ? `clock: ${response.status}` : short,
+    };
+  }
+  // 其余非 200 是设备侧错误，不猜语义。/ Any other non-200 is a device-side error, not guessed at.
+  return {
+    ok: false,
+    reason: "http_error",
+    status: response.status,
+    message: `clock: ${response.status}${detail === "" ? "" : ` ${detail.slice(0, CLOCK_REJECT_MAX_CHARS)}`}`,
+  };
 }

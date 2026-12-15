@@ -3,31 +3,27 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：调度器的宿主测试：到点判定、跑一次的四种结局、到点才推、重入保护、stop 之后不再跑、
- * 定时器的注册与停止、按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → 横版 PNG 且矩形留白并下发
- * 时钟头），以及内容指纹门控（时钟头与帧字节一起进指纹，不变不推、六小时兜底、重启补偿、
- * 探活失败），另有推送健康度（连续失败与最后成功时刻的记账规则、`isDegraded` 的阈值与边界）。
+ * 定时器的注册与停止、按内容源分支（看板 → 1bpp，照片 → PNG，时钟 → `pushClock` 的一份 JSON 快照），
+ * 以及内容指纹门控（快照去掉 utc 后的内容进指纹，不变不推、六小时兜底、重启补偿、探活失败），
+ * 另有推送健康度（连续失败与最后成功时刻的记账规则、`isDegraded` 的阈值与边界）。
  * 渲染、天气、读图与推送都是假实现，不联网、不碰真机、不碰真定时器。
  *
  * English: Host tests for the scheduler: the due check, the four ways one run can end, pushing
  * only when due, the reentry guard, no run after stop, the timer's registration and stop, the
- * branch by content source (dashboard to 1bpp, photo to PNG, clock to a landscape PNG whose clock
- * rectangle stays blank with the clock header sent), and the fingerprint gate (the clock header hashed
- * together with the frame bytes, unchanged skips, the six-hour backstop, the reboot compensation and
- * a failing probe), plus push health (how the failed run and the last success move, and the
- * thresholds and edges of `isDegraded`). Rendering, weather, image loading and pushing are fakes;
- * nothing touches the network, the device or a real timer.
+ * branch by content source (dashboard to 1bpp, photo to PNG, clock to one JSON snapshot through
+ * `pushClock`), and the fingerprint gate (the snapshot without utc is hashed, unchanged skips, the
+ * six-hour backstop, the reboot compensation and a failing probe), plus push health (how the failed
+ * run and the last success move, and the thresholds and edges of `isDegraded`). Rendering, weather,
+ * image loading and pushing are fakes; nothing touches the network, the device or a real timer.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
-import { createCanvas, loadImage } from "@napi-rs/canvas";
+import { createCanvas } from "@napi-rs/canvas";
 
 import type { AppConfig } from "../src/app/config.js";
-import { defaultConfig, saveConfig } from "../src/app/config.js";
+import { defaultConfig } from "../src/app/config.js";
 import type { PushGate, PushHealth, RunDeps, RunOutcome } from "../src/app/scheduler.js";
 import { applyOutcome, createScheduler, isDegraded, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
 import type { TaskSnapshot } from "../src/app/tasks.js";
@@ -35,11 +31,10 @@ import { STALE_MS } from "../src/app/tasks.js";
 import { taskPlan } from "../src/app/taskplan.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
 import type { ClockWeather } from "../src/render/clock.js";
-import { CLOCK_BOARD, clockBoardRect, paintClockBoard, todayPlan } from "../src/render/clock.js";
+import { todayPlan } from "../src/render/clock.js";
 import { almanacFor, almanacSegments } from "../src/render/lunar.js";
 import { PaintError } from "../src/render/paint.js";
 import { quoteOfDay } from "../src/render/quotes.js";
-import { buildApp } from "../src/server/routes.js";
 import { DEFAULT_CITY, type WeatherCity } from "../src/weather.js";
 
 // 一次推送的入参，测试用它数调用次数并核对传下去的 persist / minIntervalMs。
@@ -438,10 +433,10 @@ test("isDegraded：久到五个间隔算降级，差 1 ms 不算；间隔不成�
   assert.equal(isDegraded({ consecutiveFailures: 2, lastInSyncAt: 1 }, now, -1), false);
 });
 
-/* ---- 横版时钟 / Landscape clock ---- */
+/* ---- 横版时钟快照 / Landscape clock snapshot ---- */
 
-// 固定时刻：东八区 2026-01-15 11:04:05，帧里的时间与日期由此而定。
-// A fixed moment, 2026-01-15 11:04:05 in UTC+8, which fixes the time and date in the frame.
+// 固定时刻：东八区 2026-01-15 11:04:05，快照里的 utc 与农历由此而定。
+// A fixed moment: 2026-01-15 11:04:05 in UTC+8, which fixes utc and the lunar line in the snapshot.
 const CLOCK_NOW = Date.UTC(2026, 0, 15, 3, 4, 5);
 
 const FAKE_WEATHER: ClockWeather = {
@@ -453,179 +448,201 @@ const FAKE_WEATHER: ClockWeather = {
   place: DEFAULT_CITY.name,
 };
 
-// 一帧横版 PNG 的宽度、高度与字节数：IHDR 的宽高在 16..23 字节，写错成 684×1216 不抛错，
-// 只能在这里看出来；字节数下限用来证明帧里确实有墨（天气、名言、计划都画上了）。
-// The width, height and byte count of one landscape PNG: IHDR's size sits at bytes 16..23, so a
-// portrait frame never throws and only shows up here; the lower byte bound proves the frame has
-// ink in it (weather, quote and plan all painted).
-function assertLandscapePng(frame: PushFrame): void {
-  assert.equal(frame.contentType, "image/png");
-  assert.deepEqual([...frame.bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
-  const view = new DataView(frame.bytes.buffer, frame.bytes.byteOffset, frame.bytes.byteLength);
-  assert.equal(view.getUint32(16), 1216);
-  assert.equal(view.getUint32(20), 684);
-  assert.ok(
-    frame.bytes.length > 5000,
-    `帧里应该有墨 / the frame should carry ink: ${frame.bytes.length} bytes`,
-  );
+// 一次时钟快照推送的入参，测试用它数调用次数并核对 JSON 正文与限频选项。
+// One clock push call's arguments; tests count calls through it and check the JSON body and options.
+interface ClockCall {
+  target: DeviceTarget;
+  payload: string;
+  opts?: { minIntervalMs?: number; now?: () => number };
 }
 
-// 时钟头的七个几何量：与 clockBoardRect() 同源，外加 utc 秒。
-// The seven geometry numbers of the clock header: the same source as clockBoardRect(), plus the
-// utc in seconds.
-function clockSegments(clock: string | undefined): string[] {
-  assert.equal(
-    typeof clock,
-    "string",
-    `应下发时钟头 / the clock header should be sent: ${String(clock)}`,
-  );
-  const segments = (clock as string).split(",");
-  assert.equal(segments.length, 8, `时钟头应为 8 段 / the clock header takes 8 segments: ${String(clock)}`);
-  for (const segment of segments) assert.match(segment, /^\d+$/);
-  return segments;
+// 假时钟推送：记下每次入参，结果由调用方给。
+// Fake clock push: records every call, with the result supplied by the test.
+function clockPushWith(result: () => Promise<PushResult> = async () => OK_ONE_PAGE): {
+  pushClock: NonNullable<RunDeps["pushClock"]>;
+  calls: ClockCall[];
+} {
+  const calls: ClockCall[] = [];
+  const pushClock: NonNullable<RunDeps["pushClock"]> = (target, payload, opts) => {
+    calls.push({ target, payload, opts });
+    return result();
+  };
+  return { pushClock, calls };
 }
 
-// 服务端喂给 paintClockBoard 的那份输入；矩形与字号都由它定。
-// The input the server feeds paintClockBoard; the rectangle and type sizes come from it.
-function clockInput(config: AppConfig, now: number, weather: ClockWeather | null) {
-  // 农历行按东八区那一天算，与 scheduler.ts 的 clockDay() 同源：夹具是真实接线的复刻，它也带农历。
-  // The lunar line follows the UTC+8 day, the same source as scheduler.ts's clockDay(): the
-  // fixture replicates the real wiring, so it carries the line too.
-  const [year, month, day] = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(new Date(now))
-    .split("-")
-    .map((part) => Number(part));
+// 解析一拍推送的 JSON 正文。
+// Parses one tick's pushed JSON body.
+function bodyOf(call: ClockCall): Record<string, unknown> {
+  return JSON.parse(call.payload) as Record<string, unknown>;
+}
+
+// 时钟源的缺省 deps：render 与 push 都不该被调用；测试按需覆盖 weather / tasks / probe / now。
+// Default deps for a clock source: neither render nor push may be called; cases override weather /
+// tasks / probe / now as needed.
+function clockDeps(
+  config: AppConfig,
+  pushClock: NonNullable<RunDeps["pushClock"]>,
+  overrides: Partial<RunDeps> = {},
+): RunDeps {
   return {
-    now,
-    timezone: "Asia/Shanghai",
-    weather,
-    quote: config.clock.quote ?? quoteOfDay(now, "Asia/Shanghai"),
-    plan: todayPlan(config.dashboard.blocks, now, "Asia/Shanghai"),
-    paintClock: false,
-    almanac: almanacSegments(almanacFor(year!, month!, day!)),
+    config,
+    render: () => assert.fail("render 不该被调用 / render must not be called"),
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
+    pushClock,
+    now: () => CLOCK_NOW,
+    ...overrides,
   };
 }
 
-test("source=clock：取一次天气、推一页 1216×684 的 PNG，矩形留白并下发时钟头", async () => {
+test("source=clock：取一次天气、推一份 JSON 快照，字段顺序与内容齐全", async () => {
   const config = testConfig({ source: "clock" });
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+  const { pushClock, calls } = clockPushWith();
   const cities: WeatherCity[] = [];
-  const outcome = await runOnce({
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
-    now: () => CLOCK_NOW,
-    weather: async (city) => {
-      cities.push(city);
-      return FAKE_WEATHER;
-    },
-  });
+  const outcome = await runOnce(
+    clockDeps(config, pushClock, {
+      weather: async (city) => {
+        cities.push(city);
+        return FAKE_WEATHER;
+      },
+    }),
+  );
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.deepEqual(cities, [DEFAULT_CITY]);
   assert.equal(calls.length, 1);
-  const frame = calls[0]!.pages[0] as PushFrame;
-  assertLandscapePng(frame);
+  assert.deepEqual(calls[0]!.target, { host: config.device.host, port: config.device.port });
+  // 选项：intervalMs 透传，now 注入同一个时钟。
+  // Options: intervalMs is forwarded and now is the one injected clock.
+  assert.equal(calls[0]!.opts?.minIntervalMs, config.push.intervalMs);
+  assert.equal(calls[0]!.opts?.now?.(), CLOCK_NOW);
 
-  // 时钟头：七个几何量与 clockBoardRect() 一致，最后一段是 utc 秒。
-  // The clock header: the seven geometry numbers match clockBoardRect(), the last segment is the utc
-  // in seconds.
-  const segments = clockSegments(calls[0]!.opts?.clock);
-  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
+  const body = bodyOf(calls[0]!);
+  // 字段顺序固定：v、utc、lunar、festival、weather、quote、tasks。
+  // Field order is fixed: v, utc, lunar, festival, weather, quote, tasks.
+  assert.deepEqual(Object.keys(body), ["v", "utc", "lunar", "festival", "weather", "quote", "tasks"]);
+  assert.equal(body.v, 1);
+  assert.equal(body.utc, Math.floor(CLOCK_NOW / 1000));
+  const almanac = almanacSegments(almanacFor(2026, 1, 15));
+  assert.equal(body.lunar, almanac[0]?.text ?? "");
+  assert.equal(body.festival, almanac.slice(1).map((segment) => segment.text).join(" · "));
+  const weather = body.weather as Record<string, unknown>;
+  assert.deepEqual(Object.keys(weather), ["symbol", "temp", "low", "high", "summary", "place"]);
+  assert.deepEqual(weather, {
+    symbol: FAKE_WEATHER.symbol,
+    temp: FAKE_WEATHER.temperature,
+    low: FAKE_WEATHER.low,
+    high: FAKE_WEATHER.high,
+    summary: FAKE_WEATHER.code,
+    place: FAKE_WEATHER.place,
+  });
+  const quote = body.quote as Record<string, unknown>;
+  assert.deepEqual(Object.keys(quote), ["text", "author"]);
+  const expectedQuote = quoteOfDay(CLOCK_NOW, "Asia/Shanghai")!;
+  assert.deepEqual(quote, { text: expectedQuote.text, author: expectedQuote.author ?? "" });
+  const tasks = body.tasks as Record<string, unknown>;
+  assert.deepEqual(Object.keys(tasks), ["total", "items"]);
+  const plan = todayPlan(config.dashboard.blocks, CLOCK_NOW, "Asia/Shanghai");
+  assert.equal(tasks.total, plan.shown.length + plan.remaining);
   assert.deepEqual(
-    segments.slice(0, 7),
-    [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String),
-  );
-  assert.equal(segments[7], String(Math.floor(CLOCK_NOW / 1000)));
-
-  // 帧里那块矩形是留白（灰度为白），交给设备自己画时间与日期。
-  // The rectangle stays blank in the frame (white in grayscale), left for the device to paint the
-  // time and date into.
-  const image = await loadImage(Buffer.from(frame.bytes));
-  const canvas = createCanvas(CLOCK_BOARD.width, CLOCK_BOARD.height);
-  const context = canvas.getContext("2d");
-  context.drawImage(image, 0, 0);
-  const { data } = context.getImageData(rect.x, rect.y, rect.width, rect.height);
-  let darkest = 255;
-  for (let at = 0; at < data.length; at += 4) {
-    darkest = Math.min(darkest, data[at]!, data[at + 1]!, data[at + 2]!, data[at + 3]!);
-  }
-  assert.equal(
-    darkest,
-    255,
-    `时钟矩形应全白 / the clock rectangle should be white: darkest ${darkest}`,
+    tasks.items,
+    plan.shown.slice(0, 12).map((task) => ({ text: task.text, due: task.due, done: task.done })),
   );
 });
 
-test("source=clock：天气抛错 → 仍 pushed，一页 PNG，时钟头照旧下发", async () => {
+test("source=clock：天气抛错 → weather 为 null，仍 pushed", async () => {
   const config = testConfig({ source: "clock" });
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
-    now: () => CLOCK_NOW,
-    weather: async () => {
-      throw new Error("EAI_AGAIN: 断网 / offline");
-    },
-  });
+  const { pushClock, calls } = clockPushWith();
+  const outcome = await runOnce(
+    clockDeps(config, pushClock, {
+      weather: async () => {
+        throw new Error("EAI_AGAIN: 断网 / offline");
+      },
+    }),
+  );
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
-  assertLandscapePng(calls[0]!.pages[0] as PushFrame);
-  const segments = clockSegments(calls[0]!.opts?.clock);
-  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, null));
-  assert.deepEqual(segments.slice(0, 7), [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String));
+  assert.equal(bodyOf(calls[0]!).weather, null);
 });
 
-test("source=clock：没接 weather → 仍推送，一页 PNG，时钟头照旧下发", async () => {
+test("source=clock：没接 weather → weather 为 null，仍推送", async () => {
   const config = testConfig({ source: "clock" });
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
-    now: () => CLOCK_NOW,
-  });
+  const { pushClock, calls } = clockPushWith();
+  const outcome = await runOnce(clockDeps(config, pushClock));
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
-  assertLandscapePng(calls[0]!.pages[0] as PushFrame);
-  const segments = clockSegments(calls[0]!.opts?.clock);
-  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, null));
-  assert.deepEqual(segments.slice(0, 7), [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String));
+  assert.equal(bodyOf(calls[0]!).weather, null);
 });
 
-test("source=clock：配了 clock.deviceFont → 时钟头 9 段，最后一段是该字体名", async () => {
+test("source=clock：clock.deviceFont 不进快照，配了也与不配逐字相同", async () => {
+  const withFont = testConfig({ source: "clock" });
+  withFont.clock.deviceFont = "SourceHanSansSC";
+  const first = clockPushWith();
+  assert.deepEqual(
+    await runOnce(clockDeps(withFont, first.pushClock, { weather: async () => FAKE_WEATHER })),
+    { status: "pushed", pages: 1 },
+  );
+  const second = clockPushWith();
+  assert.deepEqual(
+    await runOnce(clockDeps(testConfig({ source: "clock" }), second.pushClock, { weather: async () => FAKE_WEATHER })),
+    { status: "pushed", pages: 1 },
+  );
+  assert.equal(first.calls[0]!.payload, second.calls[0]!.payload);
+  assert.deepEqual(Object.keys(bodyOf(first.calls[0]!)), [
+    "v",
+    "utc",
+    "lunar",
+    "festival",
+    "weather",
+    "quote",
+    "tasks",
+  ]);
+});
+
+test("source=clock：pushClock 未接线 → render_failed，push 不被调用", async () => {
   const config = testConfig({ source: "clock" });
-  config.clock.deviceFont = "SourceHanSansSC";
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
   const outcome = await runOnce({
     config,
     render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
+    push: () => assert.fail("push 不该被调用 / push must not be called"),
     now: () => CLOCK_NOW,
+  });
+  assert.equal(outcome.status, "render_failed");
+  assert.match(outcome.status === "render_failed" ? outcome.message : "", /pushClock/);
+});
+
+test("source=clock：pushClock 成功统一记 1 页", async () => {
+  const config = testConfig({ source: "clock" });
+  const { pushClock } = clockPushWith(async () => ({ ok: true, pages: 3, elapsedMs: 2 }));
+  const outcome = await runOnce(clockDeps(config, pushClock));
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+});
+
+test("source=clock：pushClock 返回 bad_payload → push_failed，指纹不记账", async () => {
+  const gate = newPushGate();
+  const { pushClock, calls } = clockPushWith(async () => ({
+    ok: false,
+    reason: "bad_payload",
+    status: 400,
+    message: "bad json",
+  }));
+  const deps = clockDeps(testConfig({ source: "clock" }), pushClock, {
     weather: async () => FAKE_WEATHER,
+    probe: async () => PROBED_WITH_FRAMES,
   });
-  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  assert.deepEqual(await runOnce(deps, gate), {
+    status: "push_failed",
+    reason: "bad_payload",
+    message: "bad json",
+  });
+  assert.equal(gate.pushedAt, 0);
   assert.equal(calls.length, 1);
-  const header = calls[0]!.opts?.clock;
-  assert.equal(typeof header, "string");
-  const segments = (header as string).split(",");
-  assert.equal(
-    segments.length,
-    9,
-    `带上字体时时钟头应为 9 段 / a font takes the clock header to 9 segments: ${String(header)}`,
-  );
-  const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
-  assert.deepEqual(
-    segments.slice(0, 7),
-    [rect.x, rect.y, rect.width, rect.height, rect.timePx, rect.datePx, rect.dateGap].map(String),
-  );
-  assert.equal(segments[7], String(Math.floor(CLOCK_NOW / 1000)));
-  assert.equal(segments[8], "SourceHanSansSC");
+  // 失败不记指纹：下一拍仍会推同一份内容。
+  // A failure records no fingerprint: the next tick pushes the same content again.
+  assert.deepEqual(await runOnce(deps, gate), {
+    status: "push_failed",
+    reason: "bad_payload",
+    message: "bad json",
+  });
+  assert.equal(calls.length, 2);
 });
 
 test("source=dashboard / image 不发时钟头（回归）", async () => {
@@ -647,14 +664,16 @@ test("source=dashboard / image 不发时钟头（回归）", async () => {
 
 /* ---- 指纹门控 / Fingerprint gate ---- */
 
-// 假探活的缺省应答：在线、画布页、已经收到过帧。
-// The default answer of the fake probe: online, on the Canvas page, frames already received.
+// 假探活的缺省应答：在线、画布页、已经收到过帧与时钟快照。
+// The default answer of the fake probe: online, on the Canvas page, frames and clock snapshots
+// already received.
 const PROBED_WITH_FRAMES: StateRead = {
   ok: true,
   page: "canvas",
   onUsb: false,
   chargeState: "",
   frames: 5,
+  clockFrames: 3,
 };
 
 // 一块可变的时钟 + 假天气 + 假探活：cases 用同一个 gate 连跑两拍。
@@ -663,18 +682,15 @@ function gateRig(probed: StateRead = PROBED_WITH_FRAMES) {
   const clock = { value: CLOCK_NOW };
   let probes = 0;
   const config = testConfig({ source: "clock" });
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const deps: RunDeps = {
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
+  const { pushClock, calls } = clockPushWith();
+  const deps = clockDeps(config, pushClock, {
     now: () => clock.value,
     weather: async () => FAKE_WEATHER,
     probe: async () => {
       probes += 1;
       return probed;
     },
-  };
+  });
   return { clock, config, deps, calls, probes: () => probes };
 }
 
@@ -700,53 +716,25 @@ test("指纹门控：内容一变就推", async () => {
   assert.equal(rig.calls.length, 2);
 });
 
-test("指纹门控：帧字节不变、只改时钟头第九段字体名 → 指纹不同，要推", async () => {
+test("指纹门控：两拍 utc 不同但内容相同 → 指纹不变，仍跳过", async () => {
   const gate = newPushGate();
   const rig = gateRig();
+  rig.config.clock.quote = FIXED_QUOTE;
 
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
-  rig.clock.value += 60_000;
-  // 只动 clock.deviceFont：字体名只进时钟头，不进帧。
-  // Only clock.deviceFont moves: the font name goes into the clock header, never into the frame.
-  rig.config.clock.deviceFont = "NotoSansSC-VF";
-  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
-  assert.equal(rig.calls.length, 2);
+  const firstFingerprint = gate.fingerprint;
 
-  // 两拍的帧字节完全相同，变的只有时钟头：指纹必须靠头部才能看出差别。
-  // The two frames are byte-identical and only the header moved, so the header is the only thing
-  // that can make the fingerprints differ.
-  const first = rig.calls[0]!.pages[0] as PushFrame;
-  const second = rig.calls[1]!.pages[0] as PushFrame;
-  assert.deepEqual(first.bytes, second.bytes);
-  const before = String(rig.calls[0]!.opts?.clock).split(",");
-  const after = String(rig.calls[1]!.opts?.clock).split(",");
-  assert.equal(before.length, 8, `没配字体时时钟头 8 段 / 8 segments without a font: ${before.length}`);
-  assert.equal(after.length, 9, `配上字体后时钟头 9 段 / 9 segments with a font: ${after.length}`);
-  // 前七段几何量不变，只有末尾多了字体段；第 8 段是各自那拍的 utc 秒。
-  // The seven geometry segments hold and only the font segment is appended; segment 8 is each
-  // tick's own utc second.
-  assert.deepEqual(after.slice(0, 7), before.slice(0, 7));
-  assert.equal(after[8], "NotoSansSC-VF");
-});
-
-test("指纹门控：时钟头完全相同 → 指纹相同，仍跳过（utc 秒不进指纹）", async () => {
-  const gate = newPushGate();
-  const rig = gateRig();
-  rig.config.clock.deviceFont = "NotoSansSC-VF";
-
-  assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
-  assert.equal(String(rig.calls[0]!.opts?.clock).split(",")[8], "NotoSansSC-VF");
-
-  // 同一秒再跑一拍：时钟头逐字相同，指纹相同。
-  // The same second again: the header is identical to the character, so the fingerprint is too.
+  // 同一秒再跑一拍：快照逐字相同，指纹相同。
+  // The same second again: the snapshot is identical to the character, so is the fingerprint.
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
 
-  // 60 s 后：头部只有第 8 段的 utc 秒变了，那是时间基准不是内容，指纹不动 → 仍跳过。
-  // 60 s later only segment 8's utc second moved: that is the time base, not content, so the
-  // fingerprint holds and the tick still skips.
+  // 60 s 后：正文只有 utc 秒变了，指纹不动 → 仍跳过。
+  // 60 s later only the body's utc second moved: the fingerprint holds, so the tick skips.
   rig.clock.value += 60_000;
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
   assert.equal(rig.calls.length, 1);
+  assert.equal(gate.fingerprint, firstFingerprint);
+  assert.equal(bodyOf(rig.calls[0]!).utc, Math.floor(CLOCK_NOW / 1000));
 });
 
 test("指纹门控：内容不变也是 6 h 兜底推一次", async () => {
@@ -760,15 +748,31 @@ test("指纹门控：内容不变也是 6 h 兜底推一次", async () => {
   assert.equal(rig.probes(), 0);
 });
 
-test("指纹门控：设备重启（frames 为 0）时内容不变也补推", async () => {
+test("指纹门控：设备重启（frames 与 clockFrames 都为 0）时内容不变也补推", async () => {
   const gate = newPushGate();
-  const rig = gateRig({ ...PROBED_WITH_FRAMES, frames: 0 });
+  const rig = gateRig({ ...PROBED_WITH_FRAMES, frames: 0, clockFrames: 0 });
 
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
   rig.clock.value += 60_000;
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
   assert.equal(rig.calls.length, 2);
   assert.equal(rig.probes(), 1);
+});
+
+test("指纹门控：frames 或 clockFrames 有一个非 0 → unchanged 跳过", async () => {
+  for (const [frames, clockFrames] of [
+    [5, 0],
+    [0, 2],
+  ] as const) {
+    const gate = newPushGate();
+    const rig = gateRig({ ...PROBED_WITH_FRAMES, frames, clockFrames });
+
+    assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
+    rig.clock.value += 60_000;
+    assert.deepEqual(await runOnce(rig.deps, gate), { status: "skipped", reason: "unchanged" });
+    assert.equal(rig.calls.length, 1);
+    assert.equal(rig.probes(), 1);
+  }
 });
 
 test("指纹门控：探活不可达 → skipped:unreachable，不推", async () => {
@@ -801,15 +805,12 @@ test("指纹门控：推失败不记账，下一拍再推同一份内容", async
     { ok: false, reason: "unreachable" },
     { ok: true, pages: 1, elapsedMs: 3 },
   ];
-  const { push, calls } = pushWith(async () => results[attempt++]!);
-  const deps: RunDeps = {
-    config: testConfig({ source: "clock" }),
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
+  const { pushClock, calls } = clockPushWith(async () => results[attempt++]!);
+  const deps = clockDeps(testConfig({ source: "clock" }), pushClock, {
     now: () => clock.value,
     weather: async () => FAKE_WEATHER,
     probe: async () => PROBED_WITH_FRAMES,
-  };
+  });
 
   assert.deepEqual(await runOnce(deps, gate), { status: "skipped", reason: "unreachable" });
   clock.value += 60_000;
@@ -827,17 +828,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // everything but the date equal.
 const FIXED_QUOTE = { text: "慢慢来，比较快", author: "手写" };
 
-// 解一帧 PNG 成 RGBA 像素，供截带与逐像素比对用。
-// Decode one frame PNG into RGBA pixels for band and per-pixel comparisons.
-async function pixelsOf(bytes: Uint8Array): Promise<Uint8ClampedArray> {
-  const image = await loadImage(Buffer.from(bytes));
-  const canvas = createCanvas(CLOCK_BOARD.width, CLOCK_BOARD.height);
-  const context = canvas.getContext("2d");
-  context.drawImage(image, 0, 0);
-  return context.getImageData(0, 0, CLOCK_BOARD.width, CLOCK_BOARD.height).data;
-}
-
-test("农历行：跨日帧变了，第二拍照推", async () => {
+test("农历行：跨日快照内容变了，第二拍照推", async () => {
   const gate = newPushGate();
   const rig = gateRig();
   rig.config.clock.quote = FIXED_QUOTE;
@@ -848,12 +839,12 @@ test("农历行：跨日帧变了，第二拍照推", async () => {
   assert.deepEqual(await runOnce(rig.deps, gate), { status: "pushed", pages: 1 });
   assert.equal(rig.calls.length, 2);
 
-  // 证明变化来自农历那一行：帧字节与指纹都变了，不是 6 h 兜底在顶。
-  // Prove the change comes from the lunar line: both the frame bytes and the fingerprint move,
-  // so it is not the six-hour backstop pushing.
-  const before = (rig.calls[0]!.pages[0] as PushFrame).bytes;
-  const after = (rig.calls[1]!.pages[0] as PushFrame).bytes;
-  assert.notDeepEqual([...after], [...before]);
+  // 证明变化来自农历那一行：正文里的 lunar 与指纹都变了，不是 6 h 兜底在顶。
+  // Prove the change comes from the lunar line: both the body's lunar and the fingerprint move, so
+  // it is not the six-hour backstop pushing.
+  const before = bodyOf(rig.calls[0]!);
+  const after = bodyOf(rig.calls[1]!);
+  assert.notEqual(after.lunar, before.lunar);
   assert.notEqual(gate.fingerprint, firstFingerprint);
 });
 
@@ -869,119 +860,10 @@ test("农历行：同一天 60 s 后内容不变，不推", async () => {
   assert.equal(rig.probes(), 1);
 });
 
-test("农历行：顶栏真有农历，去掉 almanac 就少墨", async () => {
-  const config = testConfig({ source: "clock" });
-  config.clock.quote = FIXED_QUOTE;
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
-    now: () => CLOCK_NOW,
-    weather: async () => FAKE_WEATHER,
-  });
-  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-
-  // 顶部通栏里深色像素数；农历在左栏日期旁，去掉 almanac 后应少这部分墨。
-  // Dark pixels in the top bar; the lunar text sits beside the date, so dropping almanac removes ink.
-  const left = CLOCK_BOARD.margin;
-  const top = CLOCK_BOARD.margin;
-  const width = CLOCK_BOARD.leftWidth;
-  const height = CLOCK_BOARD.topBarHeight;
-  function darkCount(gray: Uint8Array): number {
-    let count = 0;
-    for (let row = top; row < top + height; row += 1) {
-      for (let column = left; column < left + width; column += 1) {
-        if (gray[row * CLOCK_BOARD.width + column]! < 200) count += 1;
-      }
-    }
-    return count;
-  }
-  const withLunar = paintClockBoard(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
-  const bare = paintClockBoard({ ...clockInput(config, CLOCK_NOW, FAKE_WEATHER), almanac: [] });
-  const fullInk = darkCount(withLunar);
-  assert.ok(
-    fullInk > darkCount(bare),
-    `顶栏有农历时应多出墨：${fullInk} <= ${darkCount(bare)}`,
-  );
-
-  // 推送帧（paintClock=false 只留白时钟矩形）的顶栏与带农历的同一帧一致。
-  // The pushed frame (paintClock=false blanks only the clock rect) keeps the same top bar.
-  const painted = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
-  let pushedInk = 0;
-  for (let row = top; row < top + height; row += 1) {
-    for (let column = left; column < left + width; column += 1) {
-      const at = (row * CLOCK_BOARD.width + column) * 4;
-      if (painted[at]! < 200) pushedInk += 1;
-    }
-  }
-  assert.equal(pushedInk, fullInk, `推送帧顶栏墨量 ${pushedInk} 应等于带农历帧 ${fullInk}`);
-});
-
-test("农历行：预览与推送帧除时钟矩形外逐字节相同", async () => {
-  const config = defaultConfig();
-  config.push.source = "clock";
-  config.clock.quote = FIXED_QUOTE;
-  const dir = await mkdtemp(join(tmpdir(), "readpico-almanac-"));
-  const configPath = join(dir, "dashboard.json");
-  await saveConfig(configPath, config);
-
-  const app = await buildApp({
-    configPath,
-    auth: { password: null, trustLocalhost: true, trustLan: false },
-    now: () => CLOCK_NOW,
-    weather: async () => FAKE_WEATHER,
-  });
-  try {
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 200);
-
-    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-    const outcome = await runOnce({
-      config,
-      render: () => assert.fail("render 不该被调用 / render must not be called"),
-      push,
-      now: () => CLOCK_NOW,
-      weather: async () => FAKE_WEATHER,
-    });
-    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-
-    const previewPixels = await pixelsOf(new Uint8Array(preview.rawPayload));
-    const pushPixels = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
-    const rect = clockBoardRect(clockInput(config, CLOCK_NOW, FAKE_WEATHER));
-
-    // 只有时钟矩形不同（预览画了时间，推送帧留白），矩形之外逐像素比。
-    // Only the clock rectangle differs (the preview paints the time, the pushed frame leaves it
-    // blank), so every pixel outside it has to match.
-    let compared = 0;
-    for (let row = 0; row < CLOCK_BOARD.height; row += 1) {
-      const insideRows = row >= rect.y && row < rect.y + rect.height;
-      for (let column = 0; column < CLOCK_BOARD.width; column += 1) {
-        const inside = insideRows && column >= rect.x && column < rect.x + rect.width;
-        if (inside) continue;
-        const at = (row * CLOCK_BOARD.width + column) * 4;
-        if (
-          previewPixels[at] !== pushPixels[at] ||
-          previewPixels[at + 1] !== pushPixels[at + 1] ||
-          previewPixels[at + 2] !== pushPixels[at + 2]
-        ) {
-          assert.fail(
-            `预览与推送帧在 (${column},${row}) 不同 / preview and push differ at ${column},${row}`,
-          );
-        }
-        compared += 1;
-      }
-    }
-    assert.ok(compared > 0, "矩形之外应当真的比过像素 / pixels outside the rectangle were compared");
-  } finally {
-    await app.close();
-  }
-});
-
-test("农历行：超出 1900–2100 时没有段可画，帧与不传 almanac 一致", async () => {
-  // 2101 年找一个农历、节日、节气、倒数都不命中的日子：段为空，框里什么都不画。
+test("农历行：超出 1900–2100 时 lunar 与 festival 都是空串", async () => {
+  // 2101 年找一个农历、节日、节气、倒数都不命中的日子：段为空，两个字段都是空串。
   // A 2101 day that hits no lunar date, festival, term or countdown: the segments stay empty and
-  // nothing is painted.
+  // both fields are empty strings.
   let probe: { year: number; month: number; day: number } | null = null;
   for (let month = 1; month <= 12 && probe === null; month += 1) {
     for (let day = 1; day <= 28 && probe === null; day += 1) {
@@ -993,29 +875,17 @@ test("农历行：超出 1900–2100 时没有段可画，帧与不传 almanac �
   const config = testConfig({ source: "clock" });
   config.clock.quote = FIXED_QUOTE;
   const now = Date.UTC(probe!.year, probe!.month - 1, probe!.day, 3, 4, 5);
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
-    now: () => now,
-    weather: async () => FAKE_WEATHER,
-  });
+  const { pushClock, calls } = clockPushWith();
+  const outcome = await runOnce(
+    clockDeps(config, pushClock, {
+      now: () => now,
+      weather: async () => FAKE_WEATHER,
+    }),
+  );
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-
-  // 推送帧与「不传 almanac」的同一帧逐像素相同：没有可画的段，画面与之前一致。
-  // The pushed frame matches the same frame rendered without almanac pixel for pixel: nothing to
-  // paint, so the picture is what it was before.
-  const painted = await pixelsOf((calls[0]!.pages[0] as PushFrame).bytes);
-  const bare = paintClockBoard(clockInput(config, now, FAKE_WEATHER));
-  for (let row = 0; row < CLOCK_BOARD.height; row += 1) {
-    for (let column = 0; column < CLOCK_BOARD.width; column += 1) {
-      const at = (row * CLOCK_BOARD.width + column) * 4;
-      if (painted[at] !== bare[row * CLOCK_BOARD.width + column]!) {
-        assert.fail(`第 ${row} 行第 ${column} 列不同 / differs at ${column},${row}`);
-      }
-    }
-  }
+  const body = bodyOf(calls[0]!);
+  assert.equal(body.lunar, "");
+  assert.equal(body.festival, "");
 });
 
 /* ---- 任务快照 / The task snapshot ---- */
@@ -1046,52 +916,21 @@ function snapshotPlan(): ReturnType<typeof taskPlan> {
   return taskPlan(SNAPSHOT_ITEMS, CLOCK_NOW, "Asia/Shanghai");
 }
 
-// 推送帧解成灰度，与 paintClockBoard 的输出同尺寸，便于逐像素比。
-// Decodes a pushed frame into gray at paintClockBoard's size, so pixels can be compared.
-async function grayOfBytes(bytes: Uint8Array): Promise<Uint8Array> {
-  const data = await pixelsOf(bytes);
-  const gray = new Uint8Array(CLOCK_BOARD.width * CLOCK_BOARD.height);
-  for (let at = 0; at < gray.length; at += 1) gray[at] = data[at * 4]!;
-  return gray;
-}
-
-// 两张灰度帧里不同的像素数：0 表示逐像素相同。
-// How many pixels differ between two gray frames; 0 means they match pixel for pixel.
-function differingPixels(left: Uint8Array, right: Uint8Array): number {
-  let count = 0;
-  for (let at = 0; at < left.length; at += 1) if (left[at] !== right[at]) count += 1;
-  return count;
-}
-
-// 断言推送帧与「同一份输入 + 这份 plan」画出来的一帧逐像素相同：标题与任务行因此被锁住。
-// Asserts the pushed frame matches the frame painted from the same input with this plan, which pins
-// the heading and the task rows.
-async function assertPlanPainted(frame: PushFrame, config: AppConfig, plan: ReturnType<typeof todayPlan>): Promise<void> {
-  const expected = paintClockBoard({ ...clockInput(config, CLOCK_NOW, FAKE_WEATHER), plan });
-  const actual = await grayOfBytes(frame.bytes);
-  assert.equal(
-    differingPixels(actual, expected),
-    0,
-    "帧应与期望的计划逐像素相同 / the frame should match the expected plan pixel for pixel",
-  );
-}
-
-test("任务快照：有快照时看板用快照条目，不看 config.dashboard", async () => {
+test("任务快照：有快照时快照条目进 tasks，不看 config.dashboard", async () => {
   const config = testConfig({ source: "clock" });
   config.clock.quote = FIXED_QUOTE;
-  // 配置里放一份不相干的清单：帧里的计划若来自它，下面的逐像素比对就过不了。
-  // The config carries an unrelated checklist: a plan taken from it would fail the comparison below.
+  // 配置里放一份不相干的清单：快照里的 tasks 若来自它，下面的断言就过不了。
+  // The config carries an unrelated checklist: a tasks block taken from it would fail the
+  // assertions below.
   config.dashboard.blocks = [{ type: "list", items: [{ text: "配置里的活", due: "2026-01-15" }] }];
 
-  const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-  const outcome = await runOnce({
-    config,
-    render: () => assert.fail("render 不该被调用 / render must not be called"),
-    push,
-    now: () => CLOCK_NOW,
-    weather: async () => FAKE_WEATHER,
-    tasks: async () => snapshotAt(CLOCK_NOW),
-  });
+  const { pushClock, calls } = clockPushWith();
+  const outcome = await runOnce(
+    clockDeps(config, pushClock, {
+      weather: async () => FAKE_WEATHER,
+      tasks: async () => snapshotAt(CLOCK_NOW),
+    }),
+  );
   assert.deepEqual(outcome, { status: "pushed", pages: 1 });
   assert.equal(calls.length, 1);
 
@@ -1101,35 +940,31 @@ test("任务快照：有快照时看板用快照条目，不看 config.dashboard
     plan.shown.map((row) => row.text),
     ["交报告"],
   );
-  await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, plan);
+  const tasks = bodyOf(calls[0]!).tasks as { total: number; items: unknown[] };
+  assert.equal(tasks.total, plan.shown.length + plan.remaining);
+  assert.deepEqual(
+    tasks.items,
+    plan.shown.slice(0, 12).map((task) => ({ text: task.text, due: task.due, done: task.done })),
+  );
 });
 
-test("任务快照：collectedAt 超 30 min 标题带「数据过期」，未超不带", async () => {
-  const config = testConfig({ source: "clock" });
-  config.clock.quote = FIXED_QUOTE;
+test("任务快照：collectedAt 过期只影响画板标题，快照 tasks 不变", async () => {
   const plan = snapshotPlan();
-
-  for (const [age, isStale] of [
-    [10 * 60 * 1000, false],
-    [STALE_MS, false],
-    [STALE_MS + 1, true],
-  ] as const) {
-    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-    const outcome = await runOnce({
-      config,
-      render: () => assert.fail("render 不该被调用 / render must not be called"),
-      push,
-      now: () => CLOCK_NOW,
-      weather: async () => FAKE_WEATHER,
-      tasks: async () => snapshotAt(CLOCK_NOW - age),
-    });
+  const bodies: string[] = [];
+  for (const age of [10 * 60 * 1000, STALE_MS + 1]) {
+    const { pushClock, calls } = clockPushWith();
+    const outcome = await runOnce(
+      clockDeps(testConfig({ source: "clock" }), pushClock, {
+        weather: async () => FAKE_WEATHER,
+        tasks: async () => snapshotAt(CLOCK_NOW - age),
+      }),
+    );
     assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-
-    // 只追加后缀，前缀仍是 taskPlan 自己那一句。
-    // Only the suffix is appended; the prefix stays taskPlan's own line.
-    const expected = isStale ? { ...plan, heading: `${plan.heading}（数据过期）` } : plan;
-    await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, expected);
+    const tasks = bodyOf(calls[0]!).tasks as { total: number; items: unknown[] };
+    assert.equal(tasks.total, plan.shown.length + plan.remaining);
+    bodies.push(JSON.stringify(tasks));
   }
+  assert.equal(bodies[0], bodies[1]);
 });
 
 test("任务快照：tasks 抛错、返回 null 或未注入时退回 config.dashboard", async () => {
@@ -1147,16 +982,38 @@ test("任务快照：tasks 抛错、返回 null 或未注入时退回 config.das
     undefined,
   ];
   for (const tasks of injected) {
-    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
-    const outcome = await runOnce({
-      config,
-      render: () => assert.fail("render 不该被调用 / render must not be called"),
-      push,
-      now: () => CLOCK_NOW,
-      weather: async () => FAKE_WEATHER,
-      tasks,
-    });
+    const { pushClock, calls } = clockPushWith();
+    const outcome = await runOnce(
+      clockDeps(config, pushClock, { weather: async () => FAKE_WEATHER, tasks }),
+    );
     assert.deepEqual(outcome, { status: "pushed", pages: 1 });
-    await assertPlanPainted(calls[0]!.pages[0] as PushFrame, config, plan);
+    const payloadTasks = bodyOf(calls[0]!).tasks as { total: number; items: unknown[] };
+    assert.equal(payloadTasks.total, plan.shown.length + plan.remaining);
+    assert.deepEqual(
+      payloadTasks.items,
+      plan.shown.slice(0, 12).map((task) => ({ text: task.text, due: task.due, done: task.done })),
+    );
   }
+});
+
+test("任务快照：超过 12 条时 items 截到 12 条，total 仍记全部", async () => {
+  const items: TaskSnapshot["items"] = Array.from({ length: 14 }, (_, index) => ({
+    text: `任务 ${index + 1}`,
+    due: "2026-01-15",
+    allDay: true,
+    done: false,
+  }));
+  const config = testConfig({ source: "clock" });
+  config.clock.quote = FIXED_QUOTE;
+  const { pushClock, calls } = clockPushWith();
+  const outcome = await runOnce(
+    clockDeps(config, pushClock, {
+      weather: async () => FAKE_WEATHER,
+      tasks: async () => ({ collectedAt: CLOCK_NOW, listName: "提醒事项", items }),
+    }),
+  );
+  assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+  const tasks = bodyOf(calls[0]!).tasks as { total: number; items: unknown[] };
+  assert.equal(tasks.total, 14);
+  assert.equal(tasks.items.length, 12);
 });

@@ -4,15 +4,17 @@
  *
  * 中文：设备客户端的宿主测试：用 `node:http` 起一个假设备，验证整组推送的请求头与顺序、
  * 持久化落点、页数/长度校验、页面不对与掉线的原因归类、单页、`/state` 缺字段、
- * 极短超时与限频，以及 PNG 帧的 Content-Type、混发与文件头／长度校验。
- * 不联网、不碰真机，假设备只认 `/state` 与 `/image` 两个地址。
+ * 极短超时与限频，PNG 帧的 Content-Type、混发与文件头／长度校验，以及时钟快照推送
+ * `POST /clock` 的成功与各失败归类、`clock_frames` 解析。
+ * 不联网、不碰真机，假设备只认 `/state`、`/image` 与 `/clock` 三个地址。
  *
  * English: Host tests for the device client: a fake device on `node:http` checks the header set
  * and order of a whole-set push, where persist lands, the page-count and length guards, the
  * reason classification for a wrong page and a dead device, a single page, a `/state` with
- * missing fields, a tiny timeout, the rate limit, and a PNG frame's Content-Type, mixed sets and
- * its signature and length guards. Nothing touches the network or the device; the fake serves
- * only `/state` and `/image`.
+ * missing fields, a tiny timeout, the rate limit, a PNG frame's Content-Type, mixed sets and
+ * its signature and length guards, plus the clock snapshot push `POST /clock` with its outcomes
+ * and the `clock_frames` parse. Nothing touches the network or the device; the fake serves
+ * only `/state`, `/image` and `/clock`.
  */
 
 import test from "node:test";
@@ -22,7 +24,7 @@ import type { AddressInfo } from "node:net";
 
 import { BITMAP_BYTES } from "../src/render/bits.js";
 import type { PushResult } from "../src/device/client.js";
-import { pushPages, readState } from "../src/device/client.js";
+import { pushClock, pushPages, readState } from "../src/device/client.js";
 
 // 假设备在画布页上的正常状态，字段取自 docs/PROTOCOL.md 第 4 节。
 // The fake device's healthy canvas state, with fields taken from docs/PROTOCOL.md section 4.
@@ -52,12 +54,16 @@ interface FakeDeviceOptions {
   stateStatus?: number;
   imageStatus?: (page: number) => number;
   imageDelayMs?: number;
+  clockStatus?: number;
+  clockBody?: string;
+  clockDelayMs?: number;
 }
 
 interface FakeDevice {
   port: number;
   requests: CapturedRequest[];
   imageRequests(): CapturedRequest[];
+  clockRequests(): CapturedRequest[];
   close(): Promise<void>;
 }
 
@@ -114,6 +120,14 @@ async function startFakeDevice(options: FakeDeviceOptions = {}): Promise<FakeDev
         else answer();
         return;
       }
+      if (path === "/clock") {
+        const status = options.clockStatus ?? 200;
+        const body = options.clockBody ?? (status === 200 ? "ok" : `clock rejected: ${status}`);
+        const answer = () => reply(status, body);
+        if (options.clockDelayMs !== undefined) setTimeout(answer, options.clockDelayMs);
+        else answer();
+        return;
+      }
       reply(404, "no such endpoint");
     });
   });
@@ -123,6 +137,7 @@ async function startFakeDevice(options: FakeDeviceOptions = {}): Promise<FakeDev
     port,
     requests,
     imageRequests: () => requests.filter((entry) => entry.path === "/image"),
+    clockRequests: () => requests.filter((entry) => entry.path === "/clock"),
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
@@ -354,6 +369,9 @@ test("/state 200 但缺字段 / a 200 state with missing fields", async () => {
     assert.equal(state.ok === true && state.onUsb, false);
     assert.equal(state.ok === true && state.chargeState, "");
     assert.equal(state.ok === true && state.frames, 0);
+    // 缺 `clock_frames` 与 `frames` 一样按 0。
+    // A missing `clock_frames` counts as 0 just like `frames`.
+    assert.equal(state.ok === true && state.clockFrames, 0);
   } finally {
     await bare.close();
   }
@@ -387,6 +405,139 @@ test("极短 timeoutMs：unreachable / a tiny timeout answers unreachable", asyn
   }
 });
 
+test("readState 解析 clock_frames：有值取用，缺字段/非数字/负数按 0", async () => {
+  for (const [value, expected] of [
+    [4, 4],
+    ["3", 0],
+    [-1, 0],
+    [undefined, 0],
+  ] as const) {
+    const state: Record<string, unknown> = { ...CANVAS_STATE };
+    delete state.clock_frames;
+    if (value !== undefined) state.clock_frames = value;
+    const device = await startFakeDevice({ state });
+    try {
+      const read = await readState({ host: "127.0.0.1", port: device.port });
+      assert.equal(read.ok, true);
+      assert.equal(read.ok === true && read.clockFrames, expected, `clock_frames=${String(value)}`);
+      // 既有字段不受影响。/ The existing fields stay untouched.
+      assert.equal(read.ok === true && read.frames, CANVAS_STATE.frames);
+    } finally {
+      await device.close();
+    }
+  }
+});
+
+test("pushClock 200：探活后 POST /clock，JSON 正文与头正确", async () => {
+  const device = await startFakeDevice();
+  try {
+    const payload = JSON.stringify({
+      v: 1,
+      utc: 1768455845,
+      lunar: "腊月廿六",
+      festival: "",
+      weather: null,
+      quote: null,
+      tasks: { total: 0, items: [] },
+    });
+    const pushed = expectSuccess(await pushClock({ host: "127.0.0.1", port: device.port }, payload, NO_LIMIT));
+    assert.equal(pushed.pages, 1);
+    assert.ok(pushed.elapsedMs >= 0);
+    const clocks = device.clockRequests();
+    assert.equal(clocks.length, 1);
+    assert.equal(clocks[0]!.method, "POST");
+    assert.equal(header(clocks[0]!.headers, "content-type"), "application/json");
+    assert.equal(header(clocks[0]!.headers, "content-length"), String(Buffer.byteLength(payload)));
+    assert.equal(clocks[0]!.body.toString("utf8"), payload);
+    // 先探活再推。/ Probes first, then pushes.
+    assert.equal(device.requests[0]!.path, "/state");
+    assert.equal(device.requests[1]!.path, "/clock");
+  } finally {
+    await device.close();
+  }
+});
+
+test("pushClock 400 → bad_payload + status + 响应文本", async () => {
+  const device = await startFakeDevice({ clockStatus: 400, clockBody: "bad json: missing v" });
+  try {
+    const failure = expectFailure(await pushClock({ host: "127.0.0.1", port: device.port }, "{}", NO_LIMIT));
+    assert.equal(failure.reason, "bad_payload");
+    assert.equal(failure.status, 400);
+    assert.equal(failure.message, "bad json: missing v");
+  } finally {
+    await device.close();
+  }
+});
+
+test("pushClock 413 → bad_payload，响应文本截到 200 字", async () => {
+  const long = "x".repeat(400);
+  const device = await startFakeDevice({ clockStatus: 413, clockBody: long });
+  try {
+    const failure = expectFailure(await pushClock({ host: "127.0.0.1", port: device.port }, "{}", NO_LIMIT));
+    assert.equal(failure.reason, "bad_payload");
+    assert.equal(failure.status, 413);
+    assert.equal(failure.message?.length, 200);
+  } finally {
+    await device.close();
+  }
+});
+
+test("pushClock 503 → unreachable", async () => {
+  const device = await startFakeDevice({ clockStatus: 503 });
+  try {
+    const failure = expectFailure(await pushClock({ host: "127.0.0.1", port: device.port }, "{}", NO_LIMIT));
+    assert.equal(failure.reason, "unreachable");
+    assert.equal(failure.status, 503);
+  } finally {
+    await device.close();
+  }
+});
+
+test("pushClock 500 → http_error + status", async () => {
+  const device = await startFakeDevice({ clockStatus: 500 });
+  try {
+    const failure = expectFailure(await pushClock({ host: "127.0.0.1", port: device.port }, "{}", NO_LIMIT));
+    assert.equal(failure.reason, "http_error");
+    assert.equal(failure.status, 500);
+    assert.match(failure.message ?? "", /500/);
+  } finally {
+    await device.close();
+  }
+});
+
+test("pushClock 设备停在别的页面：not_canvas 且不发 /clock", async () => {
+  const device = await startFakeDevice({ state: { ...CANVAS_STATE, page: "home" } });
+  try {
+    const failure = expectFailure(await pushClock({ host: "127.0.0.1", port: device.port }, "{}", NO_LIMIT));
+    assert.equal(failure.reason, "not_canvas");
+    assert.equal(device.clockRequests().length, 0);
+    assert.equal(device.requests.length, 1);
+    assert.equal(device.requests[0]!.path, "/state");
+  } finally {
+    await device.close();
+  }
+});
+
+test("pushClock 端口无人监听：unreachable，不抛异常", async () => {
+  const device = await startFakeDevice();
+  const port = device.port;
+  await device.close();
+  const failure = expectFailure(await pushClock({ host: "127.0.0.1", port }, "{}", NO_LIMIT));
+  assert.equal(failure.reason, "unreachable");
+});
+
+test("pushClock 极短 timeoutMs：unreachable", async () => {
+  const device = await startFakeDevice({ clockDelayMs: 200 });
+  try {
+    const failure = expectFailure(
+      await pushClock({ host: "127.0.0.1", port: device.port }, "{}", { ...NO_LIMIT, timeoutMs: 20 }),
+    );
+    assert.equal(failure.reason, "unreachable");
+  } finally {
+    await device.close();
+  }
+});
+
 // 限频用例放最后：它把模块里的「上次成功时间」推到注入时钟上。
 // The rate-limit case runs last: it moves the module's last-accepted timestamp onto the injected clock.
 test("限频：同一时钟下第二次 too_soon，拨 61 s 后成功 / rate limit: too_soon, then fine 61 s later", async () => {
@@ -409,6 +560,31 @@ test("限频：同一时钟下第二次 too_soon，拨 61 s 后成功 / rate lim
     current = base + 61_000;
     expectSuccess(await pushPages(target, [frame()], { now }));
     assert.equal(device.imageRequests().length, sent + 1);
+  } finally {
+    await device.close();
+  }
+});
+
+test("限频：pushPages 与 pushClock 共用上次成功时刻", async () => {
+  const device = await startFakeDevice();
+  try {
+    const target = { host: "127.0.0.1", port: device.port };
+    const base = Date.now() + 7_200_000;
+    let current = base;
+    const now = () => current;
+
+    expectSuccess(await pushClock(target, "{}", { now }));
+    assert.equal(device.clockRequests().length, 1);
+
+    // 刚推完快照：整组推送在同一个时钟下被限频。
+    // Right after a snapshot push, a whole-set push is rate limited on the same clock.
+    const tooSoon = expectFailure(await pushPages(target, [frame()], { now }));
+    assert.equal(tooSoon.reason, "too_soon");
+    assert.equal(device.imageRequests().length, 0);
+
+    current = base + 61_000;
+    expectSuccess(await pushClock(target, "{}", { now }));
+    assert.equal(device.clockRequests().length, 2);
   } finally {
     await device.close();
   }
