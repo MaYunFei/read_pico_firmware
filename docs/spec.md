@@ -479,6 +479,36 @@ yf-server 每 60 s 一拍
 | 3 | 连续观察 6 h（一次兜底推送周期内），面板时间与手机相差 ≤ 30 s | 真机目视 |
 | 4 | 重启 / 断电再开机后持久帧时钟仍准确（残留 RTC 已被 30 分钟写回保持） | 真机 |
 | 5 | 不回归：分钟变化只 DU 时钟矩形；内容变化或 6 h 兜底推送仍能校准 | 真机 + 宿主测试 |
+## M26：画布页网络状态透传与自动重连（2026-12-15）
+状态：已确认
+### 背景
+刷完固件后设备屏幕一直显示「连接中…」，手动点「重试连接」才连上。查因：
+- 开机时 AP 偶尔返回 `Association refused temporarily`（WPA3-SAE），`read_pico_net` 的有界重连
+  在 25 s / 5 次后放弃（`read_pico_net_policy.h`），之后不会再自动重试。
+- `read_pico_canvas_get_status()` 只复制画布自身的 `last_error`，没有复制网络的
+  `sta_failed` / `last_error`（`components/read_pico_canvas/read_pico_canvas.c:133`），
+  而状态页用 `last_error == ESP_ERR_TIMEOUT` 判超时（`main/apps/app_canvas.c:1033/1129`），
+  所以网络放弃后界面仍永远显示「连接中…」且不重绘；只能靠手动按钮 `start_service(STA)`。
+取舍见 `docs/adr/0010-canvas-net-auto-retry.md`。
+### 目标
+1. `read_pico_canvas_status_t` 增加 `net_failed`（来自 `read_pico_net_status_t.sta_failed`），
+   `read_pico_canvas_get_status()` 透传。
+2. 状态页两处「连接超时 / 连接中…」改用 `s_status.net_failed` 判定；`status_changed()` 把 `net_failed` 纳入比较，
+   放弃后能重绘为「连接超时」。
+3. 画布页 STA 模式、未联网且 `net_failed` 时，每 60 s 自动重跑一次 `start_service(READ_PICO_NET_MODE_STA)`
+   （与点「重试连接」同一路径），不用人工介入；联网成功或手动操作后计时清零。
+### 非目标
+- 不改 `read_pico_net` 的有界重连窗口（仍 25 s / 5 次一轮），不改 WPA3 / 省电档。
+- 不改传书页的网络 UI 与重连逻辑。
+- 不加 NTP / mDNS 改动；服务端 `device.host=readpico.local` 保持不变。
+- 不改 `/state` JSON 字段。
+### 验收标准
+| # | 标准 | 怎么验证 |
+| --- | --- | --- |
+| 1 | 网络重连放弃后状态页显示「连接超时」并完成重绘，不再停在「连接中…」 | 真机（架构师）+ 代码走查 |
+| 2 | 放弃后 60 s 内自动发起重连；连上后恢复正常推送 | 真机串口日志 + `/state` |
+| 3 | 正常开机自动连上时行为不变，不额外重启服务 | 真机串口日志 |
+| 4 | 代码编译通过且 `./tools/run_canvas_host_tests.sh` 通过 | `idf.py -B build-impl build` + 宿主测试 |
 ## 附：M18 状态
 
 M18（插电与充电态优化）已收尾，T-001…T-007 全部通过并本地提交。人工验收 4 条的结论与遗留项

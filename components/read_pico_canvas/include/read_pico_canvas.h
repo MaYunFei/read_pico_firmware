@@ -158,6 +158,7 @@ typedef struct {
     bool wifi_configured;        ///< 存在已保存凭据 / Saved credentials exist
     bool network_ready;          ///< 已取得地址 / Address acquired
     bool mdns_started;           ///< mDNS 已注册 / mDNS registered
+    bool net_failed;             ///< 网络本轮重连已放弃 / Network retry round gave up
     char ssid[33];               ///< 热点名 / Hotspot name
     char wifi_ssid[33];          ///< 已保存网络名 / Saved network name
     char ip[16];                 ///< 点分地址，未联网为空 / Dotted address, empty when offline

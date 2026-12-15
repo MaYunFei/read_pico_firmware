@@ -71,6 +71,8 @@ static const char* TAG_LISTEN = "listen_page";
 // 未拿到地址时缩短状态轮询，让“已连接”和 IP 更快上屏。
 // Poll status faster until an address arrives so "connected" and the IP reach the screen sooner.
 #define CANVAS_CONNECT_POLL_MS 250
+// 自动重连间隔 / Auto-retry interval.
+#define CANVAS_NET_RETRY_MS 60000
 #define NETWORK_ROWS 6
 #define NETWORK_ROWS_LAND 4
 #define PASSWORD_MAX 64
@@ -151,6 +153,8 @@ static read_pico_canvas_status_t s_status;
 // The framebuffer the page was handed, read by GET /screen; recorded on the first render.
 static uint8_t* s_screen_fb;
 static int64_t s_poll_ms;
+// 上次自动重连时刻；0 表示未计时。/ Stamp of the last auto retry; 0 means not timing.
+static int64_t s_retry_ms;
 // 充电态的独立低频轮询时刻，与状态轮询分开。
 // Own low-rate poll stamp for the charge state, kept apart from the status poll.
 static int64_t s_power_poll_ms;
@@ -807,6 +811,9 @@ static void canvas_set_orientation(const char* gear, void* ctx) {
 
 static esp_err_t start_service(read_pico_net_mode_t mode) {
     read_pico_canvas_stop();
+    // 任何重启都从此时起重新计自动重连。
+    // Any restart resets the auto-retry clock from here.
+    s_retry_ms = 0;
     read_pico_canvas_cfg_t cfg = {
         .sink = canvas_sink,
         .sink_ctx = NULL,
@@ -1030,7 +1037,7 @@ static void draw_status_view_landscape(uint8_t* fb) {
         draw_row(fb, ry, "网络", line);
         snprintf(line, sizeof(line), "%s", s_status.network_ready
                      ? (s_status.ip[0] ? s_status.ip : "已连接")
-                     : (s_status.last_error == ESP_ERR_TIMEOUT ? "连接超时" : "连接中…"));
+                     : (s_status.net_failed ? "连接超时" : "连接中…"));
         fit_label(line, UI_PX_VALUE_SM, 380);
         draw_row(fb, ry + 48, "地址", line);
         if (s_page_count > 1) {
@@ -1126,7 +1133,7 @@ static void draw_status_view(uint8_t* fb) {
         draw_row(fb, y, "网络", line);
         snprintf(line, sizeof(line), "%s", s_status.network_ready
                      ? (s_status.ip[0] ? s_status.ip : "已连接")
-                     : (s_status.last_error == ESP_ERR_TIMEOUT ? "连接超时" : "连接中…"));
+                     : (s_status.net_failed ? "连接超时" : "连接中…"));
         draw_row(fb, y + 56, "地址", line);
         if (s_page_count > 1) {
             snprintf(line, sizeof(line), "%u 帧 · 失败 %u · %u 页", s_status.frames,
@@ -2078,6 +2085,7 @@ static void canvas_enter(app_ctx_t* ctx) {
     s_last_ms = 0;
     s_show_status = true;
     s_poll_ms = 0;
+    s_retry_ms = 0;
     s_power_poll_ms = 0;
     s_last_present_ms = 0;
     s_held_seq = 0;
@@ -2230,6 +2238,7 @@ static void canvas_media_lost(app_ctx_t* ctx) {
 static bool status_changed(const read_pico_canvas_status_t* a, const read_pico_canvas_status_t* b) {
     return a->mode != b->mode || a->wifi_configured != b->wifi_configured ||
            a->network_ready != b->network_ready || a->mdns_started != b->mdns_started ||
+           a->net_failed != b->net_failed ||
            a->frames != b->frames || a->failures != b->failures ||
            a->last_upload_ms != b->last_upload_ms || a->last_error != b->last_error ||
            strcmp(a->ssid, b->ssid) || strcmp(a->wifi_ssid, b->wifi_ssid) ||
@@ -2554,6 +2563,25 @@ static app_redraw_t canvas_tick_impl(app_ctx_t* ctx) {
     }
 
     if (ctx->consumed) return redraw;
+
+    // STA 本轮重连放弃后每 60 秒自动重跑一次。
+    // After an STA retry round gives up, rerun it once every 60 s.
+    if (s_service_started && s_mode == READ_PICO_NET_MODE_STA &&
+        !s_status.network_ready && s_status.net_failed) {
+        if (s_retry_ms == 0) {
+            // 本轮只开始计时，不立刻重启。/ This tick only starts the clock; no restart yet.
+            s_retry_ms = ctx->now_ms;
+        } else if (ctx->now_ms - s_retry_ms >= CANVAS_NET_RETRY_MS) {
+            s_retry_ms = 0;
+            ESP_LOGI(TAG, "net retry sta");
+            start_service(READ_PICO_NET_MODE_STA);
+            read_pico_canvas_get_status(&s_status);
+            return APP_REDRAW_PAGE;
+        }
+    } else if (s_status.network_ready) {
+        // 联网成功清零。/ Clear the clock once the network is up.
+        s_retry_ms = 0;
+    }
 
     if (s_screen == SCREEN_MODE_LISTEN) {
         return listen_tick_ui(ctx, redraw);

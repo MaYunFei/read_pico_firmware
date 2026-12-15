@@ -136,6 +136,7 @@ void read_pico_canvas_get_status(read_pico_canvas_status_t* out) {
     out->wifi_configured = net.wifi_configured;
     out->network_ready = net.network_ready;
     out->mdns_started = net.mdns_started;
+    out->net_failed = net.sta_failed;
     memcpy(out->ssid, net.ssid, sizeof(out->ssid));
     memcpy(out->wifi_ssid, net.wifi_ssid, sizeof(out->wifi_ssid));
     memcpy(out->ip, net.ip, sizeof(out->ip));
