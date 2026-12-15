@@ -30,7 +30,10 @@ import {
   compactDateText,
   paintClockBoard,
   shiftBreak,
+  taskCountText,
+  taskHeadingText,
   todayPlan,
+  weatherRangeText,
   type ClockBoardInput,
   type ClockTask,
   type ClockTaskPlan,
@@ -49,6 +52,11 @@ const PIXELS = WIDTH * HEIGHT;
 const BODY_TOP = CLOCK_BOARD.margin + CLOCK_BOARD.topBarHeight + CLOCK_BOARD.topRule;
 // 天气段内容顶：矩形底 + 16 + 6 = 333。/ Weather content top: rect bottom + 16 + 6 = 333.
 const WEATHER_TOP = 333;
+// 天气横线 y=327，竖线 x=585，右边界 x=1176。
+// Weather rule y=327, column divider x=585, right edge x=1176.
+const WEATHER_RULE_Y = 327;
+const COLUMN_LINE_X = CLOCK_BOARD.margin + CLOCK_BOARD.leftWidth;
+const RIGHT_RIGHT = WIDTH - CLOCK_BOARD.margin;
 
 // 2026-12-13 12:30 上海 / 同日 04:30 UTC。/ 2026-12-13 12:30 in Shanghai, 04:30 the same day in UTC.
 const NOW = Date.UTC(2026, 11, 13, 4, 30, 0);
@@ -150,17 +158,48 @@ function rowInk(gray: Uint8Array, y: number, left: number, width: number): numbe
 // 把区域内的墨按行切成互不相连的条带，返回每条带的 [起始行, 结束行再减一]。
 // Split the area's ink into row-contiguous bands and return each band's first and last row.
 function inkBands(gray: Uint8Array, left: number, width: number): Array<[number, number]> {
+  return bandScan(gray, left, width, BODY_TOP, HEIGHT, 255);
+}
+
+// 区域里黑墨（灰度 < 128）按行切成的条带；抗锯齿灰阶不算。
+// Row-contiguous bands of black ink (gray < 128); antialias grays do not count.
+function darkBands(
+  gray: Uint8Array,
+  left: number,
+  width: number,
+  top: number = BODY_TOP,
+  bottom: number = HEIGHT,
+): Array<[number, number]> {
+  return bandScan(gray, left, width, top, bottom, 128);
+}
+
+// 按行扫墨：灰度低于 threshold 的像素算墨，连续若干行合成一条带。
+// Scan ink by row: a pixel below threshold counts as ink, and contiguous rows form one band.
+function bandScan(
+  gray: Uint8Array,
+  left: number,
+  width: number,
+  top: number,
+  bottom: number,
+  threshold: number,
+): Array<[number, number]> {
   const bands: Array<[number, number]> = [];
   let start = -1;
-  for (let y = BODY_TOP; y < HEIGHT; y += 1) {
-    const inked = rowInk(gray, y, left, width) > 0;
+  for (let y = top; y < bottom; y += 1) {
+    let inked = false;
+    for (let x = left; x < left + width; x += 1) {
+      if (pixelAt(gray, x, y) < threshold) {
+        inked = true;
+        break;
+      }
+    }
     if (inked && start < 0) start = y;
     if (!inked && start >= 0) {
       bands.push([start, y - 1]);
       start = -1;
     }
   }
-  if (start >= 0) bands.push([start, HEIGHT - 1]);
+  if (start >= 0) bands.push([start, bottom - 1]);
   return bands;
 }
 
@@ -538,21 +577,14 @@ test("右栏：quote 为 null 且计划为空时仍有细线与「今天没有�
   assertRightColumnInside(gray);
 });
 
-test("右栏：3 条任务 + 2 条溢出时多出「还有 2 项」那一行", () => {
+test("右栏：3 条任务 + 2 条溢出合计 5 条时计数写 05，溢出不再单独成行", () => {
   const shown = [task("第一条", "今天"), task("第二条", "12-12", true), task("第三条", "11-30")];
-  const three = paintClockBoard(input({ quote: null, plan: plan(shown, 0) }));
   const five = paintClockBoard(input({ quote: null, plan: plan(shown, 2) }));
-
-  const threeBands = inkBands(three, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  const fiveBands = inkBands(five, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  // 细线 + 小标题 + 3 行 = 5 条带；有溢出时多一条在最后。
-  // Hairline + heading + 3 rows = 5 bands; the overflow adds exactly one more, at the end.
-  assert.equal(threeBands.length, 5);
-  assert.equal(fiveBands.length, 6);
-  const lastThree = threeBands.at(-1)!;
-  const lastFive = fiveBands.at(-1)!;
-  assert.ok(lastFive[0] > lastThree[0], "溢出那一行应画在任务行下面 / the overflow line sits below the rows");
-  assert.ok(rowInk(five, lastFive[0], CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft) > 0);
+  const bands = inkBands(five, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+  // 任务横线 + 标题 + 3 行 + 2 条行间细线 = 7 条带，没有旧的「还有 N 项」行。
+  // Tasks rule + heading + 3 rows + 2 hairlines = 7 bands; no old overflow line.
+  assert.equal(bands.length, 7);
+  assert.equal(taskCountText(shown.length + 2), "05");
   assertRightColumnInside(five);
 });
 
@@ -594,49 +626,149 @@ test("右栏：7 条计划 + 名言 + 农历仍落在下边界以内", () => {
   assertRightColumnInside(gray);
 });
 
-test("右栏：6 条计划全部放得下，不出现计数行", () => {
+test("右栏：6 条计划只画前 5 行，第 6 行不落墨，计数写 06", () => {
   const rows = taskRows(6);
-  const gray = paintClockBoard(input({ quote: null, plan: plan(rows) }));
-  const bands = inkBands(gray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  // 细线 + 小标题 + 6 行：新任务区高度下六条都在版面上，所以没有「还有 N 项」那一行。
-  // Hairline + heading + six rows: six fit in the new task area, so no「还有 N 项」line.
-  assert.equal(bands.length, 2 + rows.length);
-  assertRightColumnAboveBottom(gray);
-  assertRightColumnInside(gray);
+  const six = paintClockBoard(input({ quote: null, plan: plan(rows) }));
+  const five = paintClockBoard(input({ quote: null, plan: plan(rows.slice(0, 5)) }));
+  const bands = inkBands(six, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
+  // 任务横线 + 标题 + 5 行 + 4 条行间细线 = 11 条带。
+  // Tasks rule + heading + 5 rows + 4 hairlines = 11 bands.
+  assert.equal(bands.length, 11);
+  assert.equal(taskCountText(6), "06");
+  // 标题带以下两帧逐像素相同：第 6 行没有画出来，只在计数里体现。
+  // Below the heading band both frames match pixel for pixel: row 6 is counted, not painted.
+  const heading = bands[1]!;
+  for (let y = heading[1] + 1; y < HEIGHT; y += 1) {
+    for (let x = CLOCK_BOARD.rightLeft; x < WIDTH; x += 1) {
+      assert.equal(pixelAt(six, x, y), pixelAt(five, x, y), `第 6 行落墨了：(${x}, ${y})`);
+    }
+  }
+  assertRightColumnAboveBottom(six);
+  assertRightColumnInside(six);
 });
 
-test("右栏：计划超过高度时按高度截断，最后一行是「还有 N 项」", () => {
-  // taskplan 的上限是 12 条；手搭 13 条就是安全阀里的那一格，截断只能在这里验证。
-  // taskplan caps at twelve, so a hand-built thirteen is exactly the safety-valve case where the
-  // trim can be seen.
+test("右栏：13 条计划也只画 5 行，计数写 13", () => {
   const rows = taskRows(13);
   const gray = paintClockBoard(input({ quote: null, plan: plan(rows) }));
   const bands = inkBands(gray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-
-  // 细线 + 小标题 + 画出来的 f 行 + 一行「还有 N 项」= f + 3 条带。
-  // Hairline + heading + f painted rows + one count line = f + 3 bands.
-  const paintedRows = bands.length - 3;
-  assert.ok(paintedRows < rows.length, `13 条一条也没截：${paintedRows} 行 / not truncated: ${paintedRows} rows`);
-  assert.ok(paintedRows >= 1, `一行都没画：${bands.length} 条带 / no rows painted: ${bands.length} bands`);
+  assert.equal(bands.length, 11);
+  assert.equal(taskCountText(13), "13");
   assertRightColumnAboveBottom(gray);
   assertRightColumnInside(gray);
-
-  // 只画前 f 行、不计溢出的那一帧正好少掉最后一条带：多出来的就是「还有 N 项」。
-  // A frame with just the first f rows and no overflow loses exactly the last band: that band is
-  // the「还有 N 项」line.
-  const rowsOnly = paintClockBoard(input({ quote: null, plan: plan(rows.slice(0, paintedRows)) }));
-  const rowsOnlyBands = inkBands(rowsOnly, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  assert.equal(rowsOnlyBands.length, paintedRows + 2);
-  assert.equal(bands.length, rowsOnlyBands.length + 1);
 });
 
-test("右栏：标题里的「（数据过期）」后缀留着，项数照总数写", () => {
+test("右栏：标题里的「（数据过期）」后缀留着，写成 今日待办（数据过期）", () => {
+  assert.equal(taskHeadingText("今日 · 3 项"), "今日待办");
+  assert.equal(taskHeadingText("今日 · 3 项（数据过期）"), "今日待办（数据过期）");
   const rows = taskRows(3);
   const plain = paintClockBoard(input({ quote: null, plan: plan(rows) }));
   const stale = paintClockBoard(input({ quote: null, plan: { ...plan(rows), heading: "今日 · 3 项（数据过期）" } }));
-  // 排版只重写项数，后缀要活到落笔。
-  // The layout rewrites only the count, so the suffix has to reach the canvas.
+  // 排版只换标题文案，后缀要活到落笔。
+  // The layout swaps the heading text, so the suffix has to reach the canvas.
   assert.notDeepEqual(stale, plain);
+});
+
+test("右栏：待办标题 今日待办、计数补零到两位", () => {
+  assert.equal(taskCountText(0), "00");
+  assert.equal(taskCountText(5), "05");
+  assert.equal(taskCountText(13), "13");
+  const five = paintClockBoard(input({ quote: null, plan: plan(taskRows(5)) }));
+  const headingBand = darkBands(five, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft, 300, 350)[0]!;
+  // 标题行右端有计数墨（05 靠右边界）。
+  // The right end of the heading row carries the count (05 sits at the right margin).
+  assert.ok(
+    hasInk(five, RIGHT_RIGHT - 60, headingBand[0], 60, headingBand[1] - headingBand[0] + 1),
+    "标题行右端没有计数墨 / no count ink at the heading row's right end",
+  );
+});
+
+test("右栏：任务行高 52、复选框 20 px、行间细线最后一行不画", () => {
+  assert.equal(CLOCK_BOARD.taskBox, 20);
+  assert.equal(CLOCK_BOARD.taskSize, 26);
+  const rows = [task("第一条", "今天"), task("第二条", "")];
+  const gray = paintClockBoard(input({ quote: null, plan: plan(rows) }));
+  const bands = darkBands(gray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft, 350, HEIGHT);
+  assert.equal(bands.length, 2, `应恰好画 2 行任务 / expected exactly two task rows`);
+  assert.equal(bands[1]![0] - bands[0]![0], 52, "行高应为 52 / the row pitch should be 52");
+  // 两行之间画 1 px #E2E2E2 细线（灰度 226），最后一行之后不画。
+  // Between the two rows sits one 1 px #E2E2E2 hairline (gray 226), none after the last row.
+  const separators: number[] = [];
+  for (let y = 350; y < HEIGHT; y += 1) {
+    if (pixelAt(gray, 900, y) === 226) separators.push(y);
+  }
+  assert.equal(separators.length, 1);
+  assert.ok(separators[0]! > bands[0]![1] && separators[0]! < bands[1]![0]);
+  // 复选框边框 #555555（灰度 85）落在第 1 行左边。
+  // The checkbox border #555555 (gray 85) sits at the left of row 1.
+  assert.ok(
+    hasInk(gray, CLOCK_BOARD.rightLeft, bands[0]![0], CLOCK_BOARD.taskBox, bands[0]![1] - bands[0]![0] + 1),
+  );
+});
+
+test("右栏与左栏：任务横线、天气横线与竖线都落 #BBBBBB", () => {
+  const gray = paintClockBoard(input({ quote: null, plan: EMPTY_PLAN }));
+  // 待办横线：y=315，从 rightLeft 到 rightRight。
+  // Tasks rule: y=315, from rightLeft to rightRight.
+  for (const x of [CLOCK_BOARD.rightLeft, 900, RIGHT_RIGHT - 1]) {
+    assert.equal(pixelAt(gray, x, 315), 187, `待办横线 ${x},315 不是 #BBBBBB`);
+  }
+  assert.equal(pixelAt(gray, CLOCK_BOARD.rightLeft - 1, 315), 255);
+  assert.equal(pixelAt(gray, RIGHT_RIGHT, 315), 255);
+  // 天气横线：y=327，从左栏左边到 margin + leftWidth (585)。
+  // Weather rule: y=327, from the left column's left edge to margin + leftWidth (585).
+  for (const x of [CLOCK_BOARD.margin, 300, COLUMN_LINE_X - 1]) {
+    assert.equal(pixelAt(gray, x, WEATHER_RULE_Y), 187, `天气横线 ${x},${WEATHER_RULE_Y} 不是 #BBBBBB`);
+  }
+  assert.equal(pixelAt(gray, COLUMN_LINE_X + 1, WEATHER_RULE_Y), 255);
+  // 竖线：x=585，从 BODY_TOP (106) 到 height - margin (644)，不含 644。
+  // Column divider: x=585, from BODY_TOP (106) to height - margin (644), excluding 644.
+  for (const y of [BODY_TOP, 400, HEIGHT - CLOCK_BOARD.margin - 1]) {
+    assert.equal(pixelAt(gray, COLUMN_LINE_X, y), 187, `竖线 ${COLUMN_LINE_X},${y} 不是 #BBBBBB`);
+  }
+  assert.equal(pixelAt(gray, COLUMN_LINE_X, HEIGHT - CLOCK_BOARD.margin), 255);
+});
+
+test("右栏：名言用 34 px 衬线，最多 3 行，作者右对齐", () => {
+  assert.equal(CLOCK_BOARD.quoteSize, 34);
+  const longQuote = {
+    text: "君子坦荡荡，小人长戚戚。学而时习之，不亦说乎。有朋自远方来，不亦乐乎。人不知而不愠，不亦君子乎？",
+    author: "孔子",
+  };
+  const gray = paintClockBoard(input({ quote: longQuote }));
+  // 名言区正文（x >= 正文左沿 644）的黑墨条带 = 最多 3 行正文 + 1 行作者。
+  // Dark-ink bands right of the body edge (644) = at most 3 body lines plus 1 author line.
+  const bands = darkBands(
+    gray,
+    CLOCK_BOARD.rightLeft + 22,
+    RIGHT_RIGHT - (CLOCK_BOARD.rightLeft + 22),
+    106,
+    315,
+  );
+  assert.equal(bands.length, 4, `名言区有 ${bands.length} 条黑墨带 / expected 3 lines plus author`);
+  const authorBand = bands[3]!;
+  // 作者右对齐到右边界（1176 前 80 px 内有墨）。
+  // The author is right-aligned to the margin (ink within 80 px left of 1176).
+  assert.ok(
+    hasInk(gray, RIGHT_RIGHT - 80, authorBand[0], 80, authorBand[1] - authorBand[0] + 1),
+    "作者不在右栏右侧 / author is not on the right side",
+  );
+  // 装饰引号：正文左上方有 #DDDDDD 浅灰墨。
+  // Decorative mark: light gray #DDDDDD ink above-left of the body.
+  let markInk = 0;
+  for (let y = 110; y < 170; y += 1) {
+    for (let x = 660; x < 760; x += 1) {
+      const value = pixelAt(gray, x, y);
+      if (value >= 210 && value <= 235) markInk += 1;
+    }
+  }
+  assert.ok(markInk > 50, `装饰引号没墨：${markInk} px / no decorative mark ink`);
+});
+
+test("天气区间文案：负温也用「 ~ 」，没有天气时一个破折号", () => {
+  assert.equal(weatherRangeText(WEATHER), "6° ~ 18°");
+  assert.equal(weatherRangeText({ ...WEATHER, low: -7, high: -2 }), "-7° ~ -2°");
+  assert.equal(weatherRangeText({ ...WEATHER, low: -3, high: 5 }), "-3° ~ 5°");
+  assert.equal(weatherRangeText(null), "—");
 });
 
 /* ---- 折行避头 / Line-start prohibition ---- */
@@ -719,11 +851,12 @@ test("农历：移到顶部通栏，矩形下方只留天气", () => {
       assert.equal(pixelAt(withAlmanac, x, y), pixelAt(without, x, y), `顶栏外被农历改动：(${x}, ${y})`);
     }
   }
-  // 矩形下方只有天气一段，且从 weatherTop 开始。
-  // Below the rect only the weather run remains, starting at weatherTop.
+  // 矩形下方是 1 px 天气横线与天气段，天气内容从 weatherTop 开始。
+  // Below the rect sit the 1 px weather rule and the weather run, the content starting at weatherTop.
   const runs = inkRuns(withAlmanac, rect.y + rect.height + 1);
-  assert.equal(runs.length, 1, `矩形下方有 ${runs.length} 段墨 / expected only the weather run`);
-  assert.ok(runs[0]!.top >= WEATHER_TOP, `天气墨迹早于 ${WEATHER_TOP}：${runs[0]!.top}`);
+  assert.equal(runs.length, 2, `矩形下方有 ${runs.length} 段墨 / expected the weather rule and the weather run`);
+  assert.deepEqual([runs[0]!.top, runs[0]!.bottom], [WEATHER_RULE_Y, WEATHER_RULE_Y]);
+  assert.ok(runs[1]!.top >= WEATHER_TOP, `天气墨迹早于 ${WEATHER_TOP}：${runs[1]!.top}`);
 });
 
 test("农历：看板仍能画全（天气、名言、任务都在）", () => {
@@ -735,7 +868,8 @@ test("农历：看板仍能画全（天气、名言、任务都在）", () => {
   });
   const runs = inkRuns(gray, rect.y + rect.height + 1);
   assert.ok(runs.length >= 1, `矩形下方没有墨 / no ink below the rect`);
-  const weather = runs[0]!;
+  const weather = runs.find((run) => run.top >= WEATHER_TOP);
+  assert.ok(weather !== undefined, "矩形下方没有天气段 / no weather run below the rect");
   assert.ok(
     hasInk(gray, CLOCK_BOARD.margin, weather.top, CLOCK_BOARD.iconBox, weather.bottom - weather.top + 1),
     "天气图标没墨 / no ink in the weather icon",
@@ -829,12 +963,20 @@ test("固定分区：quoteTop=121、tasksRuleY=315、tasksTop=321", () => {
   const quoteGray = paintClockBoard(
     input({ quote: { text: "学而时习之，不亦说乎。", author: "孔子" }, plan: plan([task("写验收命令", "今天")]) }),
   );
-  const quoteBands = inkBands(quoteGray, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  assert.ok(quoteBands[0]![0] >= 121, `名言早于 quoteTop：${quoteBands[0]![0]}`);
+  const quoteBands = darkBands(
+    quoteGray,
+    CLOCK_BOARD.rightLeft + 22,
+    RIGHT_RIGHT - (CLOCK_BOARD.rightLeft + 22),
+    106,
+    315,
+  );
+  // 装饰引号允许从 quoteTop 上方几 px 起笔，但整段名言落在 tasksRuleY 之上。
+  // The decorative mark may start a few px above quoteTop, but the quote stays above tasksRuleY.
+  assert.ok(quoteBands[0]![0] >= 117, `名言早于 quoteTop 过多：${quoteBands[0]![0]}`);
   assert.ok(quoteBands[0]![1] < 315, `名言越过 tasksRuleY：${quoteBands[0]![1]}`);
-  // quote 为 null 时右栏第一条带就是任务细线，固定落在 tasksTop = 321。
-  // With a null quote the first right-column band is the task hairline, fixed at tasksTop = 321.
+  // quote 为 null 时右栏第一条带就是任务横线，固定落在 tasksRuleY = 315。
+  // With a null quote the first right-column band is the task rule, fixed at tasksRuleY = 315.
   const noQuote = paintClockBoard(input({ quote: null, plan: EMPTY_PLAN }));
   const bands = inkBands(noQuote, CLOCK_BOARD.rightLeft, WIDTH - CLOCK_BOARD.rightLeft);
-  assert.deepEqual(bands[0], [321, 321]);
+  assert.deepEqual(bands[0], [315, 315]);
 });

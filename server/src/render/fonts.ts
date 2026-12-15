@@ -10,8 +10,9 @@
  * downloaded, no network is used and no font is generated.
  *
  * 冻结：查找顺序是 READPICO_FONT → 常见 CJK 字体路径 → 已装家族；一个进程只注册一次。
+ * serif 找不到时回退无衬线家族。
  * Frozen: The order is READPICO_FONT, then the usual CJK font paths, then installed families;
- * registration happens once per process.
+ * registration happens once per process. Serif falls back to the sans family when none is found.
  */
 
 import { GlobalFonts } from "@napi-rs/canvas";
@@ -20,6 +21,9 @@ import { existsSync } from "node:fs";
 // 注册用的家族别名：换字体文件不影响调用方拼的 font 字符串。
 // Family alias used at registration, so swapping the file never changes a caller's font string.
 const FAMILY_ALIAS = "ReadPicoDashboard";
+
+// 衬线家族别名，与无衬线分开注册。/ The serif family alias, registered apart from the sans one.
+const SERIF_ALIAS = "ReadPicoSerif";
 
 // 候选路径按优先级排列：macOS 在前，其次常见 Linux 发行版的 Noto / 文泉驿位置。
 // Candidate paths in priority order: macOS first, then the Noto and WenQuanYi locations the
@@ -39,6 +43,14 @@ const CANDIDATE_PATHS: readonly string[] = [
   "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
 ];
 
+// 衬线候选路径按优先级排列：容器 Noto Serif 在前，macOS 宋体在后。
+// Serif candidate paths in priority order: container Noto Serif first, macOS Songti last.
+const SERIF_CANDIDATE_PATHS: readonly string[] = [
+  "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+  "/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
+  "/System/Library/Fonts/Supplemental/Songti.ttc",
+];
+
 // 路径全没命中时按家族名找已装字体，覆盖少数只装了单一 CJK 字体的机器。
 // Families to try when no path registers, covering machines with a single CJK family installed.
 const CANDIDATE_FAMILIES: readonly string[] = [
@@ -55,12 +67,35 @@ const CANDIDATE_FAMILIES: readonly string[] = [
 // The registered family name; an empty string means it has not been resolved yet.
 let cached: string | undefined;
 
+// 衬线家族注册结果；未算过时是 undefined。
+// The serif family registration; undefined until resolved.
+let cachedSerif: string | undefined;
+
 /// 取一个可用于绘制中文的字体家族名；找不到抛 Error，提示里给出可操作的下一步。
 /// The family name to paint Chinese with; raises an Error whose message names the next step.
 export function resolveFontFamily(): string {
   if (cached !== undefined) return cached;
   cached = lookup();
   return cached;
+}
+
+/// 取一个可用于绘制中文的衬线家族名；找不到回退无衬线家族，不抛错。
+/// The serif family name for Chinese; falls back to the sans family instead of raising.
+export function resolveSerifFamily(): string {
+  if (cachedSerif !== undefined) return cachedSerif;
+  cachedSerif = lookupSerif();
+  return cachedSerif;
+}
+
+// 衬线查找：先按候选路径注册，全失败就回退到无衬线家族。
+// Serif lookup: register from the candidate paths, falling back to the sans family on total miss.
+function lookupSerif(): string {
+  for (const path of SERIF_CANDIDATE_PATHS) {
+    if (!existsSync(path)) continue;
+    const family = register(path, SERIF_ALIAS);
+    if (family !== null) return family;
+  }
+  return resolveFontFamily();
 }
 
 // 真正的查找；与缓存分开，便于只在这里抛错。
@@ -101,10 +136,10 @@ function lookup(): string {
 // 注册一个字体文件并返回家族别名；文件读不了或不是字体重返回 null，让调用方继续找下一个。
 // Register one font file and return the family alias; a file that cannot be read or is not a
 // font returns null so the caller moves on to the next candidate.
-function register(path: string): string | null {
+function register(path: string, alias: string = FAMILY_ALIAS): string | null {
   try {
-    const key = GlobalFonts.registerFromPath(path, FAMILY_ALIAS);
-    return key === null ? null : FAMILY_ALIAS;
+    const key = GlobalFonts.registerFromPath(path, alias);
+    return key === null ? null : alias;
   } catch {
     return null;
   }
