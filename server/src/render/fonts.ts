@@ -10,9 +10,10 @@
  * downloaded, no network is used and no font is generated.
  *
  * 冻结：查找顺序是 READPICO_FONT → 常见 CJK 字体路径 → 已装家族；一个进程只注册一次。
- * serif 找不到时回退无衬线家族。
+ * serif 找不到时回退无衬线家族。`resolveFontFilePath()` 取路径时沿用同一查找顺序。
  * Frozen: The order is READPICO_FONT, then the usual CJK font paths, then installed families;
  * registration happens once per process. Serif falls back to the sans family when none is found.
+ * `resolveFontFilePath()` keeps the same order when it returns a path.
  */
 
 import { GlobalFonts } from "@napi-rs/canvas";
@@ -96,6 +97,28 @@ function lookupSerif(): string {
     if (family !== null) return family;
   }
   return resolveFontFamily();
+}
+
+/// 取一个可用于绘制中文的字体文件路径；找不到抛 Error，提示里给出可操作的下一步。
+/// The font file path to paint Chinese with; raises an Error whose message names the next step.
+export function resolveFontFilePath(): string {
+  const fromEnv = process.env.READPICO_FONT?.trim();
+  if (fromEnv !== undefined && fromEnv !== "") {
+    if (!existsSync(fromEnv)) {
+      throw new Error(`READPICO_FONT=${fromEnv} 不存在 / does not exist`);
+    }
+    return fromEnv;
+  }
+
+  for (const path of CANDIDATE_PATHS) {
+    if (existsSync(path)) return path;
+  }
+
+  throw new Error(
+    "找不到可画中文的字体 / no CJK-capable font found: " +
+      "设置 READPICO_FONT 指向 TTF/OTF 绝对路径（例：/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc） / " +
+      "set READPICO_FONT to an absolute TTF/OTF path",
+  );
 }
 
 // 真正的查找；与缓存分开，便于只在这里抛错。

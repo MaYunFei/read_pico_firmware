@@ -308,8 +308,13 @@ int main(int argc, char** argv)
     }
     helper_metrics_ctx_t metrics_ctx;
     memset(&metrics_ctx, 0, sizeof(metrics_ctx));
-    const int font_offset = stbtt_GetFontOffsetForIndex(font_data, 0);
-    if (font_offset < 0 || !stbtt_InitFont(&metrics_ctx.font, font_data, font_offset)) {
+    // 中文：TTC 取第 0 个字面；给不出合法偏移时退回偏移 0。
+    // English: Take face 0 of a TTC; fall back to offset 0 when no valid offset is reported.
+    int font_offset = stbtt_GetFontOffsetForIndex(font_data, 0);
+    if (font_offset < 0) {
+        font_offset = 0;
+    }
+    if (!stbtt_InitFont(&metrics_ctx.font, font_data, font_offset)) {
         free(font_data);
         fprintf(stderr, "invalid font: %s\n", argv[1]);
         return 1;
