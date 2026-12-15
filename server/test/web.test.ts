@@ -5,18 +5,14 @@
  * 中文：网页壳与预览图的路由测试。验七件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
  * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及网页壳接上了
  * 后端（四栏与时钟栏预览在 HTML 里、10 s 轮询在脚本里、口令不落持久存储、已无看板编辑器）。
- * 后半段是页面模型 `web/model.js` 的真单测：校验报出 `blocks[i].items[j].text` 路径、
- * `fromJson(toJson())` 往返、`toJson` 出 snake_case。
- * 全部走 `app.inject()` 与 Node 里直接 import，不占端口、不连真机、不连网。
+ * 全部走 `app.inject()`，不占端口、不连真机、不连网。
  *
  * English: Route tests for the page shell and the preview. Seven things are checked: static assets
  * skip the password check and escape the JSON content-type hook, the preview passes the password
  * check and answers with a real PNG, an out-of-range page reports `page`, `/api/health` does not
  * regress, and the page shell is wired to the backend (four panes and the clock pane's preview in
  * the HTML, the 10 s poll in the script, the password out of persistent storage, no dashboard editor
- * left). The second half unit-tests the page model `web/model.js`: validation reports a
- * `blocks[i].items[j].text` path, `fromJson(toJson())` round-trips, and `toJson` emits snake_case.
- * Everything goes through `app.inject()` and a plain Node import: no port, no device, no network.
+ * left). Everything goes through `app.inject()`: no port, no device, no network.
  */
 
 import assert from "node:assert/strict";
@@ -36,36 +32,6 @@ const PASSWORD = "s3cret";
 /// 非回环地址，模拟从内网另一台机器来的请求。
 /// A non-loopback address, standing in for a request from another machine on the LAN.
 const REMOTE_ADDRESS = "10.0.0.7";
-
-/// 页面模型的地址：编译产物在 dist/test/，源码在 web/，从本文件往上两级就是它。
-/// Where the page model lives: the build output sits in dist/test/ and the source in web/,
-/// so it is two levels up from this file.
-const MODEL_URL = new URL("../../web/model.js", import.meta.url).href;
-
-/// 页面模型的形状（只写测试用到的部分）。
-/// The page model's shape, limited to what the tests touch.
-type ModelItem = { text: string; detail: string; done?: boolean; status?: string };
-type ModelBlock =
-  | { type: "text"; heading: string; body: string }
-  | { type: "list" | "cards"; heading: string; items: ModelItem[] };
-type Model = {
-  title: string;
-  subtitle: string;
-  footer: string;
-  fontSize: string;
-  blocks: ModelBlock[];
-  extras: Record<string, unknown>;
-};
-type Problem = { path: string; message: string };
-type PageModel = {
-  fromJson(json: unknown): Model;
-  toJson(model: Model): Record<string, unknown>;
-  validate(model: Model): Problem[];
-};
-
-// 纯函数、无状态：整个文件 import 一次。
-// Pure functions with no state, so one import serves the whole file.
-const pageModel = (await import(MODEL_URL)) as unknown as PageModel;
 
 /// 一个临时配置目录里的服务；跑完关服务并删目录，不留给下一个用例。
 /// A service over a throwaway config directory; it is closed and the directory removed afterwards.
@@ -379,16 +345,6 @@ test("GET / 脚本走 module，且不再有编辑器表单", async () => {
   });
 });
 
-test("GET /model.js 免鉴权，内容类型是 JS，且导出 validate", async () => {
-  await withApp(async (app) => {
-    const response = await app.inject({ method: "GET", url: "/model.js", remoteAddress: REMOTE_ADDRESS });
-
-    assert.equal(response.statusCode, 200);
-    assert.match(String(response.headers["content-type"]), /javascript/);
-    assert.match(response.body, /export function validate/);
-  });
-});
-
 test("GET /app.js 不再用原生 required 拦保存，也不再 import model.js", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
@@ -397,65 +353,6 @@ test("GET /app.js 不再用原生 required 拦保存，也不再 import model.js
     assert.doesNotMatch(response.body, /\.required\s*=/);
     assert.doesNotMatch(response.body, /from "\.\/model\.js"/);
   });
-});
-
-test("model.validate 对空条目报出 blocks[2].items[0].text", () => {
-  const model = pageModel.fromJson({
-    title: "今日安排",
-    font_size: "standard",
-    blocks: [
-      { type: "text", heading: "提醒", body: "带伞" },
-      { type: "text", body: "" },
-      { type: "list", heading: "待办", items: [{ text: "" }] },
-    ],
-  });
-
-  const problems = pageModel.validate(model);
-
-  assert.equal(problems.length, 1);
-  assert.equal(problems[0].path, "blocks[2].items[0].text");
-  assert.match(problems[0].message, /block 3 item 1 needs text/);
-});
-
-test("model.validate 对空标题报 title，只有空白也算空", () => {
-  const model = pageModel.fromJson({ title: "  ", blocks: [] });
-
-  assert.deepEqual(
-    pageModel.validate(model).map((problem) => problem.path),
-    ["title"],
-  );
-});
-
-test("model 往返：fromJson(toJson(model)) 保住 font_size / done / status", () => {
-  const original: Model = {
-    title: "今日安排",
-    subtitle: "3 件事",
-    footer: "第 1 页",
-    fontSize: "large",
-    blocks: [
-      { type: "text", heading: "提醒", body: "下雨\n带伞" },
-      { type: "list", heading: "待办", items: [{ text: "买菜", detail: "菜场", done: true }] },
-      { type: "cards", heading: "进度", items: [{ text: "写卡", detail: "", status: "进行中" }] },
-    ],
-    extras: {},
-  };
-
-  assert.deepEqual(pageModel.fromJson(pageModel.toJson(original)), original);
-});
-
-test("model.toJson 出 snake_case，device_clock 原样带回", () => {
-  const model = pageModel.fromJson({
-    title: "今日安排",
-    font_size: "small",
-    device_clock: { rect: [1, 2, 3, 4], time_px: 40 },
-    blocks: [],
-  });
-
-  const json = pageModel.toJson(model);
-
-  assert.equal(json.font_size, "small");
-  assert.deepEqual(json.device_clock, { rect: [1, 2, 3, 4], time_px: 40 });
-  assert.equal(json.fontSize, undefined);
 });
 
 test("GET / 带照片上传块：多选、拖拽区、大图查看与轮播设置都在", async () => {

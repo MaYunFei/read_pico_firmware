@@ -2,17 +2,15 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：1bpp 抖动、打包与看板 JSON 解析的宿主测试。不联网、不碰设备。
+ * 中文：1bpp 抖动与打包的宿主测试。不联网、不碰设备。
  *
- * English: Host tests for the 1bpp dither/pack kernel and dashboard JSON parsing.
- * No network, no device.
+ * English: Host tests for the 1bpp dither/pack kernel. No network, no device.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import { BITMAP_BYTES, CANVAS_HEIGHT, CANVAS_WIDTH, bitsToPixels, grayTo1bpp } from "../src/render/bits.js";
-import { DashboardError, parseDashboard } from "../src/render/document.js";
 
 // 一帧指定灰度的灰度像素 / a gray frame filled with one level.
 function filled(level: number, width = CANVAS_WIDTH, height = CANVAS_HEIGHT): Uint8Array {
@@ -89,109 +87,6 @@ test("16 级灰阶梯：每级白像素比例随灰度单调不减", () => {
   }
   assert.equal(ratios[0], 0, "level 0 is all black");
   assert.ok(ratios[15]! > 0.99, "level 15 is nearly all white");
-});
-
-test("parseDashboard：最小文档给默认字号与空区块，坏字段抛 DashboardError", () => {
-  const minimal = parseDashboard({ title: "x" });
-  assert.equal(minimal.title, "x");
-  assert.equal(minimal.fontSize, "standard");
-  assert.deepEqual(minimal.blocks, []);
-
-  assert.throws(() => parseDashboard({ title: "x", font_size: "huge" }), DashboardError);
-  assert.throws(() => parseDashboard({ title: "x", blocks: [{ type: "chart" }] }), DashboardError);
-  assert.throws(() => parseDashboard({ blocks: [] }), DashboardError);
-  assert.throws(() => parseDashboard({ title: "x", blocks: {} }), DashboardError);
-  assert.throws(() => parseDashboard([]), DashboardError);
-  // 错误码要指名哪一层。/ The error code names the failing layer.
-  try {
-    parseDashboard({ title: "x", blocks: [{ type: "chart" }] });
-    assert.fail("expected DashboardError");
-  } catch (error) {
-    assert.ok(error instanceof DashboardError);
-    assert.equal(error.code, "block.type");
-  }
-});
-
-test("parseDashboard：真实样本的 text / list / cards 三块与条目字段", () => {
-  const document = parseDashboard({
-    title: "今日安排",
-    subtitle: "11 月 28 日 · 周五",
-    footer: "任务看板",
-    font_size: "standard",
-    blocks: [
-      {
-        type: "text",
-        heading: "提醒",
-        body: "上午 10:00 项目同步。把本周完成项和下周计划各写三条，会上过一遍。",
-      },
-      {
-        type: "list",
-        heading: "今天",
-        items: [
-          { text: "回复邮件", detail: "14:00 前" },
-          { text: "整理书架", done: true },
-          { text: "准备 M4 验收", detail: "晚上" },
-        ],
-      },
-      {
-        type: "cards",
-        heading: "项目",
-        items: [
-          { text: "M4 任务看板", detail: "Mac 端渲染卡片与列表，支持定时推送", status: "进行中" },
-          { text: "M5 听书同步", detail: "离线音文对齐与字节偏移高亮", status: "计划" },
-        ],
-      },
-    ],
-  });
-
-  assert.equal(document.title, "今日安排");
-  assert.equal(document.subtitle, "11 月 28 日 · 周五");
-  assert.equal(document.footer, "任务看板");
-  assert.equal(document.fontSize, "standard");
-  assert.equal(document.blocks.length, 3);
-
-  const [text, list, cards] = document.blocks;
-  assert.equal(text?.type, "text");
-  assert.deepEqual(text, { type: "text", heading: "提醒", body: "上午 10:00 项目同步。把本周完成项和下周计划各写三条，会上过一遍。" });
-
-  assert.equal(list?.type, "list");
-  assert.deepEqual(list, {
-    type: "list",
-    heading: "今天",
-    items: [{ text: "回复邮件", detail: "14:00 前" }, { text: "整理书架", done: true }, { text: "准备 M4 验收", detail: "晚上" }],
-  });
-
-  assert.equal(cards?.type, "cards");
-  assert.deepEqual(cards, {
-    type: "cards",
-    heading: "项目",
-    items: [
-      { text: "M4 任务看板", detail: "Mac 端渲染卡片与列表，支持定时推送", status: "进行中" },
-      { text: "M5 听书同步", detail: "离线音文对齐与字节偏移高亮", status: "计划" },
-    ],
-  });
-});
-
-test("parseDashboard：字号四档与未知字段忽略、device_clock 解析", () => {
-  for (const size of ["small", "standard", "large", "xlarge"] as const) {
-    assert.equal(parseDashboard({ title: "x", font_size: size }).fontSize, size);
-  }
-  const document = parseDashboard({
-    title: "x",
-    未知字段: { nested: true },
-    device_clock: { rect: [10, 20, 300, 90], time_px: 60, date_px: 24, date_gap: 8, font: "NotoSansSC" },
-    blocks: [{ type: "text", body: "正文", 未知: 1 }],
-  });
-  assert.deepEqual(document.deviceClock, {
-    rect: { x: 10, y: 20, width: 300, height: 90 },
-    timePx: 60,
-    datePx: 24,
-    dateGap: 8,
-    font: "NotoSansSC",
-  });
-  assert.deepEqual(document.blocks, [{ type: "text", body: "正文" }]);
-  // 不合法的 device_clock 当作没有，不挡整页。/ A malformed device_clock counts as absent.
-  assert.equal(parseDashboard({ title: "x", device_clock: { rect: "bad" } }).deviceClock, undefined);
 });
 
 test("grayTo1bpp：尺寸不符与宽高非法都抛错", () => {
