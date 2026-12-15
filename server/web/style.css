@@ -1,11 +1,11 @@
 /*
  * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；顶部是四栏标签与一行常驻状态条，
- * 768 px 以上看板栏开两列（左预览贴住滚动、右编辑器），其余三栏始终单列。
+ * 时钟栏预览按内容源取横/竖比例，四栏始终单列。
  * 不引外部字体与 CSS 框架，一个文件说完。
  *
  * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; the top holds the
- * four section tabs and one always-on status line, and from 768 px the Dashboard pane opens two
- * columns (the preview sticks while the editor scrolls); the other three panes stay single-column.
+ * four section tabs and one always-on status line, and the Clock pane's preview takes the landscape
+ * or portrait ratio of the content source; all four panes stay single-column.
  * No external font, no CSS framework, one file.
  */
 
@@ -96,8 +96,8 @@ body {
   border-color: var(--accent);
 }
 
-/* 内容源切换条：两个 chip 的观感照 tab，选中态跟着 aria-pressed 走，右边的提示只说「现在推的是哪个」。
-   The content-source bar: the two chips borrow the tab look, the selected state follows
+/* 内容源切换条：chip 的观感照 tab，选中态跟着 aria-pressed 走，右边的提示只说「现在推的是哪个」。
+   The content-source bar: the chips borrow the tab look, the selected state follows
    aria-pressed, and the note on the right only says which source is live. */
 .source-bar {
   display: flex;
@@ -152,9 +152,9 @@ body {
   margin: 0;
 }
 
-/* 一栏一屏：没选中的栏不占位，选中的栏按单列卡片排；宽屏只给看板栏开两列。
+/* 一栏一屏：没选中的栏不占位，选中的栏按单列卡片排。
    One section at a time: an unselected pane takes no space, a selected one stacks its cards in one
-   column, and only the Dashboard pane opens two columns on a wide screen. */
+   column. */
 .pane {
   display: none;
   gap: 12px;
@@ -566,142 +566,9 @@ code {
   border-radius: 10px;
 }
 
-/* 看板编辑器：字段与区块都沿用卡片里的同一套 token，不新造视觉。不允许横向溢出 ——
-   所有输入框与网格列都是 minmax(0, 1fr)。
-   The dashboard editor: fields and blocks reuse the card tokens instead of a second set. Nothing may
-   overflow sideways, so every input and grid column is minmax(0, 1fr). */
-.editor {
-  display: grid;
-  gap: 12px;
-}
-
-.editor-fields {
-  display: grid;
-  gap: 12px;
-}
-
-.editor .field {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.editor .field-label {
-  font-size: 13px;
-  color: var(--ink-soft);
-  overflow-wrap: anywhere;
-}
-
-.editor input,
-.editor select,
-.editor textarea {
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
-  padding: 8px 12px;
-  font: inherit;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-.editor textarea {
-  min-height: 88px;
-  resize: vertical;
-}
-
-/* 出错的字段：红框 + 实线加粗，色盲也能看出位置。
-   A field that failed: a red frame with a thicker line, so the position reads without colour. */
-.editor [data-invalid] {
-  border: 2px solid var(--bad);
-}
-
-.editor .field input[type="checkbox"] {
-  width: 24px;
-  min-height: 24px;
-  margin: 10px 0;
-}
-
-.blocks {
-  display: grid;
-  gap: 10px;
-}
-
-.blocks-empty {
-  margin: 0;
-  font-size: 13px;
-  color: var(--ink-soft);
-}
-
-/* 区块：淡底比卡片再深一层，与卡片本身区分；子控件用回卡片底色。
-   A block: one shade deeper than the card so the nesting reads, with its controls back on --card. */
-.block {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding: 10px;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-.block input,
-.block select,
-.block textarea {
-  background: var(--card);
-}
-
-.block-head {
-  display: grid;
-  gap: 8px;
-  align-items: end;
-}
-
-/* 区块序号：错误提示里的「第 2 个区块」与眼前的块对得上。序号占整行，两栏时也不挤。
-   The block number: "block 2" in an error message matches the block on screen. It takes the whole
-   row, so it never squeezes the two-column layout. */
-.block-no {
-  grid-column: 1 / -1;
-  font-size: 12px;
-  color: var(--ink-soft);
-}
-
-.items {
-  display: grid;
-  gap: 8px;
-}
-
-.item {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding: 8px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-}
-
-.item-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-/* 小按钮：行内操作不抢主按钮的宽度。
-   Small buttons: in-row actions never take the primary button's width. */
-button.small {
-  flex: 0 0 auto;
-  min-height: 36px;
-  padding: 6px 10px;
-  font-size: 13px;
-}
-
-/* 768 px 以上：照片卡与书库卡内部拆左右两栏，编辑器里的字段与清单行横排。窄屏回落单列。
-   看板栏两列从 1024 px 才开始（见文件末尾），768–1023 之间编辑器拿满宽。
-   From 768 px: the photo and book cards split into their own left and right columns, and the
-   editor's fields and list rows run side by side. A narrow screen falls back to one column. The
-   Dashboard's two columns only start at 1024 px (see the end of this file); between 768 and 1023
-   the editor takes the full width. */
+/* 768 px 以上：照片卡与书库卡内部拆左右两栏。窄屏回落单列。
+   From 768 px: the photo and book cards split into their own left and right columns. A narrow screen
+   falls back to one column. */
 @media (min-width: 768px) {
   .shell {
     padding: 24px;
@@ -717,55 +584,5 @@ button.small {
     margin-top: 0;
     max-height: 56vh;
     overflow-y: auto;
-  }
-
-  .editor-fields {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .block-head {
-    grid-template-columns: minmax(0, 140px) minmax(0, 1fr) auto;
-  }
-
-  /* 清单行三列：窄标签（完成 / 状态）吃 auto，文字与说明各占一列输入，按钮独占第二行右对齐。
-     四列时两个 auto 列会把输入挤到十几 px。
-     Three columns per row: the narrow label (done / status) takes `auto`, text and detail get one
-     input column each, and the buttons own a second row, flush right. With four columns the two
-     `auto` columns squeezed the inputs down to a dozen pixels. */
-  .item {
-    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
-    align-items: end;
-  }
-
-  .item .field-label {
-    white-space: nowrap;
-  }
-
-  .item-actions {
-    grid-column: 1 / -1;
-    justify-content: flex-end;
-  }
-}
-
-/* 1024 px 以上：看板栏两列（预览在左并贴住滚动、编辑器在右）。768–1023 的编辑器只剩 288 px，
-   区块小标题输入会被压成 0，所以这条断点从 768 抬到 1024。
-   From 1024 px: the Dashboard pane opens two columns (the preview on the left sticks while the
-   editor scrolls on the right). Between 768 and 1023 the editor was down to 288 px and the block
-   heading input collapsed to 0, so this breakpoint moved up from 768. */
-@media (min-width: 1024px) {
-  .pane[data-pane="dashboard"] {
-    grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .pane[data-pane="dashboard"] .card-preview {
-    position: sticky;
-    top: 72px;
-  }
-  /* 横版预览在 420 px 的左列里太小，整栏给它一列；用 :has() 而不是给 body 挂 data-source。
-     A landscape preview is too small in the 420 px left column, so the pane gives it the whole
-     width; this uses :has() rather than a data-source attribute on body. */
-  .pane[data-pane="dashboard"]:has(.preview[data-orientation="landscape"]) {
-    grid-template-columns: minmax(0, 1fr);
   }
 }

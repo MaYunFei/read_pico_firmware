@@ -1,29 +1,29 @@
 <!DOCTYPE html>
 <!--
-  中文：网页壳。手机先行的单页：顶部四栏（看板 / 照片 / 书库 / 设备）加一行常驻状态条。看板栏是
-  服务端预览图与编辑器，状态条上是设备状态、上次推送、立即推送与操作结果。所有数据都从 /api 拿；
+  中文：网页壳。手机先行的单页：顶部四栏（时钟 / 照片 / 书库 / 设备）加一行常驻状态条。时钟栏只有
+  服务端预览图，状态条上是设备状态、上次推送、立即推送与操作结果。所有数据都从 /api 拿；
   页面本身是静态的，没有秘密。
 
-  English: The page shell. One mobile-first page: four top sections (Dashboard / Photo / Books /
-  Device) plus one always-on status line. The Dashboard section holds the server-rendered preview and
-  the editor; the status line carries the device state, the last push, Push now and the result of an
+  English: The page shell. One mobile-first page: four top sections (Clock / Photo / Books /
+  Device) plus one always-on status line. The Clock section holds only the server-rendered preview;
+  the status line carries the device state, the last push, Push now and the result of an
   action. Every datum comes from /api; the page itself is static and holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>小纸 Pico 看板</title>
+    <title>小纸 Pico</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <main class="shell">
       <header class="topbar">
-        <h1 class="title">小纸 Pico 看板</h1>
+        <h1 class="title">小纸 Pico</h1>
 
         <nav class="tabs" role="tablist" aria-label="功能">
-          <button type="button" class="tab" role="tab" data-pane="dashboard" aria-selected="true" aria-controls="pane-dashboard">看板</button>
+          <button type="button" class="tab" role="tab" data-pane="clock" aria-selected="true" aria-controls="pane-clock">时钟</button>
           <button type="button" class="tab" role="tab" data-pane="photo" aria-selected="false" aria-controls="pane-photo">照片</button>
           <button type="button" class="tab" role="tab" data-pane="books" aria-selected="false" aria-controls="pane-books">书库</button>
           <button type="button" class="tab" role="tab" data-pane="device" aria-selected="false" aria-controls="pane-device">设备</button>
@@ -37,63 +37,18 @@
         <p class="result" id="result" role="status" aria-live="polite"></p>
       </div>
 
-      <div class="pane" data-pane="dashboard" role="tabpanel" data-active id="pane-dashboard">
+      <div class="pane" data-pane="clock" role="tabpanel" data-active id="pane-clock">
         <div class="source-bar" role="group" aria-label="内容源">
-          <button type="button" class="source" data-source="dashboard" aria-pressed="true">区块看板</button>
-          <button type="button" class="source" data-source="clock" aria-pressed="false">时钟看板</button>
+          <button type="button" class="source" data-source="clock" aria-pressed="true">设为定时推送</button>
           <span class="source-note" id="source-note"></span>
         </div>
 
         <section class="card card-preview" aria-labelledby="preview-heading">
           <h2 id="preview-heading">预览</h2>
           <div class="preview-frame">
-            <img id="preview" class="preview" data-orientation="portrait" alt="服务端渲染的看板预览" />
+            <img id="preview" class="preview" data-orientation="landscape" alt="服务端渲染的时钟看板预览" />
           </div>
           <p class="preview-note" id="preview-note" hidden>预览暂时取不到</p>
-        </section>
-
-        <section class="card card-editor" id="editor" aria-labelledby="editor-heading">
-          <h2 id="editor-heading">看板</h2>
-          <form id="editor-form" class="editor" novalidate>
-            <div class="editor-fields">
-              <label class="field" for="dash-title">
-                <span class="field-label">标题</span>
-                <input id="dash-title" name="title" type="text" required autocomplete="off" />
-              </label>
-              <label class="field" for="dash-subtitle">
-                <span class="field-label">副标题</span>
-                <input id="dash-subtitle" name="subtitle" type="text" autocomplete="off" />
-              </label>
-              <label class="field" for="dash-footer">
-                <span class="field-label">页脚</span>
-                <input id="dash-footer" name="footer" type="text" autocomplete="off" />
-              </label>
-              <label class="field" for="dash-font-size">
-                <span class="field-label">字号</span>
-                <select id="dash-font-size" name="font_size">
-                  <option value="small">小</option>
-                  <option value="standard">标准</option>
-                  <option value="large">大</option>
-                  <option value="xlarge">特大</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="field">
-              <span class="field-label">区块</span>
-              <div class="blocks" id="dash-blocks"></div>
-              <div class="buttons">
-                <button type="button" id="add-text" class="secondary small">加文字块</button>
-                <button type="button" id="add-list" class="secondary small">加清单块</button>
-                <button type="button" id="add-cards" class="secondary small">加卡片块</button>
-              </div>
-            </div>
-
-            <div class="buttons">
-              <button type="submit" id="save">保存并预览</button>
-            </div>
-            <p class="result" id="editor-result" role="status" aria-live="polite"></p>
-          </form>
         </section>
       </div>
 

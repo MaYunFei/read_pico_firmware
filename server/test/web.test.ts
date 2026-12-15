@@ -3,21 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：网页壳与预览图的路由测试。验七件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
- * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及看板编辑器
- * 真的接上了后端（容器与文案在 HTML 里、`PUT /api/dashboard` 与 10 s 轮询在脚本里、口令不落
- * 持久存储）。后半段是编辑器页面模型 `web/model.js` 的真单测：表单关掉原生校验、校验报出
- * `blocks[i].items[j].text` 路径、`fromJson(toJson())` 往返、`toJson` 出 snake_case。
+ * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及网页壳接上了
+ * 后端（四栏与时钟栏预览在 HTML 里、10 s 轮询在脚本里、口令不落持久存储、已无看板编辑器）。
+ * 后半段是页面模型 `web/model.js` 的真单测：校验报出 `blocks[i].items[j].text` 路径、
+ * `fromJson(toJson())` 往返、`toJson` 出 snake_case。
  * 全部走 `app.inject()` 与 Node 里直接 import，不占端口、不连真机、不连网。
  *
  * English: Route tests for the page shell and the preview. Seven things are checked: static assets
  * skip the password check and escape the JSON content-type hook, the preview passes the password
  * check and answers with a real PNG, an out-of-range page reports `page`, `/api/health` does not
- * regress, and the dashboard editor is really wired to the backend (its container and wording in the
- * HTML, `PUT /api/dashboard` and the 10 s poll in the script, the password out of persistent
- * storage). The second half unit-tests the editor's page model `web/model.js`: the form turns off
- * native validation, validation reports a `blocks[i].items[j].text` path, `fromJson(toJson())`
- * round-trips, and `toJson` emits snake_case. Everything goes through `app.inject()` and a plain
- * Node import: no port, no device, no network.
+ * regress, and the page shell is wired to the backend (four panes and the clock pane's preview in
+ * the HTML, the 10 s poll in the script, the password out of persistent storage, no dashboard editor
+ * left). The second half unit-tests the page model `web/model.js`: validation reports a
+ * `blocks[i].items[j].text` path, `fromJson(toJson())` round-trips, and `toJson` emits snake_case.
+ * Everything goes through `app.inject()` and a plain Node import: no port, no device, no network.
  */
 
 import assert from "node:assert/strict";
@@ -38,8 +37,8 @@ const PASSWORD = "s3cret";
 /// A non-loopback address, standing in for a request from another machine on the LAN.
 const REMOTE_ADDRESS = "10.0.0.7";
 
-/// 编辑器页面模型的地址：编译产物在 dist/test/，源码在 web/，从本文件往上两级就是它。
-/// Where the editor's page model lives: the build output sits in dist/test/ and the source in web/,
+/// 页面模型的地址：编译产物在 dist/test/，源码在 web/，从本文件往上两级就是它。
+/// Where the page model lives: the build output sits in dist/test/ and the source in web/,
 /// so it is two levels up from this file.
 const MODEL_URL = new URL("../../web/model.js", import.meta.url).href;
 
@@ -234,7 +233,7 @@ test("GET /style.css 免鉴权，内容类型是 CSS 不是 JSON", async () => {
   });
 });
 
-test("GET /style.css 清单行是三列、按钮独占第二行，看板栏两栏在 1024", async () => {
+test("GET /style.css 不再有看板编辑器与看板栏两栏规则", async () => {
   await withApp(async (app) => {
     const response = await app.inject({
       method: "GET",
@@ -245,14 +244,15 @@ test("GET /style.css 清单行是三列、按钮独占第二行，看板栏两�
     assert.equal(response.statusCode, 200);
     const css = response.body;
 
-    // 按钮独占第二行（`grid-column: 1 / -1`），行内操作不再和白底按钮抢列。
-    // The buttons take the whole second row (`grid-column: 1 / -1`), so the in-row actions no
-    // longer compete with the white button for a column.
-    assert.match(css, /\.item-actions\s*\{[^}]*grid-column/);
-
-    // 看板栏两列从 1024 px 起，768–1023 的编辑器拿满宽。
-    // The Dashboard's two columns start at 1024 px; the editor takes the full width at 768–1023.
-    assert.match(css, /@media \(min-width: 1024px\)/);
+    // 编辑器、区块与清单行的样式都已随编辑器删掉。
+    // The editor, its blocks and its list rows are gone with the editor.
+    assert.doesNotMatch(css, /\.editor/);
+    assert.doesNotMatch(css, /\.blocks/);
+    assert.doesNotMatch(css, /\.item-actions/);
+    // 看板栏两栏的断点也不在了。
+    // The Dashboard pane's two-column breakpoint is gone too.
+    assert.doesNotMatch(css, /data-pane="dashboard"/);
+    assert.doesNotMatch(css, /@media \(min-width: 1024px\)/);
   });
 });
 
@@ -266,23 +266,24 @@ test("GET /app.js 免鉴权，内容类型是 JS 不是 JSON", async () => {
   });
 });
 
-test("GET / 带看板编辑器：容器与「保存并预览」文案都在", async () => {
+test("GET / 不再有看板编辑器：没有区块看板字样，也没有 editor-form", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    assert.match(response.body, /id="editor"/);
-    assert.match(response.body, /保存并预览/);
+    assert.doesNotMatch(response.body, /区块看板/);
+    assert.doesNotMatch(response.body, /id="editor-form"/);
+    assert.doesNotMatch(response.body, /保存并预览/);
   });
 });
 
-test("GET /app.js 用 PUT /api/dashboard 保存，且不碰 localStorage", async () => {
+test("GET /app.js 不再碰 /api/dashboard，且不碰 localStorage", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    assert.match(response.body, /\/api\/dashboard/);
-    assert.match(response.body, /"PUT"/);
+    assert.doesNotMatch(response.body, /\/api\/dashboard/);
+    assert.doesNotMatch(response.body, /from "\.\/model\.js"/);
     assert.doesNotMatch(response.body, /localStorage/);
   });
 });
@@ -369,14 +370,12 @@ test("GET /api/health 仍免鉴权 200（回归）", async () => {
   });
 });
 
-test("GET / 的编辑器表单关掉浏览器原生校验，脚本走 module", async () => {
+test("GET / 脚本走 module，且不再有编辑器表单", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    // 没有 novalidate 时原生校验会静默拦下 submit，用户点了保存什么也不发生。
-    // Without novalidate the native check swallows the submit and the save silently never happens.
-    assert.match(response.body, /<form id="editor-form"[^>]*\snovalidate/);
+    assert.doesNotMatch(response.body, /<form id="editor-form"/);
     assert.match(response.body, /<script type="module" src="\/app\.js">/);
   });
 });
@@ -391,13 +390,13 @@ test("GET /model.js 免鉴权，内容类型是 JS，且导出 validate", async 
   });
 });
 
-test("GET /app.js 不再用原生 required 拦保存，校验交给 model.js", async () => {
+test("GET /app.js 不再用原生 required 拦保存，也不再 import model.js", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
     assert.doesNotMatch(response.body, /\.required\s*=/);
-    assert.match(response.body, /from "\.\/model\.js"/);
+    assert.doesNotMatch(response.body, /from "\.\/model\.js"/);
   });
 });
 
@@ -509,13 +508,14 @@ test("GET / 分成四栏：四个 pane 与一个立即推送按钮", async () =>
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    // 四栏各一个 pane，第一个默认展开。
-    // One pane per section, the first one open by default.
-    assert.match(response.body, /data-pane="dashboard"/);
+    // 四栏各一个 pane，第一个（时钟）默认展开。
+    // One pane per section, the first one (clock) open by default.
+    assert.match(response.body, /data-pane="clock"/);
     assert.match(response.body, /data-pane="photo"/);
     assert.match(response.body, /data-pane="books"/);
     assert.match(response.body, /data-pane="device"/);
-    assert.match(response.body, /data-pane="dashboard"[^>]*data-active/);
+    assert.match(response.body, /data-pane="clock"[^>]*data-active/);
+    assert.doesNotMatch(response.body, /data-pane="dashboard"/);
     assert.match(response.body, /id="push"/);
   });
 });
@@ -655,20 +655,22 @@ test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不
     assert.doesNotMatch(pushed, / —/);
   });
 });
-test("GET / 带内容源切换条：两个 data-source、提示行与带方向的预览", async () => {
+test("GET / 带内容源切换条：只有一个时钟 data-source、提示行与带方向的预览", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
     assert.equal(response.statusCode, 200);
     const html = response.body;
-    // 切换条两个 chip 各自带着源名，初始选中区块看板。
-    // The bar's two chips each carry their source name, with the dashboard selected at first.
+    // 切换条只剩时钟一个 chip，默认就是它。
+    // The bar carries only the clock chip now, and it is selected by default.
     assert.match(html, /class="source-bar"/);
-    assert.match(html, /data-source="dashboard" aria-pressed="true"/);
-    assert.match(html, /data-source="clock" aria-pressed="false"/);
+    assert.match(html, /data-source="clock" aria-pressed="true"/);
+    assert.doesNotMatch(html, /data-source="dashboard"/);
+    assert.doesNotMatch(html, /data-source="clock" aria-pressed="false"/);
     assert.match(html, /id="source-note"/);
-    // 预览自带初始方向，脚本随后按源改写。
-    // The preview starts out with an orientation the script then rewrites per source.
-    assert.match(html, /id="preview"[^>]*data-orientation="portrait"/);
+    // 预览自带初始方向（时钟是横版），脚本随后按源改写。
+    // The preview starts out with an orientation (landscape for the clock) the script then rewrites per
+    // source.
+    assert.match(html, /id="preview"[^>]*data-orientation="landscape"/);
   });
 });
 test("GET /app.js 带内容源：loadSource 读 push.source，setSource 走 PUT", async () => {
@@ -677,6 +679,7 @@ test("GET /app.js 带内容源：loadSource 读 push.source，setSource 走 PUT"
     assert.equal(js.statusCode, 200);
     assert.match(js.body, /function loadSource\(\)/);
     assert.match(js.body, /function setSource\(next\)/);
+    assert.match(js.body, /\/api\/preview\.png/);
     // 时钟看板的源名与横竖方向都要在脚本里出现，否则按钮点下去没有反应。
     // The clock source and both orientations must be in the script, or the button does nothing.
     assert.match(js.body, /"clock"/);
