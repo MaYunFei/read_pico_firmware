@@ -2819,11 +2819,14 @@ static void clock_paint(uint8_t* fb) {
     int above = 0, below = 0;
     ttf_measure_line_px(time_stb, time_text, &above, &below);
     const int time_row = above + below;
-    // 墨迹行高只留作测量参考，日期行定位改用基线，见下方 date_top。
-    // The ink row height stays as a measurement reference only; the date row is placed from the
-    // baseline, see date_top below.
-    (void)time_row;
-    const int time_y = s_clock.rect.y + ttf_ascender_px(time_stb);
+    // 只画时间时按墨迹垂直居中；旧的两行模式仍按升部定位。
+    // Time-only centers on the ink row; the legacy two-row mode still places from the ascender.
+    int time_y = s_clock.rect.y + ttf_ascender_px(time_stb);
+    if (s_clock.date_px == 0) {
+        int offset = (s_clock.rect.height - time_row) / 2;
+        if (offset < 0) offset = 0;
+        time_y = s_clock.rect.y + offset + above;
+    }
     ttf_draw_text_px(fb, s_clock.rect.x, time_y, time_stb, time_text, EPD_DRAW_ALIGN_LEFT, 0, 15);
 
     // date_px=0 只画时间：画完时间即收尾，不测量也不画日期。
