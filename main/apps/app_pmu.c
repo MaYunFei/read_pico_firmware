@@ -8,6 +8,9 @@
  * CW32L010 protocol page. Voltage, SOC, and charge live on Power; this page
  * is protocol state, events, config, and commands that do not move panel HV.
  *
+ * 区块（横幅在文件内）：标题与编号 → 页面状态与表 → 几何布局 → 绘制与命中辅助 → 文案与编码 → 页面绘制 → 命中测试 → 命令动作与分发 → 页面回调。
+ * Sections (banners inline): Titles and IDs → Page state and tables → Geometry layout → Draw and hit helpers → Text and encoding → Page drawing → Hit testing → Commands and dispatch → Page callbacks.
+ *
  * 冻结：四页 信息 / 事件 / 配置 / 动作；
  * 关机 / 复位 / 下载走主机路径并通知 PMU，不让 PMU 拉 EN/BOOT；
  * 不提供恢复出厂、硬复位、软睡；VCOM 只读；
@@ -39,6 +42,7 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 
+/* ---- 标题与编号 / Titles and IDs ---- */
 #define TAG "app_pmu"
 
 #define PMU_TITLE "电源管理协议 PMU"
@@ -85,6 +89,7 @@
 #define UI_PMU_HIT_ALARM_60 52
 #define UI_PMU_HIT_ALARM_GET 53
 
+/* ---- 页面状态与表 / Page state and tables ---- */
 typedef struct {
     int view;
     char last_msg[56];
@@ -164,6 +169,7 @@ static ui_pmu_state_t s_pmu_ui;
 static int64_t s_last_poll_ms;
 
 // 一段标题 + N 行键值后再留一节间距，给下一节或按钮带用。/ After a section title and N key-value rows, leave one section gap for the next section or button band.
+/* ---- 几何布局 / Geometry layout ---- */
 static int pmu_after_rows(int y, int rows) {
     return y + UI_SEC_HEAD + rows * UI_ROW_H_SM + UI_SECTION_GAP;
 }
@@ -198,6 +204,7 @@ static EpdRect pmu_grid(int col, int cols, int row, int y0) {
 }
 
 // 中英并列比单行中文长，按钮用略小一档，避免窄格裁字。/ Bilingual labels are longer than Chinese-only; use a smaller button size so narrow cells do not clip.
+/* ---- 绘制与命中辅助 / Draw and hit helpers ---- */
 static void pmu_draw_btn(uint8_t* framebuffer, EpdRect rect, const char* label, bool on) {
     ui_draw_choice_round_rect(framebuffer, rect, UI_BTN_RADIUS, on);
     ui_text_vc(
@@ -231,6 +238,7 @@ static int pmu_hit_bands(
     return UI_PMU_HIT_NONE;
 }
 
+/* ---- 文案与编码 / Text and encoding ---- */
 static const char* power_text(uint8_t state) {
     switch (state) {
         case PMU_PWR_OFF: return "关机 Off";
@@ -322,6 +330,7 @@ static void pmu_wr_u32le(uint8_t* p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
+/* ---- 页面绘制 / Page drawing ---- */
 static void draw_pmu_tabs(uint8_t* framebuffer, int view) {
     for (int i = 0; i < UI_PMU_VIEW_COUNT; i++) {
         EpdRect rect = ui_bar_rect(i, UI_PMU_VIEW_COUNT);
@@ -566,6 +575,7 @@ static void draw_pmu_page(uint8_t* framebuffer, const ui_pmu_state_t* state) {
     ui_draw_menu_handle(framebuffer, false);
 }
 
+/* ---- 命中测试 / Hit testing ---- */
 static int pmu_hit_test(uint16_t x, uint16_t y, int view, const pmu_geom_t* g) {
     int tab = ui_bar_hit(x, y, UI_PMU_VIEW_COUNT);
     if (tab >= 0) return UI_PMU_HIT_TAB0 + tab;
@@ -598,6 +608,7 @@ static int pmu_hit_test(uint16_t x, uint16_t y, int view, const pmu_geom_t* g) {
     return UI_PMU_HIT_NONE;
 }
 
+/* ---- 命令动作与分发 / Commands and dispatch ---- */
 static void pmu_note(const char* what) {
     const pmu_snapshot_t* s = read_pico_pmu_get();
     snprintf(
@@ -770,6 +781,7 @@ static void pmu_handle_hit(int hit) {
     }
 }
 
+/* ---- 页面回调 / Page callbacks ---- */
 static void on_enter(app_ctx_t* ctx) {
     read_pico_pmu_refresh();
     (void)read_pico_pmu_uid_get(NULL);

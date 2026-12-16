@@ -25,6 +25,9 @@
  * Acceptance requires returning to the page or menu position used to enter transfer; forgetting WiFi requires confirmation.
  * User-requested URL QR follows network readiness; AP switches one code between joining and browsing, discarding stale codes on changes.
  * Lost media stops and joins reception and clears capacity/QR; never switch storage beneath an active request.
+ *
+ * 区块（横幅在文件内）：页面状态 → 设备端配网 → 状态与首页绘制 → 生命周期 → 轮询与手势 → 推屏与回调表。
+ * Sections (banners inline): Page state → Device provisioning → Status and home drawing → Lifecycle → Tick and gestures → Present and callbacks.
  */
 // 整个传书页暂停 SD 字体并使用内置字库；HTTP 停止后才恢复读取。
 // Use the built-in font and suspend SD font opens for this page; resume only after HTTP stops.
@@ -45,6 +48,7 @@
 #include "ui_menu.h"
 #include "ui_wifi_qr.h"
 
+/* ---- 页面状态 / Page state ---- */
 static const char* TAG = "transfer_page";
 static book_store_root_t s_root;
 static read_pico_transfer_status_t s_status;
@@ -370,6 +374,7 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
     return APP_REDRAW_AREA;
 }
 
+/* ---- 状态与首页绘制 / Status and home drawing ---- */
 static EpdRect status_rect(void) { return (EpdRect){UI_MARGIN, 610, ui_content_width(), 430}; }
 static uint64_t free_bytes(void* arg) { return book_store_free_bytes(arg); }
 
@@ -471,6 +476,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     ui_draw_menu_handle(fb, false);
 }
 
+/* ---- 生命周期 / Lifecycle ---- */
 static void on_enter(app_ctx_t* ctx) {
     (void)ctx;
     // 先关闭卡上字库，再开放替换；主循环的字体重试也会被暂停。
@@ -537,6 +543,7 @@ static void transfer_on_exit(app_ctx_t* ctx) {
              (unsigned)s_internal_before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
 
+/* ---- 轮询与手势 / Tick and gestures ---- */
 static app_redraw_t on_tick(app_ctx_t* ctx) {
     if (s_view != TRANSFER_HOME) return network_ui_tick(ctx);
     if (s_start_pending) {
@@ -635,6 +642,7 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     return APP_REDRAW_AREA;
 }
 
+/* ---- 推屏与回调表 / Present and callbacks ---- */
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     if (redraw == APP_REDRAW_FULL && s_settle) {
         render(ctx, ctx->fb);

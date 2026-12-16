@@ -8,6 +8,9 @@
  * Reading page. Antialiased body; bar turns pages with DU / GL16 / GC16.
  * Header right changes size. Body is built-in assets/reading.md, paginated
  * from the current size.
+ *
+ * 区块（横幅在文件内）：常量与类型 → 页面状态与缓冲 → 正文解析 → 刷新区域与排版 → 页眉与字号 → 页面绘制 → 后台预绘 → 波形刷新 → 页面回调。
+ * Sections (banners inline): Constants and types → Page state and buffers → Body parsing → Refresh area and layout → Header and font size → Page drawing → Background pre-paint → Waveform refresh → Page callbacks.
  */
 
 #include "app.h"
@@ -28,6 +31,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+/* ---- 常量与类型 / Constants and types ---- */
 #define READING_TITLE "阅读测试 Reading"
 #define READING_PX_MIN 36
 #define READING_PX_MAX 72
@@ -72,6 +76,7 @@ typedef struct {
     int label_cy;
 } size_layout_t;
 
+/* ---- 页面状态与缓冲 / Page state and buffers ---- */
 static const char* TAG = "reading";
 
 static int s_px = READING_PX_DEFAULT;
@@ -109,6 +114,7 @@ static void unlock_draw(void) {
     if (s_draw_lock != NULL) xSemaphoreGive(s_draw_lock);
 }
 
+/* ---- 正文解析 / Body parsing ---- */
 static char* trim_line(char* s) {
     while (*s == ' ' || *s == '\t') s++;
     size_t n = strlen(s);
@@ -160,6 +166,7 @@ static void parse_md(void) {
 }
 
 // 页眉字号条到正文都要刷；底栏三个波形钮进页时已经画好，后面不再动。/ Refresh from the header size bar through the body; the three waveform buttons are painted on enter and stay put.
+/* ---- 刷新区域与排版 / Refresh area and layout ---- */
 static EpdRect reading_refresh_area(void) {
     return (EpdRect){
         .x = 0,
@@ -313,6 +320,7 @@ static void ensure_layout(int* page) {
     rebuild_pages(keep_blk, keep_off, page);
 }
 
+/* ---- 页眉与字号 / Header and font size ---- */
 static void reading_sub(char* buf, size_t n, int page) {
     snprintf(
         buf, n, "第 %d / %d 页　Page %d / %d",
@@ -350,6 +358,7 @@ static size_layout_t size_layout(int page) {
     return size_from_acc(reading_head(sub).accessory);
 }
 
+/* ---- 页面绘制 / Page drawing ---- */
 static void draw_line(uint8_t* fb, int y, int kind, const char* text) {
     int px = blk_px(kind);
     int old = ttf_get_weight();
@@ -406,6 +415,7 @@ static void draw_page(uint8_t* fb, int* page) {
     ui_draw_menu_handle(fb, false);
 }
 
+/* ---- 后台预绘 / Background pre-paint ---- */
 static void prep_task(void* arg) {
     (void)arg;
     for (;;) {
@@ -456,6 +466,7 @@ static bool apply_page(uint8_t* fb, int page) {
     return false;
 }
 
+/* ---- 波形刷新 / Waveform refresh ---- */
 static enum EpdDrawError refresh_turn(EpdiyHighlevelState* hl, int kind) {
     const EpdRect area = reading_refresh_area();
     if (kind == READING_GC16) {
@@ -467,6 +478,7 @@ static enum EpdDrawError refresh_turn(EpdiyHighlevelState* hl, int kind) {
     return update_display_area_with(hl, &E0470_WAVEFORM, MODE_DU, area);
 }
 
+/* ---- 页面回调 / Page callbacks ---- */
 static void on_enter(app_ctx_t* ctx) {
     ctx->leaf = 0;
     s_layout_px = 0;
