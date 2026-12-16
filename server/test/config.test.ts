@@ -33,6 +33,8 @@ function fullConfig(): AppConfig {
       image: "sunset.png",
       slideshowSeconds: 120,
       order: "shuffle",
+      photoFit: "contain",
+      rotatePortrait: true,
     },
     clock: {
       city: { name: "上海", latitude: 31.23, longitude: 121.47 },
@@ -67,6 +69,8 @@ test("缺省配置：intervalMs 300000、port 80、persist false", () => {
   assert.equal(config.push.image, null);
   assert.equal(config.push.slideshowSeconds, 300);
   assert.equal(config.push.order, "sequential");
+  assert.equal(config.push.photoFit, "cover");
+  assert.equal(config.push.rotatePortrait, false);
 });
 
 test("缺省配置带 clock：保定·徐水与按日轮换的名言", () => {
@@ -249,18 +253,75 @@ test("旧配置没有 source / image → clock / null", () => {
   assert.equal(config.push.image, null);
   assert.equal(config.push.slideshowSeconds, 300);
   assert.equal(config.push.order, "sequential");
+  assert.equal(config.push.photoFit, "cover");
+  assert.equal(config.push.rotatePortrait, false);
 });
 
 test("无 push 段或旧 push 缺新字段 → slideshowSeconds 300、order sequential", () => {
   const noPush = parseConfig({ device: { host: "127.0.0.1", port: 80 } });
   assert.equal(noPush.push.slideshowSeconds, 300);
   assert.equal(noPush.push.order, "sequential");
+  assert.equal(noPush.push.photoFit, "cover");
+  assert.equal(noPush.push.rotatePortrait, false);
   const oldPush = parseConfig({
     device: { host: "127.0.0.1", port: 80 },
     push: { intervalMs: 300000, persist: false, source: "clock" },
   });
   assert.equal(oldPush.push.slideshowSeconds, 300);
   assert.equal(oldPush.push.order, "sequential");
+  assert.equal(oldPush.push.photoFit, "cover");
+  assert.equal(oldPush.push.rotatePortrait, false);
+});
+
+test("photoFit / rotatePortrait 合法值通过并存盘读回", async () => {
+  for (const photoFit of ["cover", "contain"] as const) {
+    for (const rotatePortrait of [true, false]) {
+      const config = parseConfig({
+        device: { host: "127.0.0.1", port: 80 },
+        push: { intervalMs: 300000, persist: false, photoFit, rotatePortrait },
+      });
+      assert.equal(config.push.photoFit, photoFit);
+      assert.equal(config.push.rotatePortrait, rotatePortrait);
+      const dir = await tempDir();
+      try {
+        const path = join(dir, "config.json");
+        await saveConfig(path, config);
+        const back = await loadConfig(path);
+        assert.equal(back.push.photoFit, photoFit);
+        assert.equal(back.push.rotatePortrait, rotatePortrait);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test("photoFit 非法值 → ConfigError push.photoFit", () => {
+  for (const photoFit of ["fill", "", null, 1]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, photoFit },
+    };
+    assert.throws(
+      () => parseConfig(raw),
+      (error: unknown) => error instanceof ConfigError && error.code === "push.photoFit",
+      `photoFit ${String(photoFit)} should be rejected`,
+    );
+  }
+});
+
+test("rotatePortrait 非法值 → ConfigError push.rotatePortrait", () => {
+  for (const rotatePortrait of ["true", 1, null]) {
+    const raw = {
+      device: { host: "127.0.0.1", port: 80 },
+      push: { intervalMs: 300000, persist: false, rotatePortrait },
+    };
+    assert.throws(
+      () => parseConfig(raw),
+      (error: unknown) => error instanceof ConfigError && error.code === "push.rotatePortrait",
+      `rotatePortrait ${String(rotatePortrait)} should be rejected`,
+    );
+  }
 });
 
 test("slideshowSeconds 合法值 0 / 60 / 300 / 86400 与 order shuffle 通过并往返保持", async () => {

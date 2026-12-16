@@ -13,12 +13,16 @@
  * clock（竖版看板已下线），所以存量配置无需手工迁移。push.slideshowSeconds 缺省 300（0 关闭，
  * 或 60..86400 的整数），push.order 缺省 sequential（只允许 sequential / shuffle）。
  * source=image 时 push.image 可为 null 或空串（照片池轮播，不预选）。
+ * push.photoFit 缺省 cover（照片默认铺满裁切，可切 contain 完整显示），push.rotatePortrait 缺省
+ * false（可开自动旋转竖图）。
  * Frozen: A legacy top-level dashboard section is ignored on read without error; a legacy
  * push.source=dashboard normalizes to clock (the portrait board is retired), so stored configs
  * need no manual migration. push.slideshowSeconds defaults to 300 (0 off, or an integer in
  * 60..86400); push.order defaults to sequential (only sequential / shuffle are allowed).
  * With source=image, push.image may be null or an empty string (photo-pool slideshow, no
- * pre-selection).
+ * pre-selection). push.photoFit defaults to cover (photos fill and crop by default, or contain
+ * to show the whole photo) and push.rotatePortrait defaults to false (optional auto-rotate
+ * for portrait photos).
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -37,6 +41,10 @@ const DEFAULT_INTERVAL_MS = 300000;
 const DEFAULT_SLIDESHOW_SECONDS = 300;
 /// 缺省轮播顺序。/ Default slideshow order.
 const DEFAULT_PUSH_ORDER = "sequential";
+/// 缺省照片适配：铺满裁切。/ Default photo fit: fill and crop.
+const DEFAULT_PHOTO_FIT = "cover";
+/// 缺省不自动旋转竖图。/ Portrait auto-rotate off by default.
+const DEFAULT_ROTATE_PORTRAIT = false;
 /// 缺省设备地址：本机。/ Default device address: this host.
 const DEFAULT_HOST = "127.0.0.1";
 /// 一份完整配置：设备地址、推送节奏与时钟看板设置。
@@ -61,6 +69,10 @@ export interface AppConfig {
     slideshowSeconds: number;
     /// 照片轮播取图顺序。/ Photo slideshow order.
     order: "sequential" | "shuffle";
+    /// 照片适配：铺满裁切或完整显示。/ Photo fit: fill and crop, or show the whole photo.
+    photoFit: "cover" | "contain";
+    /// 竖图是否自动旋转。/ Whether portrait photos are auto-rotated.
+    rotatePortrait: boolean;
   };
   /// 横版时钟看板的设置。/ Landscape clock board settings.
   clock: {
@@ -109,7 +121,7 @@ function isNotFound(error: unknown): boolean {
 const DEFAULT_PUSH_SOURCE = "clock";
 
 /// 缺省配置：device 127.0.0.1:80、intervalMs 300000（5 分钟）、persist false、
-/// source clock、image null、clock 用保定·徐水与按日轮换的名言。
+/// source clock、image null、photoFit cover、rotatePortrait false、clock 用保定·徐水与按日轮换的名言。
 export function defaultConfig(): AppConfig {
   return {
     device: { host: DEFAULT_HOST, port: DEFAULT_PORT },
@@ -120,6 +132,8 @@ export function defaultConfig(): AppConfig {
       image: null,
       slideshowSeconds: DEFAULT_SLIDESHOW_SECONDS,
       order: DEFAULT_PUSH_ORDER,
+      photoFit: DEFAULT_PHOTO_FIT,
+      rotatePortrait: DEFAULT_ROTATE_PORTRAIT,
     },
     clock: { city: DEFAULT_CITY, quote: null, deviceFont: null },
   };
@@ -143,12 +157,14 @@ function parseDevice(raw: unknown): AppConfig["device"] {
 // push 段：intervalMs 不足 60 s 或不是整数就报错，persist 缺省 false，
 // source 缺省 clock（旧值 dashboard 归一成 clock），image 缺省 null；
 // source 为 image 时 image 可为 null 或空串（照片池轮播，不预选）；slideshowSeconds 缺省 300
-// （0 或 60..86400 的整数），order 缺省 sequential（只允许 sequential / shuffle）。
+// （0 或 60..86400 的整数），order 缺省 sequential（只允许 sequential / shuffle）；
+// photoFit 缺省 cover（只允许 cover / contain），rotatePortrait 缺省 false。
 // The push section: a non-integer or sub-60 s intervalMs is an error, persist defaults to false,
 // source to clock (a legacy dashboard normalizes to clock) and image to null;
 // with source image the image may be null or an empty string (photo-pool slideshow, no
 // pre-selection); slideshowSeconds defaults to 300 (0 or an integer in 60..86400) and order to
-// sequential (only sequential / shuffle).
+// sequential (only sequential / shuffle); photoFit defaults to cover (only cover / contain) and
+// rotatePortrait to false.
 function parsePush(raw: unknown): AppConfig["push"] {
   if (raw === undefined) {
     return {
@@ -158,6 +174,8 @@ function parsePush(raw: unknown): AppConfig["push"] {
       image: null,
       slideshowSeconds: DEFAULT_SLIDESHOW_SECONDS,
       order: DEFAULT_PUSH_ORDER,
+      photoFit: DEFAULT_PHOTO_FIT,
+      rotatePortrait: DEFAULT_ROTATE_PORTRAIT,
     };
   }
   if (!isRecord(raw)) throw new ConfigError("push", "push must be an object");
@@ -193,7 +211,15 @@ function parsePush(raw: unknown): AppConfig["push"] {
   if (order !== "sequential" && order !== "shuffle") {
     throw new ConfigError("push.order", 'push.order must be "sequential" or "shuffle"');
   }
-  return { intervalMs, persist, source: normalized, image, slideshowSeconds, order };
+  const photoFit = raw.photoFit === undefined ? DEFAULT_PHOTO_FIT : raw.photoFit;
+  if (photoFit !== "cover" && photoFit !== "contain") {
+    throw new ConfigError("push.photoFit", 'push.photoFit must be "cover" or "contain"');
+  }
+  const rotatePortrait = raw.rotatePortrait === undefined ? DEFAULT_ROTATE_PORTRAIT : raw.rotatePortrait;
+  if (typeof rotatePortrait !== "boolean") {
+    throw new ConfigError("push.rotatePortrait", "push.rotatePortrait must be a boolean");
+  }
+  return { intervalMs, persist, source: normalized, image, slideshowSeconds, order, photoFit, rotatePortrait };
 }
 
 // clock 段：city 缺省保定·徐水，quote 缺省 null，deviceFont 缺省 null；
@@ -327,6 +353,8 @@ function toJson(config: AppConfig): Record<string, unknown> {
       image: config.push.image,
       slideshowSeconds: config.push.slideshowSeconds,
       order: config.push.order,
+      photoFit: config.push.photoFit,
+      rotatePortrait: config.push.rotatePortrait,
     },
     clock: clockSectionToJson(config.clock),
   };
