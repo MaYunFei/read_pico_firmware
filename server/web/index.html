@@ -144,6 +144,21 @@
 
         <section class="card card-preview" aria-labelledby="preview-heading">
           <h2 id="preview-heading">预览</h2>
+          <div class="preview-controls">
+            <div class="preview-mode" role="group" aria-label="预览缩放">
+              <button type="button" class="preview-mode-btn" data-preview-mode="fit" aria-pressed="true">适宽</button>
+              <button type="button" class="preview-mode-btn" data-preview-mode="actual" aria-pressed="false">1:1 实际尺寸</button>
+            </div>
+            <span class="preview-size" id="preview-size">设备实际 104.0 × 58.5 mm</span>
+          </div>
+          <div class="preview-calibrate" id="preview-calibrate" hidden>
+            <label for="preview-calibrate-range">校准：拖动滑块，让下面参考条与真实银行卡横边（85.6 mm）等宽</label>
+            <div class="preview-cal-bar" id="preview-cal-bar" aria-hidden="true"></div>
+            <div class="preview-cal-row">
+              <input id="preview-calibrate-range" type="range" min="70" max="130" step="1" value="100" />
+              <span id="preview-calibrate-value">100%</span>
+            </div>
+          </div>
           <div class="preview-frame">
             <img id="preview" class="preview" data-orientation="landscape" alt="服务端渲染的时钟看板预览" />
           </div>

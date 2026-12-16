@@ -50,7 +50,7 @@ This document is for **first-time human developers and AI agents**. After readin
 | 模块 | 器件 | 接口 / 引脚 | 备注 |
 | --- | --- | --- | --- |
 | MCU | ESP32-S3，16 MB flash（Zbit ZB25VQ128）+ 8 MB Octal PSRAM | — | flash/PSRAM 真机 120 MHz，见 §4.3 |
-| 墨水屏 | 4.7" E0470A01，1216×684，16 灰阶 | LCD 外设 16-bit 并口：D0–D15 = GPIO4–18、45；XLE/XSTL/XCL/SPV/CKV = 3/46/21/47/48 | 逻辑坐标为竖屏 684×1216 |
+| 墨水屏 | 4.7" E0470A01，1216×684，16 灰阶；有效显示区约 104.0×58.5 mm（16:9，≈297 PPI，按 4.7" 对角线推算） | LCD 外设 16-bit 并口：D0–D15 = GPIO4–18、45；XLE/XSTL/XCL/SPV/CKV = 3/46/21/47/48 | 逻辑坐标为竖屏 684×1216 |
 | 屏电源 | SY7636A | I2C | **只读**，不得写 VCOM/VLDO/放电/延时/VCOMCTL |
 | 电源管理 | CW32L010（自定义 I2C 协议，地址 0x2A） | I2C；INT 经 FCA9555 P0.2 | README 写固件 1.0.8，实测板上为 1.0.9；协议 1.1；VCOM 存在这里 |
 | 触摸 | CST836U，两点 | I2C；INT GPIO43 | 触摸不就绪时 `app_main` 直接返回，UI 不启动 |

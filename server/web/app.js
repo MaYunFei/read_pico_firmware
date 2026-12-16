@@ -21,6 +21,12 @@
 (function () {
   var PASSWORD_KEY = "readpico:password";
   var BASIC_USER = "readpico";
+  // 设备物理有效尺寸（4.7" 16:9）与银行卡横边长度，用于 1:1 预览与校准。
+  // The device's physical active size (4.7" 16:9) and a bank card's long edge, for 1:1 preview and calibration.
+  var DEVICE_MM_LONG = 104.05;
+  var DEVICE_MM_SHORT = 58.53;
+  var BANK_CARD_MM = 85.6;
+  var PREVIEW_CAL_KEY = "readpico:previewCalibration";
 
   // 右上角状态胶囊与设备卡片的轮询间隔：10 s 一次。
   // The top-right state badge and the device card poll once every 10 s.
@@ -36,6 +42,10 @@
 
   var password = "";
   var previewUrl = null;
+  // 预览缩放模式（默认适宽）与校准比例；校准比例存在 localStorage 的专用键里。
+  // Preview zoom mode (fit by default) and calibration ratio; the ratio lives under its own localStorage key.
+  var previewMode = "fit";
+  var previewCal = 1;
   // 上一次画面图的 object URL，换图前要 revoke，否则每点一次漏一块内存。
   // The last screen image's object URL; revoke it before replacing, or every click leaks one.
   var screenUrl = null;
@@ -429,6 +439,37 @@
     var h = els.preview.naturalHeight;
     if (!(w > 0 && h > 0)) return;
     els.preview.dataset.orientation = w >= h ? "landscape" : "portrait";
+    applyPreviewSize();
+  }
+  // 读校准比例：解析失败或越界时夹回 0.7..1.3，否则退回 1。
+  // Read the calibration ratio: clamp to 0.7..1.3 when parseable, otherwise fall back to 1.
+  function readPreviewCal() {
+    try {
+      var raw = localStorage.getItem(PREVIEW_CAL_KEY);
+      var value = Number(raw);
+      if (raw !== null && raw !== "" && isFinite(value)) {
+        return Math.min(1.3, Math.max(0.7, value));
+      }
+    } catch (error) {
+      // 读失败按未校准处理。/ Treat a failed read as uncalibrated.
+    }
+    return 1;
+  }
+  // 按当前模式与校准比例设置预览宽度与参考条宽度。
+  // Apply the preview width and reference-bar width for the current mode and calibration ratio.
+  function applyPreviewSize() {
+    var portrait = els.preview.dataset.orientation === "portrait";
+    var mm = (portrait ? DEVICE_MM_SHORT : DEVICE_MM_LONG) * previewCal;
+    if (previewMode === "actual") {
+      els.preview.dataset.mode = "actual";
+      els.preview.style.width = mm.toFixed(2) + "mm";
+    } else {
+      els.preview.dataset.mode = "fit";
+      els.preview.style.width = "";
+    }
+    els.previewCalBar.style.width = (BANK_CARD_MM * previewCal).toFixed(2) + "mm";
+    els.previewCalValue.textContent = Math.round(previewCal * 100) + "%";
+    els.previewCalRange.value = String(Math.round(previewCal * 100));
   }
   // 预览图：换时间戳避开缓存。没设口令时正是卡片要的 <img src="/api/preview.png?page=1&t=…">；
   // 设了口令时 <img> 带不出 Basic 头，于是先 fetch 成 blob 再交给同一个 <img>。
@@ -1146,6 +1187,11 @@
     els.lastPush = document.getElementById("last-push");
     els.preview = document.getElementById("preview");
     els.previewNote = document.getElementById("preview-note");
+    els.previewCalibrate = document.getElementById("preview-calibrate");
+    els.previewCalBar = document.getElementById("preview-cal-bar");
+    els.previewCalRange = document.getElementById("preview-calibrate-range");
+    els.previewCalValue = document.getElementById("preview-calibrate-value");
+    els.previewModeButtons = Array.prototype.slice.call(document.querySelectorAll("[data-preview-mode]"));
     els.push = document.getElementById("push");
     els.refresh = document.getElementById("refresh");
     els.result = document.getElementById("result");
@@ -1191,6 +1237,9 @@
   function start() {
     pick();
     password = sessionStorage.getItem(PASSWORD_KEY) || "";
+    previewMode = "fit";
+    previewCal = readPreviewCal();
+    els.previewCalibrate.hidden = previewMode !== "actual";
 
     showPane(paneFromHash());
     document.querySelectorAll(".tab").forEach(function (tab) {
@@ -1230,6 +1279,25 @@
     });
     els.refresh.addEventListener("click", loadPreview);
     els.screenRefresh.addEventListener("click", loadDeviceScreen);
+    els.previewModeButtons.forEach(function (button) {
+      button.addEventListener("click", function () {
+        previewMode = button.dataset.previewMode;
+        els.previewModeButtons.forEach(function (item) {
+          item.setAttribute("aria-pressed", item === button ? "true" : "false");
+        });
+        els.previewCalibrate.hidden = previewMode !== "actual";
+        applyPreviewSize();
+      });
+    });
+    els.previewCalRange.addEventListener("input", function () {
+      previewCal = Number(els.previewCalRange.value) / 100;
+      try {
+        localStorage.setItem(PREVIEW_CAL_KEY, String(previewCal));
+      } catch (error) {
+        // 写失败只影响持久化，当前比例继续生效。/ A failed write only loses persistence; the current ratio still applies.
+      }
+      applyPreviewSize();
+    });
     els.gearButtons.forEach(function (button) {
       button.addEventListener("click", function () {
         setGear(button.dataset.gear);
@@ -1292,6 +1360,7 @@
       revokeViewerUrl();
     });
 
+    applyPreviewSize();
     refreshAll();
     startPolling();
   }

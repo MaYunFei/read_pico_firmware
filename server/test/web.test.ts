@@ -244,14 +244,29 @@ test("GET / 不再有看板编辑器：没有区块看板字样，也没有 edit
   });
 });
 
-test("GET /app.js 不再碰 /api/dashboard，且不碰 localStorage", async () => {
+test("GET /app.js 不再碰 /api/dashboard，口令只在 sessionStorage，localStorage 只存预览校准", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
     assert.doesNotMatch(response.body, /\/api\/dashboard/);
     assert.doesNotMatch(response.body, /from "\.\/model\.js"/);
-    assert.doesNotMatch(response.body, /localStorage/);
+    // 口令仍只用 sessionStorage 的 readpico:password 键。
+    // The password still uses only the sessionStorage readpico:password key.
+    assert.match(response.body, /PASSWORD_KEY = "readpico:password"/);
+    assert.match(response.body, /sessionStorage\.getItem\(PASSWORD_KEY\)/);
+    assert.match(response.body, /sessionStorage\.setItem\(PASSWORD_KEY/);
+    assert.doesNotMatch(response.body, /localStorage\.\w+\([^)]*PASSWORD_KEY/);
+    assert.doesNotMatch(response.body, /localStorage\.\w+\([^)]*readpico:password/);
+    // 每一处 localStorage 读写都只引用预览校准键。
+    // Every localStorage read/write references only the preview calibration key.
+    const calKey = response.body.match(/PREVIEW_CAL_KEY = "readpico:previewCalibration"/);
+    assert.ok(calKey, "app.js 缺 PREVIEW_CAL_KEY / PREVIEW_CAL_KEY is missing from app.js");
+    const lsCalls = response.body.match(/localStorage\.\w+\([^)]*\)/g) ?? [];
+    assert.ok(lsCalls.length > 0, "app.js 应读预览校准键 / app.js should read the preview calibration key");
+    for (const call of lsCalls) {
+      assert.match(call, /PREVIEW_CAL_KEY/);
+    }
   });
 });
 
@@ -821,6 +836,37 @@ test("GET /app.js 取设备画面走 screen.png，切朝向走 orientation，且
     // 每点一次都要先把上一张的 object URL 放掉，否则一直漏。
     // Each click has to release the previous object URL first, or it leaks.
     assert.match(js.body, /URL\.revokeObjectURL/);
+  });
+});
+test("预览卡有适宽 / 1:1 切换、设备物理尺寸文案与校准控件", async () => {
+  await withApp(async (app) => {
+    const html = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(html.statusCode, 200);
+    assert.match(html.body, /data-preview-mode="fit"[^>]*aria-pressed="true"/);
+    assert.match(html.body, /data-preview-mode="actual"/);
+    assert.match(html.body, /id="preview-size"[^>]*>设备实际 104\.0 × 58\.5 mm</);
+    assert.match(html.body, /id="preview-calibrate"/);
+    assert.match(html.body, /id="preview-calibrate-range"/);
+    assert.match(html.body, /id="preview-cal-bar"/);
+
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(js.statusCode, 200);
+    assert.match(js.body, /104\.05/);
+    assert.match(js.body, /58\.53/);
+    assert.match(js.body, /85\.6/);
+    assert.match(js.body, /readpico:previewCalibration/);
+    assert.match(js.body, /data-preview-mode/);
+    assert.match(js.body, /previewCalibrate\.hidden/);
+    assert.match(js.body, /applyPreviewSize/);
+    assert.match(js.body, /dataset\.mode/);
+
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(css.statusCode, 200);
+    assert.match(css.body, /\.preview-controls\s*\{/);
+    assert.match(css.body, /\.preview\[data-mode="actual"\]\s*\{/);
+    assert.match(css.body, /--preview-cal-width/);
+    assert.match(css.body, /\.preview\[data-orientation="portrait"\]/);
+    assert.match(css.body, /\.preview\[data-orientation="landscape"\]/);
   });
 });
 test("GET /style.css 有设备画面的 .screen-shot 块，且不用最近邻缩放", async () => {
