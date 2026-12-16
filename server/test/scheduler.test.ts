@@ -396,6 +396,185 @@ test("source=image：推送失败不推进游标，下一拍仍是第一组", as
   assert.equal(gate.imageCursor, 1);
 });
 
+test("source=image 锚点：池 5 张顺序模式整池一组，首张始终是锚点", async () => {
+  const pool = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+  const config = testConfig({ source: "image", image: "c.png", order: "sequential" });
+  const gate = newPushGate();
+  const names: string[] = [];
+  const { push } = pushWith(async () => ({ ok: true, pages: 5, elapsedMs: 5 }));
+  const deps: RunDeps = {
+    config,
+    push,
+    loadImage: async (name) => {
+      names.push(name);
+      return whitePng();
+    },
+    listImages: async () => [...pool],
+  };
+
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 5 });
+  assert.deepEqual(names, ["c.png", "d.png", "e.png", "a.png", "b.png"]);
+  assert.equal(gate.imageCursor, 1);
+  assert.equal(gate.imageAnchor, "c.png");
+
+  names.length = 0;
+  assert.deepEqual(await runOnce(deps, gate, { force: true }), { status: "pushed", pages: 5 });
+  assert.equal(names[0], "c.png");
+  assert.deepEqual(names, ["c.png", "d.png", "e.png", "a.png", "b.png"]);
+  assert.equal(gate.imageAnchor, "c.png");
+});
+
+test("source=image 锚点：池 10 张顺序模式从锚点起取 8 张，下一组按游标绕过", async () => {
+  const pool = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png", "h.png", "i.png", "j.png"];
+  const config = testConfig({ source: "image", image: "j.png", order: "sequential" });
+  const gate = newPushGate();
+  const names: string[] = [];
+  const { push } = pushWith(async () => ({ ok: true, pages: 8, elapsedMs: 5 }));
+  const deps: RunDeps = {
+    config,
+    push,
+    loadImage: async (name) => {
+      names.push(name);
+      return whitePng();
+    },
+    listImages: async () => [...pool],
+  };
+
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 8 });
+  assert.deepEqual(names, ["j.png", "a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png"]);
+  assert.equal(gate.imageCursor, 1);
+  assert.equal(gate.imageAnchor, "j.png");
+
+  names.length = 0;
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 8 });
+  assert.deepEqual(names, ["h.png", "i.png", "j.png", "a.png", "b.png", "c.png", "d.png", "e.png"]);
+  assert.equal(gate.imageCursor, 2);
+
+  // 失败不推进游标与锚点：从新门重新开始，锚点仍是全新选择。
+  // Failure advances neither cursor nor anchor: a fresh gate keeps the anchor a fresh pick.
+  const freshGate = newPushGate();
+  const failed = await runOnce(
+    {
+      config,
+      push: async () => ({ ok: false, reason: "http_error", status: 500, message: "HTTP 500" }),
+      loadImage: async () => whitePng(),
+      listImages: async () => [...pool],
+    },
+    freshGate,
+  );
+  assert.equal(failed.status, "push_failed");
+  assert.equal(freshGate.imageCursor, 0);
+  assert.equal(freshGate.imageAnchor, "");
+  const retryNames: string[] = [];
+  const retried = await runOnce(
+    {
+      config,
+      push: async () => ({ ok: true, pages: 8, elapsedMs: 5 }),
+      loadImage: async (name) => {
+        retryNames.push(name);
+        return whitePng();
+      },
+      listImages: async () => [...pool],
+    },
+    freshGate,
+  );
+  assert.equal(retried.status, "pushed");
+  assert.equal(retryNames[0], "j.png");
+  assert.equal(freshGate.imageCursor, 1);
+  assert.equal(freshGate.imageAnchor, "j.png");
+});
+
+test("source=image 锚点：shuffle 新锚点第一拍锚点首位，第二拍回到游标洗牌", async () => {
+  const pool = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png", "h.png", "i.png", "j.png"];
+  const config = testConfig({ source: "image", image: "c.png", order: "shuffle" });
+  const gate = newPushGate();
+  const names: string[] = [];
+  const { push } = pushWith(async () => ({ ok: true, pages: 8, elapsedMs: 5 }));
+  const deps: RunDeps = {
+    config,
+    push,
+    loadImage: async (name) => {
+      names.push(name);
+      return whitePng();
+    },
+    listImages: async () => [...pool],
+  };
+
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 8 });
+  assert.deepEqual(names, [
+    "c.png",
+    "d.png",
+    "i.png",
+    "a.png",
+    "b.png",
+    "e.png",
+    "h.png",
+    "g.png",
+  ]);
+  assert.equal(gate.imageCursor, 1);
+  assert.equal(gate.imageAnchor, "c.png");
+
+  names.length = 0;
+  assert.deepEqual(await runOnce(deps, gate), { status: "pushed", pages: 8 });
+  assert.deepEqual(names, [
+    "f.png",
+    "i.png",
+    "e.png",
+    "h.png",
+    "d.png",
+    "g.png",
+    "b.png",
+    "c.png",
+  ]);
+  assert.notEqual(names[0], "c.png");
+  assert.equal(gate.imageCursor, 2);
+});
+
+test("source=image 锚点：未选图或锚点不在池里时与旧行为一致", async () => {
+  const pool = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png", "h.png", "i.png", "j.png"];
+  const runGroup = async (image: string, order: "sequential" | "shuffle"): Promise<string[]> => {
+    const config = testConfig({ source: "image", image, order });
+    const names: string[] = [];
+    const outcome = await runOnce(
+      {
+        config,
+        push: async () => ({ ok: true, pages: 8, elapsedMs: 5 }),
+        loadImage: async (name) => {
+          names.push(name);
+          return whitePng();
+        },
+        listImages: async () => [...pool],
+      },
+      newPushGate(),
+    );
+    assert.equal(outcome.status, "pushed");
+    return names;
+  };
+
+  assert.deepEqual(await runGroup("", "sequential"), pool.slice(0, 8));
+  assert.deepEqual(await runGroup("missing.png", "sequential"), pool.slice(0, 8));
+  assert.deepEqual(await runGroup("", "shuffle"), [
+    "d.png",
+    "i.png",
+    "c.png",
+    "a.png",
+    "b.png",
+    "e.png",
+    "h.png",
+    "g.png",
+  ]);
+  assert.deepEqual(await runGroup("missing.png", "shuffle"), [
+    "d.png",
+    "i.png",
+    "c.png",
+    "a.png",
+    "b.png",
+    "e.png",
+    "h.png",
+    "g.png",
+  ]);
+});
+
 test("createScheduler：到点才推，间隔前进后才推第三拍", async () => {
   const now = 5_000_000;
   const clock = { value: now };

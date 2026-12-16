@@ -70,10 +70,13 @@ export interface PushGate {
   /// 照片轮播的下一组游标；成功推送一组后才推进。
   /// Cursor of the next photo slideshow group; advances only after a successful push.
   imageCursor: number;
+  /// 上一拍成功时用的照片锚点；锚点变化即视为刚重新选图。
+  /// The photo anchor used by the last successful push; a changed anchor means a fresh pick.
+  imageAnchor: string;
 }
 
 export function newPushGate(): PushGate {
-  return { fingerprint: "", pushedAt: 0, imageCursor: 0 };
+  return { fingerprint: "", pushedAt: 0, imageCursor: 0, imageAnchor: "" };
 }
 
 /// 到点没有：首次（lastAttemptAt === 0）也算到点。
@@ -221,6 +224,9 @@ interface Prepared {
   /// 照片组成功推送后写回的下一组游标。
   /// The next group's cursor written back after a photo set is pushed successfully.
   nextCursor?: number;
+  /// 照片组成功推送后写回的锚点。
+  /// The photo anchor written back after a photo set is pushed successfully.
+  nextAnchor?: string;
 }
 
 // 单组照片最多 8 页，与设备一组的页数上限一致。
@@ -246,16 +252,22 @@ function mulberry32(seed: number): () => number {
 }
 
 // 取一组照片 id：顺序按 cursor 切段，随机则按 cursor 的种子洗牌后取前 count 张。
+// 锚点在池里时把它作为组基准：随机模式刚选中后的第一拍把锚点放首位。
 // Picks one group of photo ids: sequential slices by cursor, shuffle deterministically seeds a
-// Fisher-Yates copy from cursor and takes the first count.
+// Fisher-Yates copy from cursor and takes the first count. When the anchor is pooled it becomes
+// the group's base; on the fresh tick of a shuffle pick the anchor leads the group.
 function pickPhotoGroup(
   pool: readonly string[],
   cursor: number,
   order: "sequential" | "shuffle",
+  anchor?: string,
+  fresh = false,
 ): string[] {
   const count = Math.min(SLIDESHOW_MAX_PAGES, pool.length);
+  const pooled = anchor !== undefined && anchor !== "" && pool.includes(anchor);
   if (order === "sequential") {
-    const start = (cursor * count) % pool.length;
+    const base = pooled ? pool.indexOf(anchor!) : 0;
+    const start = (base + cursor * count) % pool.length;
     return Array.from({ length: count }, (_, i) => pool[(start + i) % pool.length]!);
   }
   const random = mulberry32((((cursor + 1) * 2654435761) >>> 0) ^ pool.length);
@@ -266,6 +278,9 @@ function pickPhotoGroup(
     shuffled[i] = shuffled[j]!;
     shuffled[j] = swap;
   }
+  if (pooled && fresh) {
+    return [anchor!, ...shuffled.filter((id) => id !== anchor).slice(0, count - 1)];
+  }
   return shuffled.slice(0, count);
 }
 
@@ -274,7 +289,7 @@ function pickPhotoGroup(
 // One group when source is image: pick up to 8 photos by cursor, then read, convert, quantise and
 // encode each as PNG. A failing step goes up and runOnce folds it into render_failed, pushing
 // nothing at all.
-async function imagePage(deps: RunDeps, cursor: number): Promise<Prepared> {
+async function imagePage(deps: RunDeps, gate: PushGate): Promise<Prepared> {
   const loadImage = deps.loadImage;
   const listImages = deps.listImages;
   if (loadImage === undefined || listImages === undefined) {
@@ -287,7 +302,14 @@ async function imagePage(deps: RunDeps, cursor: number): Promise<Prepared> {
     throw new Error("没有照片 / no photos");
   }
   const order = deps.config.push.order;
-  const ids = pickPhotoGroup(pool, cursor, order);
+  // 锚点取自当前配置；只有它在池里才参与组选择，刚选中后的第一拍重置游标。
+  // The anchor comes from the live config; only a pooled anchor steers group selection and a
+  // freshly picked anchor resets the cursor for its first tick.
+  const anchor = deps.config.push.image ?? "";
+  const pooled = anchor !== "" && pool.includes(anchor);
+  const fresh = pooled && gate.imageAnchor !== anchor;
+  const cursor = pooled && fresh ? 0 : gate.imageCursor;
+  const ids = pickPhotoGroup(pool, cursor, order, anchor, fresh);
   const target = { host: deps.config.device.host, port: deps.config.device.port };
   let state: StateRead | null = null;
   if (deps.probe !== undefined) {
@@ -315,6 +337,7 @@ async function imagePage(deps: RunDeps, cursor: number): Promise<Prepared> {
     fingerprint: fingerprintOf([...frames, meta]),
     slideshowSeconds: slideshow > 0 ? slideshow : undefined,
     nextCursor: cursor + 1,
+    nextAnchor: anchor,
   };
 }
 
@@ -464,7 +487,7 @@ export async function runOnce(
   let prepared: Prepared;
   try {
     const source = deps.config.push.source;
-    prepared = source === "image" ? await imagePage(deps, gate.imageCursor) : await clockPage(deps);
+    prepared = source === "image" ? await imagePage(deps, gate) : await clockPage(deps);
   } catch (error) {
     return { status: "render_failed", message: describe(error) };
   }
@@ -536,6 +559,10 @@ export async function runOnce(
     // A photo group advances the cursor only after a successful push; a failed or skipped tick
     // keeps the same group for the next one.
     if (prepared.nextCursor !== undefined) gate.imageCursor = prepared.nextCursor;
+    // 锚点跟着一起回写；未池化时也照写，使后续锚点变化仍能被识别为重新选图。
+    // The anchor is written back too; even an unpooled anchor is stored so a later anchor change
+    // is still recognised as a fresh pick.
+    gate.imageAnchor = prepared.nextAnchor ?? gate.imageAnchor;
     // 时钟快照一次只发一份，成功统一记 1 页。/ A clock snapshot goes out as one body, so a success reports one page.
     return { status: "pushed", pages: isClock ? 1 : result.pages };
   }
