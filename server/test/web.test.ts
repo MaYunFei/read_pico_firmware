@@ -2,18 +2,17 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：网页壳与预览图的路由测试。验七件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
- * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及网页壳接上了
+ * 中文：网页壳的路由测试。验这几件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
+ * 已下线的预览路由 `/api/preview.png` 落 404、`/api/health` 不回归，以及网页壳接上了
  * 后端（三栏、设备卡片与设备屏幕卡在 HTML 里、状态按事件驱动刷新在脚本里、口令不落持久存储、已无看板编辑器）。
  * 全部走 `app.inject()`，不占端口、不连真机、不连网。
  *
- * English: Route tests for the page shell and the preview. Seven things are checked: static assets
- * skip the password check and escape the JSON content-type hook, the preview passes the password
- * check and answers with a real PNG, an out-of-range page reports `page`, `/api/health` does not
- * regress, and the page shell is wired to the backend (three panes, the device card and the
- * device-screen card in the HTML, event-driven status refreshes in the script, the password out of
- * persistent storage, no dashboard editor left). Everything goes through `app.inject()`: no port,
- * no device, no network.
+ * English: Route tests for the page shell. They check that static assets skip the password
+ * check and escape the JSON content-type hook, the removed preview route `/api/preview.png`
+ * answers 404, `/api/health` does not regress, and the page shell is wired to the backend
+ * (three panes, the device card and the device-screen card in the HTML, event-driven status
+ * refreshes in the script, the password out of persistent storage, no dashboard editor left).
+ * Everything goes through `app.inject()`: no port, no device, no network.
  */
 
 import assert from "node:assert/strict";
@@ -310,7 +309,7 @@ test("GET /app.js 状态改事件驱动刷新：无 setInterval，各事件后�
   });
 });
 
-test("GET /api/preview.png 未带口令 → 401；带正确 Basic → 200 且是真 PNG", async () => {
+test("GET /api/preview.png 已下线：未带口令 401，带正确 Basic 404 JSON 且不回网页壳", async () => {
   await withApp(async (app) => {
     const refused = await app.inject({
       method: "GET",
@@ -319,55 +318,15 @@ test("GET /api/preview.png 未带口令 → 401；带正确 Basic → 200 且是
     });
     assert.equal(refused.statusCode, 401);
 
-    const allowed = await app.inject({
+    const gone = await app.inject({
       method: "GET",
       url: "/api/preview.png",
       remoteAddress: REMOTE_ADDRESS,
       headers: { authorization: basicAuth(PASSWORD) },
     });
-    assert.equal(allowed.statusCode, 200);
-    assert.match(String(allowed.headers["content-type"]), /image\/png/);
-    assert.equal(String(allowed.headers["cache-control"]), "no-store");
-    assert.deepEqual([...allowed.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
-    assert.ok(allowed.rawPayload.length > 1000, `PNG 只有 ${allowed.rawPayload.length} 字节 / too small`);
-  });
-});
-
-test("GET /api/preview.png：默认 clock 源忽略 page 参数，page=2 与 page=-1 仍 200 横版", async () => {
-  await withApp(async (app) => {
-    // 横版时钟只有一个页面，page 不参与：越界或负值都直接忽略。
-    // The landscape clock has one page and page plays no part, so out-of-range and negative values
-    // are ignored.
-    for (const page of ["2", "-1"]) {
-      const response = await app.inject({
-        method: "GET",
-        url: `/api/preview.png?page=${page}`,
-        remoteAddress: REMOTE_ADDRESS,
-        headers: { authorization: basicAuth(PASSWORD) },
-      });
-      assert.equal(response.statusCode, 200);
-      assert.match(String(response.headers["content-type"]), /image\/png/);
-      assert.equal(response.rawPayload.readUInt32BE(16), 1216);
-      assert.equal(response.rawPayload.readUInt32BE(20), 684);
-    }
-  });
-});
-
-test("GET /api/preview.png?mono=1 在默认 clock 源下仍 200 PNG（横版）", async () => {
-  await withApp(async (app) => {
-    const response = await app.inject({
-      method: "GET",
-      url: "/api/preview.png?mono=1",
-      remoteAddress: REMOTE_ADDRESS,
-      headers: { authorization: basicAuth(PASSWORD) },
-    });
-
-    assert.equal(response.statusCode, 200);
-    assert.match(String(response.headers["content-type"]), /image\/png/);
-    assert.deepEqual([...response.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
-    assert.equal(response.rawPayload.readUInt32BE(16), 1216);
-    assert.equal(response.rawPayload.readUInt32BE(20), 684);
-    assert.ok(response.rawPayload.length > 1000, `PNG 只有 ${response.rawPayload.length} 字节 / too small`);
+    assert.equal(gone.statusCode, 404);
+    assert.match(String(gone.headers["content-type"]), /application\/json/);
+    assert.doesNotMatch(gone.body, /<!doctype html|<html/i);
   });
 });
 

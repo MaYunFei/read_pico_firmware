@@ -20,18 +20,12 @@ import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import type { FastifyInstance } from "fastify";
 
 import { loadConfig, parseConfig } from "../src/app/config.js";
 import { PHOTO_MAX_BYTES, PhotoStoreError, storePhoto } from "../src/app/photo_store.js";
-import { buildClockSnapshot } from "../src/app/scheduler.js";
-import { planFromSnapshot } from "../src/app/taskplan.js";
-import { renderClockPreviewFrame } from "../src/render/clock_preview.js";
-import { almanacFor, almanacSegments } from "../src/render/lunar.js";
-import { quoteOfDay } from "../src/render/quotes.js";
 import type { AuthOptions } from "../src/server/auth.js";
 import { buildApp } from "../src/server/routes.js";
 import type { ServerDeps } from "../src/server/routes.js";
@@ -178,16 +172,12 @@ interface FakeDevice {
   close(): Promise<void>;
 }
 
-async function startFakeDevice(options: { orientation?: "portrait" | "landscape" } = {}): Promise<FakeDevice> {
+async function startFakeDevice(): Promise<FakeDevice> {
   let frames = 0;
   const server: Server = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/state") {
       response.writeHead(200, { "content-type": "application/json" });
-      // 可选朝向：不传就按旧固件省略字段，预览回落到横版。
-      // Optional orientation: omitting it matches older firmware and makes the preview fall back
-      // to landscape.
       const state: Record<string, unknown> = { page: "canvas", on_usb: true, charge_state: "", frames };
-      if (options.orientation !== undefined) state.orientation = options.orientation;
       response.end(JSON.stringify(state));
       return;
     }
@@ -707,104 +697,6 @@ test("GET /api/images：超过旧 100 条上限，返回全部且最多 1000 条
   });
 });
 
-test("push.source=image：PUT 配置后预览回那张照片的 PNG", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
-    const upload = pngUpload();
-    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
-    const id = (created.json() as { id: string }).id;
-
-    const saved = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(imageConfigBody(id)),
-    });
-    assert.equal(saved.statusCode, 200);
-
-    // 预览是单张当前图：页码参数被忽略，page=2 也照样出图；设备不可读时按横版 1216×684。
-    // The preview is the single current photo: page is ignored and page=2 still paints; an
-    // unreadable device falls back to landscape 1216x684.
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png?page=2" });
-    assert.equal(preview.statusCode, 200);
-    assert.match(String(preview.headers["content-type"]), /image\/png/);
-    assert.deepEqual([...preview.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
-    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
-  });
-});
-
-test("push.source=image：预览按设备 /state 朝向出横版或竖版 PNG", async () => {
-  for (const [deviceOrientation, expected] of [
-    [undefined, { width: 1216, height: 684 }],
-    ["portrait", { width: 684, height: 1216 }],
-  ] as const) {
-    const device = await startFakeDevice(
-      deviceOrientation === undefined ? {} : { orientation: deviceOrientation },
-    );
-    try {
-      await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
-        const upload = pngUpload();
-        const created = await app.inject({
-          method: "POST",
-          url: "/api/image",
-          headers: upload.headers,
-          payload: upload.payload,
-        });
-        const id = (created.json() as { id: string }).id;
-        const saved = await app.inject({
-          method: "PUT",
-          url: "/api/config",
-          headers: JSON_HEADERS,
-          payload: JSON.stringify(imageConfigBody(id, device.port)),
-        });
-        assert.equal(saved.statusCode, 200);
-        const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-        assert.equal(preview.statusCode, 200);
-        assert.match(String(preview.headers["content-type"]), /image\/png/);
-        assert.deepEqual(pngSize(preview.rawPayload), expected);
-      });
-    } finally {
-      await device.close();
-    }
-  }
-});
-
-test("push.source=image：预览按配置 photoFit 与 rotatePortrait 出不同 PNG", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
-    const upload = multipartPayload([
-      { name: "file", filename: "portrait.png", type: "image/png", value: samplePng(60, 120) },
-    ]);
-    const created = await app.inject({
-      method: "POST",
-      url: "/api/image",
-      headers: upload.headers,
-      payload: upload.payload,
-    });
-    const id = (created.json() as { id: string }).id;
-
-    const previewWith = async (extra: Record<string, unknown>): Promise<Buffer> => {
-      const saved = await app.inject({
-        method: "PUT",
-        url: "/api/config",
-        headers: JSON_HEADERS,
-        payload: JSON.stringify(imageConfigBody(id, 80, extra)),
-      });
-      assert.equal(saved.statusCode, 200);
-      const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-      assert.equal(preview.statusCode, 200);
-      assert.match(String(preview.headers["content-type"]), /image\/png/);
-      assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
-      return preview.rawPayload;
-    };
-
-    const cover = await previewWith({ photoFit: "cover" });
-    const contain = await previewWith({ photoFit: "contain" });
-    assert.ok(Buffer.compare(cover, contain) !== 0);
-
-    const rotated = await previewWith({ photoFit: "cover", rotatePortrait: true });
-    assert.ok(Buffer.compare(cover, rotated) !== 0);
-  });
-});
-
 test("push.source=image：POST /api/push 推照片组，多页分别送达假设备", async () => {
   const device = await startFakeDevice();
   try {
@@ -847,51 +739,6 @@ test("push.source=image：POST /api/push 推照片组，多页分别送达假设
   } finally {
     await device.close();
   }
-});
-
-test("push.source=image 但文件不存在：预览 500 且 code 是 image", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
-    await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(imageConfigBody("0123456789ab.png")),
-    });
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 500);
-    assert.equal((preview.json() as { code: string }).code, "image");
-  });
-});
-
-test("push.image 带 ../ 走不出图片目录：预览 500 且 code 是 image", async () => {
-  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
-    await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(imageConfigBody("../../config.json")),
-    });
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 500);
-    assert.equal((preview.json() as { code: string }).code, "image");
-  });
-});
-
-test("上传照片但内容源仍是默认 clock：预览是横版时钟，不是照片", async () => {
-  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
-    const upload = pngUpload();
-    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
-    assert.equal(created.statusCode, 200);
-
-    const config = await app.inject({ method: "GET", url: "/api/config" });
-    assert.equal((config.json() as { push: { source: string } }).push.source, "clock");
-
-    // 默认源是横版时钟：page 参数被忽略，仍是 1216×684 的时钟预览。
-    // The default source is the landscape clock: page is ignored and the preview stays 1216x684.
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png?page=2" });
-    assert.equal(preview.statusCode, 200);
-    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
-  });
 });
 
 test("照片路由都在口令后面：设了口令后不带 Basic 一律 401", async () => {
@@ -1621,239 +1468,4 @@ test("POST /api/books/sync：一次最多 10 本，剩下的报 remaining，下�
   } finally {
     await device.close();
   }
-});
-
-/* ---- 横版时钟看板的预览 / Clock-board preview ---- */
-
-// 内容源是 clock 的一份配置：clock 段走缺省（保定·徐水、按日轮换），只换字体。
-// A config whose content source is clock: the clock section keeps its defaults (保定·徐水, the
-// rotating quote) and only the font is overridden.
-function clockConfigBody(): Record<string, unknown> {
-  return {
-    device: { host: "127.0.0.1", port: 80 },
-    push: { intervalMs: 300000, persist: false, source: "clock" },
-    clock: { deviceFont: "SourceHanSansSC" },
-  };
-}
-
-// PNG 的 IHDR 宽高：签名 8 字节 + 长度 4 + 类型 4，随后就是宽与高，大端 32 位。
-// The PNG's IHDR size: 8 signature bytes + 4 length + 4 type, then width and height as big-endian 32-bit.
-function pngSize(png: Buffer): { width: number; height: number } {
-  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
-}
-
-// 测试不联网：注入的取数一律回 null，看板画「—」。
-// Tests stay offline: every injected fetch answers null, so the board paints「—」.
-const NO_WEATHER = async (): Promise<null> => null;
-
-test("push.source=clock：预览是横版 1216×684 的 PNG，page/mode 不参与", async () => {
-  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
-    const saved = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody()),
-    });
-    assert.equal(saved.statusCode, 200);
-
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 200);
-    assert.match(String(preview.headers["content-type"]), /image\/png/);
-    assert.deepEqual([...preview.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
-    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
-
-    // 横版只有一页：多余的参数直接忽略，不报 400。
-    // There is one landscape page, so extra parameters are ignored instead of answering 400.
-    const extra = await app.inject({ method: "GET", url: "/api/preview.png?page=2&mono=1" });
-    assert.equal(extra.statusCode, 200);
-    assert.deepEqual(pngSize(extra.rawPayload), { width: 1216, height: 684 });
-  });
-});
-
-test("PUT 切源 clock ↔ image：预览立刻在横版时钟与照片间切换", async () => {
-  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
-    const before = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(before.statusCode, 200);
-    assert.deepEqual(pngSize(before.rawPayload), { width: 1216, height: 684 });
-
-    const upload = pngUpload();
-    const created = await app.inject({ method: "POST", url: "/api/image", headers: upload.headers, payload: upload.payload });
-    const id = (created.json() as { id: string }).id;
-    const saved = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(imageConfigBody(id)),
-    });
-    assert.equal(saved.statusCode, 200);
-
-    // 不重启、不建新 app：同一实例上立刻切成照片预览。
-    // No restart and no second app: the same instance switches to the photo preview at once.
-    const photo = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(photo.statusCode, 200);
-    assert.match(String(photo.headers["content-type"]), /image\/png/);
-    assert.deepEqual([...photo.rawPayload.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
-
-    const restored = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody()),
-    });
-    assert.equal(restored.statusCode, 200);
-    const after = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(after.statusCode, 200);
-    assert.deepEqual(pngSize(after.rawPayload), { width: 1216, height: 684 });
-
-    const config = await app.inject({ method: "GET", url: "/api/config" });
-    const body = config.json() as { push: { source: string }; clock: { city: { name: string } } };
-    assert.equal(body.push.source, "clock");
-    assert.equal(typeof body.clock.city.name, "string");
-  });
-});
-
-test("push.source=clock 但天气取数抛错：预览仍 200，画「—」", async () => {
-  // 注入一个必抛的取数，等价于上游网络挂了：预览不能因此 500。
-  // A fetch that always throws stands in for a dead upstream: the preview must not answer 500.
-  const broken = async (): Promise<null> => {
-    throw new Error("weather is down");
-  };
-  await withApp({ auth: NO_PASSWORD, weather: broken }, async ({ app }) => {
-    await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody()),
-    });
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 200);
-    assert.match(String(preview.headers["content-type"]), /image\/png/);
-    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
-  });
-});
-
-// 时钟看板预览的时区，与 routes.ts / scheduler.ts 一致。
-// The clock board's time zone, the same as routes.ts and scheduler.ts.
-const CLOCK_TZ = "Asia/Shanghai";
-// 编译产物在 dist/test/，server 根目录向上两级。
-// The compiled test lives in dist/test/, so the server root is two levels up.
-const SERVER_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-// 把 PNG 解成 1216×684 的 8 位灰度（0=黑，255=白），供逐字节比对。
-// Decode a PNG into a 1216x684 8-bit gray frame (0 = black, 255 = white) for byte comparison.
-async function decodeGrayPng(png: Buffer): Promise<Uint8Array> {
-  const image = await loadImage(png);
-  const ctx = createCanvas(1216, 684).getContext("2d");
-  ctx.drawImage(image, 0, 0, 1216, 684);
-  const { data } = ctx.getImageData(0, 0, 1216, 684);
-  const gray = new Uint8Array(1216 * 684);
-  for (let index = 0; index < gray.length; index += 1) gray[index] = data[index * 4]!;
-  return gray;
-}
-
-// 矩形区域内的非白像素数，坐标越界自动裁剪。
-// Count non-white pixels in a rectangle, clipping out-of-range coordinates.
-function inkIn(gray: Uint8Array, left: number, top: number, right: number, bottom: number): number {
-  let count = 0;
-  for (let y = Math.max(0, top); y <= Math.min(683, bottom); y += 1) {
-    for (let x = Math.max(0, left); x <= Math.min(1215, right); x += 1) {
-      if (gray[y * 1216 + x]! !== 255) count += 1;
-    }
-  }
-  return count;
-}
-
-// 东八区的日历日：农历行按日算。
-// The UTC+8 calendar day: the lunar line is per day.
-function shanghaiDay(now: number): { year: number; month: number; day: number } {
-  const text = new Intl.DateTimeFormat("en-CA", {
-    timeZone: CLOCK_TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(now));
-  const [year, month, day] = text.split("-").map((part) => Number(part));
-  return { year: year!, month: month!, day: day! };
-}
-
-test("push.source=clock：预览帧与共享 helper 直出的灰度逐字节一致，且顶部与任务区有墨", async () => {
-  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER, now: clockNow }, async ({ app, configPath }) => {
-    const saved = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody()),
-    });
-    assert.equal(saved.statusCode, 200);
-
-    const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(preview.statusCode, 200);
-    assert.equal(preview.headers["cache-control"], "no-store");
-    assert.match(String(preview.headers["content-type"]), /image\/png/);
-    assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
-
-    // 路由出的帧就是「同一份快照组装 + 同一个 helper」直出的灰度。
-    // The route's frame is exactly the gray the same snapshot assembly and helper produce directly.
-    const now = clockNow();
-    const config = await loadConfig(configPath);
-    const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
-    const plan = planFromSnapshot({ collectedAt: now, listName: null, items: [] }, now, CLOCK_TZ);
-    const today = shanghaiDay(now);
-    const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-    // 预览与推送共用快照里的 font 字段：路由带 config.clock.deviceFont，期望值同源。
-    // Preview and push share the snapshot's font field: the route forwards
-    // config.clock.deviceFont, and the expected value comes from the same source.
-    assert.equal(config.clock.deviceFont, "SourceHanSansSC");
-    const { json } = buildClockSnapshot({
-      weather: null,
-      quote,
-      plan,
-      almanac,
-      now,
-      font: config.clock.deviceFont,
-    });
-    const expected = await renderClockPreviewFrame(json, now);
-
-    const actual = await decodeGrayPng(preview.rawPayload);
-    assert.equal(actual.length, 1216 * 684);
-    assert.deepEqual(Buffer.from(actual), Buffer.from(expected), "PNG gray must match helper render");
-
-    // 顶部日期区与任务区都有墨，证明不是一张空白帧。
-    // Both the top date area and the task area carry ink, so the frame is not blank.
-    assert.ok(inkIn(actual, 40, 40, 400, 104) > 0, "top date area has no ink");
-    assert.ok(inkIn(actual, 658, 329, 1176, 680) > 0, "task area has no ink");
-    assert.ok(inkIn(actual, 0, 0, 1215, 683) > 5000, "whole frame has too little ink");
-  });
-});
-
-test("push.source=clock 但 helper 不可用：预览 500 且 code=paint，恢复后正常", async () => {
-  await withApp({ auth: NO_PASSWORD, weather: NO_WEATHER }, async ({ app }) => {
-    const saved = await app.inject({
-      method: "PUT",
-      url: "/api/config",
-      headers: JSON_HEADERS,
-      payload: JSON.stringify(clockConfigBody()),
-    });
-    assert.equal(saved.statusCode, 200);
-
-    // 指向一个存在但不可执行的普通文件：路径检查过关，跑 helper 时失败，折成 paint 500。
-    // Point at an existing non-executable file: the path check passes but running the helper
-    // fails, which must fold into a paint 500.
-    const previous = process.env.READPICO_CLOCK_HELPER;
-    process.env.READPICO_CLOCK_HELPER = join(SERVER_ROOT, "package.json");
-    try {
-      const broken = await app.inject({ method: "GET", url: "/api/preview.png" });
-      assert.equal(broken.statusCode, 500);
-      assert.equal((broken.json() as { code: string }).code, "paint");
-      assert.match(String((broken.json() as { message: string }).message), /helper/);
-    } finally {
-      if (previous === undefined) delete process.env.READPICO_CLOCK_HELPER;
-      else process.env.READPICO_CLOCK_HELPER = previous;
-    }
-
-    const restored = await app.inject({ method: "GET", url: "/api/preview.png" });
-    assert.equal(restored.statusCode, 200);
-    assert.match(String(restored.headers["content-type"]), /image\/png/);
-    assert.deepEqual(pngSize(restored.rawPayload), { width: 1216, height: 684 });
-  });
 });

@@ -11,8 +11,7 @@
     "build": "tsc",
     "start": "node dist/src/server/main.js",
     "board-mock": "node dist/tools/board-mock.js",
-    "build:helper": "mkdir -p dist/native && cc -O2 -std=c11 -I native/shared native/clock_layout_helper.c native/shared/clock_board_layout.c native/shared/clock_payload.c native/shared/cJSON.c -lm -o dist/native/clock-layout-helper",
-    "pretest": "npm run build && npm run build:helper",
+    "pretest": "npm run build",
     "test": "node --test dist/test/*.test.js"
   },
   "devDependencies": {

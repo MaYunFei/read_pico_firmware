@@ -3,17 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：常驻服务的路由与服务装配：配置读写、手动推一拍、读设备状态、代理设备画面与远程切朝向、
- * 收照片与列照片、出预览图、
- * 书库（上传 / 列表 / 删除 / 同步到设备传书页）、托管网页壳，外加把渲染、推送、调度器接到一起。
+ * 收照片与列照片、书库（上传 / 列表 / 删除 / 同步到设备传书页）、托管网页壳，外加把渲染、推送、调度器接到一起。
  * 照片存进配置文件旁边的 `images/`，文件名是内容的 sha1 前缀，解码不过关的字节一个都不落盘；
  * 书存进旁边的 `books/`，名字清洗过、扩展名只认 `.txt` / `.epub`。除 `GET /api/health` 外每条
  * `/api` 路由都要过口令；静态文件没有秘密，免鉴权。不 listen、不读时钟（用注入的 now）、不直接
  * 碰网络（推送与状态走 device/client，书库同步走 device/transfer）。
  *
  * English: The resident service's routes and wiring: read/write the config, push once by hand,
- * read the device state, proxy the device screen and set the gear remotely, take in and list photos, paint the preview, keep the book library (upload,
- * list, delete, sync to the device's Transfer page) and serve the page shell, plus hooking rendering,
- * pushing and the scheduler together. Photos land in `images/` beside the config file under the
+ * read the device state, proxy the device screen and set the gear remotely, take in and list
+ * photos, keep the book library (upload, list, delete, sync to the device's Transfer page) and
+ * serve the page shell, plus hooking rendering, pushing and the scheduler together. Photos land in `images/` beside the config file under the
  * content's sha1 prefix, and bytes no decoder accepts are never written at all; books land in
  * `books/` next door under a cleaned name whose extension is `.txt` or `.epub` only. Every `/api`
  * route but `GET /api/health` passes the password check; static files hold no secrets and skip it.
@@ -48,29 +47,21 @@ import {
   readPhoto,
   storePhoto,
 } from "../app/photo_store.js";
-import { applyOutcome, buildClockSnapshot, createScheduler, isDegraded } from "../app/scheduler.js";
+import { applyOutcome, createScheduler, isDegraded } from "../app/scheduler.js";
 import type { PushHealth, RunOutcome, Scheduler } from "../app/scheduler.js";
-import { planFromSnapshot } from "../app/taskplan.js";
 import { parseTaskSnapshot, readTasks, TaskBodyError, writeTasks } from "../app/tasks.js";
 import { pushClock, pushPages, readScreen, readState, writeOrientation } from "../device/client.js";
 import type { DeviceTarget } from "../device/client.js";
 import { listBooks, probeTransfer, uploadBook } from "../device/transfer.js";
 import type { TransferTarget } from "../device/transfer.js";
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from "../render/bits.js";
-import { CLOCK_BOARD } from "../render/clock.js";
 import type { ClockWeather } from "../render/clock.js";
-import { almanacFor, almanacSegments } from "../render/lunar.js";
-import { renderClockPreviewFrame } from "../render/clock_preview.js";
-import { photoToFrame, quantize16 } from "../render/photo.js";
 import type { PhotoFit } from "../render/photo.js";
 import { checkAuth, WWW_AUTHENTICATE } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
-import { quoteOfDay } from "../render/quotes.js";
 import { makeWeatherCache } from "../weather.js";
 import type { WeatherCity } from "../weather.js";
 import { encodeGrayPng } from "./pngGray.js";
-import { frameToPng } from "./preview.js";
-import type { PreviewMode } from "./preview.js";
 
 /// 与 package.json 的 version 同值；对外只用来判断进程是否活着。
 /// Same value as package.json's version; only used to tell whether the process is alive.
@@ -86,29 +77,8 @@ const HEALTH_PATH = "/api/health";
 /// The prefix that carries data; only paths under it pass the password check.
 const API_PREFIX = "/api";
 
-/// 时钟看板的时区，与 scheduler.ts / weather.ts 一致。
-/// The clock board's time zone, the same as scheduler.ts and weather.ts.
-const CLOCK_TZ = "Asia/Shanghai";
-
-// 东八区的日历日：农历与节日按日算，跨时区时不能拿 UTC 的日子。
-// The UTC+8 calendar day: the lunar line is per day, so UTC's day would be wrong.
-function clockDay(now: number): { year: number; month: number; day: number } {
-  const text = new Intl.DateTimeFormat("en-CA", {
-    timeZone: CLOCK_TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(now));
-  const [year, month, day] = text.split("-").map((part) => Number(part));
-  return { year: year!, month: month!, day: day! };
-}
-
-/// 预览图路由：唯一的非 JSON 应答，`onSend` 要为它让路。
-/// The preview route: the one non-JSON answer, which `onSend` must let through.
-const PREVIEW_PATH = "/api/preview.png";
-
-/// 设备画面代理：第二条非 JSON 应答，`onSend` 同样要为它让路。
-/// The device-screen proxy: the second non-JSON answer, which `onSend` must let through too.
+/// 设备画面代理：非 JSON 应答，`onSend` 要为它让路。
+/// The device-screen proxy: a non-JSON answer, which `onSend` must let through.
 const DEVICE_SCREEN_PATH = "/api/device/screen.png";
 
 /// 远程切朝向的路由；正文只有档位名，回读也不由它负责。
@@ -347,14 +317,14 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
     scheduler.stop();
   });
 
-  // `/api` 的响应都是 JSON，统一在这里定内容类型，省得每条路由各写一遍。静态文件、PNG 预览、
-  // 设备画面代理与照片的二进制应答自带正确的类型，在这里让路，否则 .css 会被标成 JSON。
+  // `/api` 的响应都是 JSON，统一在这里定内容类型，省得每条路由各写一遍。静态文件、设备画面
+  // 代理与照片的二进制应答自带正确的类型，在这里让路，否则 .css 会被标成 JSON。
   // Every `/api` response is JSON, so the content type is set once here instead of per route.
-  // Static files, the PNG preview, the device-screen proxy and binary photo answers carry their
-  // own type and are let through here, or a .css file would be labelled JSON.
+  // Static files, the device-screen proxy and binary photo answers carry their own type and are
+  // let through here, or a .css file would be labelled JSON.
   app.addHook("onSend", async (request, reply, payload) => {
     const path = pathOf(request.url);
-    if (!path.startsWith(API_PREFIX) || path === PREVIEW_PATH || path === DEVICE_SCREEN_PATH) return payload;
+    if (!path.startsWith(API_PREFIX) || path === DEVICE_SCREEN_PATH) return payload;
     if (request.method === "GET" && PHOTO_BINARY_PATH.test(path)) return payload;
     reply.header("content-type", "application/json; charset=utf-8");
     return payload;
@@ -512,106 +482,6 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
       if (error instanceof PhotoStoreError) return sendPhotoError(reply, error);
       throw error;
     }
-  });
-
-  // 预览图：服务端渲染出来的那一帧，给人看。灰阶是默认；`mono=1` 按设备阈值压成黑白再展开。
-  // 渲染失败一律折成 500：字体缺失是运维要动手的那一种，message 里已经写清该装什么。
-  // The preview is the frame the server painted, for human eyes. Gray levels by default; `mono=1`
-  // splits them at the device threshold and expands back. A paint failure folds into a 500: a
-  // missing font is the operator-actionable case and the message already names what to install.
-  app.get(PREVIEW_PATH, async (request, reply) => {
-    // 内容源是照片时，预览就是当前图：`push.image` 非空用它，否则取照片池第一张。朝向跟随
-    // 设备 `/state`（竖版 684×1216，其余含失败/缺字段按横版 1216×684），再走换算成帧 → 量化到
-    // 16 级 → 编 PNG，与调度器的单图路径同一串步骤（预览与推送同一套适配/旋转）。`page` 不参与，
-    // `mono=1` 仍生效。
-    // With source image the preview is the current photo: `push.image` when non-empty, otherwise
-    // the first photo in the pool. Orientation follows the device `/state` (portrait 684x1216,
-    // everything else including failure or a missing field is landscape 1216x684), then goes
-    // through frame, quantise and encode along the scheduler's single-image path with the same
-    // fitting and rotation the push uses. `page` plays no part; `mono=1` still applies.
-    if (config.push.source === "image") {
-      const mode = previewMode(request.query);
-      let gray: Uint8Array;
-      let width = 1216;
-      let height = 684;
-      try {
-        let name = config.push.image ?? "";
-        if (name === "") {
-          const photos = await listPhotos(deps.configPath);
-          if (photos.length === 0) throw new Error("没有照片 / no photos");
-          name = photos[0]!.id;
-        }
-        const state = await readState(deviceTarget());
-        if (state.ok && state.orientation === "portrait") {
-          width = 684;
-          height = 1216;
-        }
-        gray = quantize16(
-          await photoToFrame(await readImageBytes(deps.configPath, name), {
-            width,
-            height,
-            fit: config.push.photoFit,
-            rotatePortrait: config.push.rotatePortrait,
-          }),
-        );
-      } catch (error) {
-        return reply.code(500).send({ code: "image", message: describe(error) });
-      }
-      const png = await frameToPng(gray, mode, width, height);
-      return reply.header("cache-control", "no-store").type("image/png").send(png);
-    }
-
-    // 其余只有横版时钟看板这一条路：取天气（可缺）→ 定名言 → 算今日计划 → 组装与调度器同一份
-    // 快照 → 用共享 helper 的布局 + Skia 画成横版帧 → 编 PNG。横版只有一个页面，`page` 与 `mode`
-    // 都不参与，多余参数直接忽略；天气取不到只画「—」，不让预览 500。helper 缺失、崩溃或快照
-    // 解析失败一律折成 `paint` 500，不让异常穿出路由。
-    // The only other path is the landscape clock board: optional weather, then the quote, today's
-    // plan, the same snapshot the scheduler builds, the shared helper's layout painted with Skia
-    // into the landscape frame and its PNG. There is exactly one landscape page, so `page` and
-    // `mode` play no part and extra query parameters are ignored; a missing weather paints「—」
-    // instead of failing the preview. A missing or crashing helper, or an unparsable snapshot,
-    // folds into a `paint` 500.
-    const now = (deps.now ?? Date.now)();
-    const weather = await getWeather(config.clock.city);
-    const quote = config.clock.quote ?? quoteOfDay(now, CLOCK_TZ);
-    // 与调度器同一份任务数据：有快照走快照，没有就按空快照算（今日待办为空）。取快照失败
-    // （readTasks 自己已经把坏文件当没有）按无快照处理。
-    // The same task data the scheduler uses: a snapshot wins and without one an empty snapshot is
-    // used (nothing due today). A failed read counts as no snapshot.
-    const snapshot = await readTasks(deps.configPath);
-    const plan = planFromSnapshot(
-      snapshot ?? { collectedAt: now, listName: null, items: [] },
-      now,
-      CLOCK_TZ,
-    );
-    // 农历行与调度器同一套算法，网页看到的就是推上去的那一行。
-    // The lunar line uses the same computation as the scheduler, so the page shows the pushed line.
-    const today = clockDay(now);
-    const almanac = almanacSegments(almanacFor(today.year, today.month, today.day));
-    // 快照由调度器导出的同一份组装函数产出，预览与推送共用一套字段。
-    // The snapshot comes from the same exported assembler the scheduler uses, so preview and push
-    // share one field list.
-    const { json } = buildClockSnapshot({
-      weather,
-      quote,
-      plan,
-      almanac,
-      now,
-      font: config.clock.deviceFont,
-    });
-    let gray: Uint8Array;
-    try {
-      gray = await renderClockPreviewFrame(json, now);
-    } catch (error) {
-      return reply.code(500).send({ code: "paint", message: describe(error) });
-    }
-    // 横版帧是 1216×684，宽高要显式传给编码器。
-    // The landscape frame is 1216×684, so its size is passed to the encoder explicitly.
-    const png = await frameToPng(gray, "gray", CLOCK_BOARD.width, CLOCK_BOARD.height);
-    // 内容随时会变：快照预览与推上去的那一帧必须一致，所以不让浏览器留缓存。
-    // The content changes at any time: a snapshot preview must match what gets pushed, so the
-    // browser is not allowed to keep a copy.
-    return reply.header("cache-control", "no-store").type("image/png").send(png);
   });
 
   app.get("/api/device", async () => {
@@ -880,13 +750,6 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   return app;
 }
 
-// 取色方式只有 `mono=1` 这一个开关；照片预览没有页码。
-// The only colour switch is `mono=1`; a photo preview has no page number.
-function previewMode(raw: unknown): PreviewMode {
-  const query = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-  return query.mono === "1" ? "mono" : "gray";
-}
-
 // 去掉查询串，只留路径。/ Drops the query string, keeping the path.
 function pathOf(url: string): string {
   const cut = url.indexOf("?");
@@ -932,8 +795,8 @@ function imagePath(configPath: string, name: string): string {
   return join(imagesDir(configPath), safe);
 }
 
-// 盘上的照片字节：调度器与预览共用这一步。
-// A photo's bytes from the disk, the one step the scheduler and the preview share.
+// 盘上的照片字节：调度器读图走这一步。
+// A photo's bytes from the disk, which the scheduler reads images through.
 async function readImageBytes(configPath: string, name: string): Promise<Uint8Array> {
   return new Uint8Array(await readFile(imagePath(configPath, name)));
 }
