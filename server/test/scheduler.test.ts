@@ -66,6 +66,8 @@ function testConfig(
     image?: string | null;
     order?: "sequential" | "shuffle";
     slideshowSeconds?: number;
+    photoFit?: "contain" | "cover";
+    rotatePortrait?: boolean;
   } = {},
 ): AppConfig {
   const config = defaultConfig();
@@ -76,6 +78,8 @@ function testConfig(
   config.push.image = overrides.image ?? config.push.image;
   config.push.order = overrides.order ?? config.push.order;
   config.push.slideshowSeconds = overrides.slideshowSeconds ?? config.push.slideshowSeconds;
+  config.push.photoFit = overrides.photoFit ?? config.push.photoFit;
+  config.push.rotatePortrait = overrides.rotatePortrait ?? config.push.rotatePortrait;
   return config;
 }
 
@@ -86,6 +90,19 @@ function whitePng(): Uint8Array {
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, 40, 40);
+  return canvas.toBuffer("image/png");
+}
+
+// 现画一张 60×120 竖版带色块图；裁切/留白与竖图旋转都会改变输出像素。
+// Paint a 60x120 portrait with an inner block; cropping/letterboxing and portrait rotation both
+// move output pixels.
+function portraitPng(): Uint8Array {
+  const canvas = createCanvas(60, 120);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 60, 120);
+  ctx.fillStyle = "#2a3b8f";
+  ctx.fillRect(0, 0, 30, 120);
   return canvas.toBuffer("image/png");
 }
 
@@ -165,6 +182,58 @@ test("source=image：读图、推的是一页 PNG", async () => {
   assert.equal(frame.contentType, "image/png");
   const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   assert.deepEqual([...frame.bytes.subarray(0, 8)], magic);
+});
+
+test("source=image：photoFit cover 与 contain 的帧字节与指纹都不同", async () => {
+  const run = async (photoFit: "cover" | "contain"): Promise<{ bytes: Uint8Array; fingerprint: string | null }> => {
+    const config = testConfig({ source: "image", image: "p.png", photoFit });
+    const gate = newPushGate();
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce(
+      {
+        config,
+        push,
+        loadImage: async () => portraitPng(),
+        listImages: async () => ["p.png"],
+      },
+      gate,
+    );
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+    const frame = calls[0]!.pages[0]! as PushFrame;
+    return { bytes: frame.bytes, fingerprint: gate.fingerprint };
+  };
+
+  const cover = await run("cover");
+  const contain = await run("contain");
+  assert.notDeepEqual(cover.bytes, contain.bytes);
+  assert.ok(cover.fingerprint !== null && contain.fingerprint !== null);
+  assert.notEqual(cover.fingerprint, contain.fingerprint);
+});
+
+test("source=image：rotatePortrait true 与 false 的帧字节与指纹都不同", async () => {
+  const run = async (rotatePortrait: boolean): Promise<{ bytes: Uint8Array; fingerprint: string | null }> => {
+    const config = testConfig({ source: "image", image: "p.png", rotatePortrait });
+    const gate = newPushGate();
+    const { push, calls } = pushWith(async () => OK_ONE_PAGE);
+    const outcome = await runOnce(
+      {
+        config,
+        push,
+        loadImage: async () => portraitPng(),
+        listImages: async () => ["p.png"],
+      },
+      gate,
+    );
+    assert.deepEqual(outcome, { status: "pushed", pages: 1 });
+    const frame = calls[0]!.pages[0]! as PushFrame;
+    return { bytes: frame.bytes, fingerprint: gate.fingerprint };
+  };
+
+  const rotated = await run(true);
+  const plain = await run(false);
+  assert.notDeepEqual(rotated.bytes, plain.bytes);
+  assert.ok(rotated.fingerprint !== null && plain.fingerprint !== null);
+  assert.notEqual(rotated.fingerprint, plain.fingerprint);
 });
 
 test("source=image：loadImage 抛错 → render_failed 且不推", async () => {

@@ -143,10 +143,10 @@ function pngUpload(name = "file"): { payload: Buffer; headers: Record<string, st
 
 // 内容源是照片的一份配置。
 // A config whose content source is a photo.
-function imageConfigBody(image: string, port = 80): Record<string, unknown> {
+function imageConfigBody(image: string, port = 80, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     device: { host: "127.0.0.1", port },
-    push: { intervalMs: 300000, persist: false, source: "image", image },
+    push: { intervalMs: 300000, persist: false, source: "image", image, ...extra },
     dashboard: dashboardBody(),
   };
 }
@@ -766,6 +766,43 @@ test("push.source=image：预览按设备 /state 朝向出横版或竖版 PNG", 
       await device.close();
     }
   }
+});
+
+test("push.source=image：预览按配置 photoFit 与 rotatePortrait 出不同 PNG", async () => {
+  await withApp({ auth: NO_PASSWORD }, async ({ app }) => {
+    const upload = multipartPayload([
+      { name: "file", filename: "portrait.png", type: "image/png", value: samplePng(60, 120) },
+    ]);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/image",
+      headers: upload.headers,
+      payload: upload.payload,
+    });
+    const id = (created.json() as { id: string }).id;
+
+    const previewWith = async (extra: Record<string, unknown>): Promise<Buffer> => {
+      const saved = await app.inject({
+        method: "PUT",
+        url: "/api/config",
+        headers: JSON_HEADERS,
+        payload: JSON.stringify(imageConfigBody(id, 80, extra)),
+      });
+      assert.equal(saved.statusCode, 200);
+      const preview = await app.inject({ method: "GET", url: "/api/preview.png" });
+      assert.equal(preview.statusCode, 200);
+      assert.match(String(preview.headers["content-type"]), /image\/png/);
+      assert.deepEqual(pngSize(preview.rawPayload), { width: 1216, height: 684 });
+      return preview.rawPayload;
+    };
+
+    const cover = await previewWith({ photoFit: "cover" });
+    const contain = await previewWith({ photoFit: "contain" });
+    assert.ok(Buffer.compare(cover, contain) !== 0);
+
+    const rotated = await previewWith({ photoFit: "cover", rotatePortrait: true });
+    assert.ok(Buffer.compare(cover, rotated) !== 0);
+  });
 });
 
 test("push.source=image：POST /api/push 推照片组，多页分别送达假设备", async () => {

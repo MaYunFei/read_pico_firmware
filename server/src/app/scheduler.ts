@@ -321,17 +321,23 @@ async function imagePage(deps: RunDeps, gate: PushGate): Promise<Prepared> {
   const portrait = state !== null && state.ok && state.orientation === "portrait";
   const { width, height } = portrait ? PORTRAIT_FRAME : LANDSCAPE_FRAME;
   const frames: Uint8Array[] = [];
+  const photoFit = deps.config.push.photoFit;
+  const rotatePortrait = deps.config.push.rotatePortrait;
   for (const id of ids) {
     const bytes = await loadImage(id);
-    const gray = quantize16(await photoToFrame(bytes, { width, height }));
+    const gray = quantize16(
+      await photoToFrame(bytes, { width, height, fit: photoFit, rotatePortrait }),
+    );
     const png = await frameToPng(gray, "gray", width, height);
     frames.push(new Uint8Array(png));
   }
   const slideshow = deps.config.push.slideshowSeconds;
-  // 图组、顺序、翻页间隔或朝向任一变化都会改变指纹，从而触发下一拍推送。
-  // Any change in the group, order, slideshow interval or orientation moves the fingerprint, so
-  // the next tick pushes.
-  const meta = new TextEncoder().encode(`${ids.join(",")}|${order}|${slideshow}|${width}x${height}`);
+  // 图组、顺序、翻页间隔、朝向或适配/竖图旋转任一变化都会改变指纹，从而触发下一拍推送。
+  // Any change in the group, order, slideshow interval, orientation or fit/portrait rotation moves
+  // the fingerprint, so the next tick pushes.
+  const meta = new TextEncoder().encode(
+    `${ids.join(",")}|${order}|${slideshow}|${width}x${height}|${photoFit}|${rotatePortrait ? 1 : 0}`,
+  );
   return {
     pages: frames.map((bytes) => ({ bytes, contentType: "image/png" as const })),
     fingerprint: fingerprintOf([...frames, meta]),

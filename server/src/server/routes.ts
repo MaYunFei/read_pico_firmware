@@ -522,12 +522,13 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
   app.get(PREVIEW_PATH, async (request, reply) => {
     // 内容源是照片时，预览就是当前图：`push.image` 非空用它，否则取照片池第一张。朝向跟随
     // 设备 `/state`（竖版 684×1216，其余含失败/缺字段按横版 1216×684），再走换算成帧 → 量化到
-    // 16 级 → 编 PNG，与调度器的单图路径同一串步骤。`page` 不参与，`mono=1` 仍生效。
+    // 16 级 → 编 PNG，与调度器的单图路径同一串步骤（预览与推送同一套适配/旋转）。`page` 不参与，
+    // `mono=1` 仍生效。
     // With source image the preview is the current photo: `push.image` when non-empty, otherwise
     // the first photo in the pool. Orientation follows the device `/state` (portrait 684x1216,
     // everything else including failure or a missing field is landscape 1216x684), then goes
-    // through frame, quantise and encode along the scheduler's single-image path. `page` plays no
-    // part; `mono=1` still applies.
+    // through frame, quantise and encode along the scheduler's single-image path with the same
+    // fitting and rotation the push uses. `page` plays no part; `mono=1` still applies.
     if (config.push.source === "image") {
       const mode = previewMode(request.query);
       let gray: Uint8Array;
@@ -545,7 +546,14 @@ export async function buildApp(deps: ServerDeps): Promise<FastifyInstance> {
           width = 684;
           height = 1216;
         }
-        gray = quantize16(await photoToFrame(await readImageBytes(deps.configPath, name), { width, height }));
+        gray = quantize16(
+          await photoToFrame(await readImageBytes(deps.configPath, name), {
+            width,
+            height,
+            fit: config.push.photoFit,
+            rotatePortrait: config.push.rotatePortrait,
+          }),
+        );
       } catch (error) {
         return reply.code(500).send({ code: "image", message: describe(error) });
       }
