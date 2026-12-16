@@ -606,12 +606,23 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     const statusLine = html.slice(html.indexOf('class="statusline"'), html.indexOf('class="pane"'));
     assert.doesNotMatch(statusLine, /data-source-chip=/);
     assert.doesNotMatch(statusLine, /source-switch/);
+    // 立即推送从状态条移进设备卡片；状态条仍保留设备状态、上次推送与结果行。
+    // Push now moved from the status line into the device card; the status line keeps device state,
+    // last push and the result row.
+    assert.doesNotMatch(statusLine, /id="push"/);
+    assert.match(statusLine, /id="device-state"/);
+    assert.match(statusLine, /id="last-push"/);
+    assert.match(statusLine, /id="result"/);
     const devicePane = html.slice(html.indexOf('id="pane-device"'));
     assert.match(devicePane, /class="source-switch"/);
     assert.match(devicePane, /data-source-chip="clock" aria-pressed="true"/);
     assert.match(devicePane, /data-source-chip="image" aria-pressed="false"/);
     assert.match(devicePane, /切换后立即推到设备/);
     assert.match(devicePane, /id="push-source"[\s\S]*class="source-switch"[\s\S]*id="refresh"/);
+    assert.match(
+      devicePane,
+      /<div class="buttons">\s*<button type="button" id="push">立即推送<\/button>\s*<button type="button" id="refresh" class="secondary">刷新预览<\/button>\s*<\/div>/,
+    );
     assert.doesNotMatch(html, /data-source="clock"/);
     assert.doesNotMatch(html, /data-source="dashboard"/);
     assert.match(html, /id="source-note"/);
@@ -641,6 +652,14 @@ test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改�
     assert.match(js.body, /"clock"/);
     assert.match(js.body, /data-orientation|dataset\.orientation/);
     assert.match(js.body, /aria-pressed/);
+    // 立即推送按钮仍按 id 取、点击仍走 pushNow 调 /api/push。
+    // The Push now button is still picked by id and its click still calls pushNow, which posts
+    // /api/push.
+    assert.match(js.body, /getElementById\("push"\)/);
+    assert.match(js.body, /els\.push\.addEventListener\("click", pushNow\)/);
+    const pushBody = liftFunction(js.body, "pushNow");
+    assert.match(pushBody, /\/api\/push/);
+    assert.match(pushBody, /method: "POST"/);
   });
 });
 test("GET /app.js 大图「立即显示照片」：切 source=image 后立即推送，旧引用已清", async () => {

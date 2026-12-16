@@ -139,9 +139,9 @@ body {
   color: var(--ink-soft);
 }
 
-/* 常驻状态条：设备状态、上次推送、立即推送与操作结果挤在一行，窄屏自动换行。
-   The always-on status line: device state, last push, Push now and the result of the last action on
-   one row, wrapping on a narrow screen. */
+/* 常驻状态条：设备状态、上次推送与操作结果挤在一行，窄屏自动换行。
+   The always-on status line: device state, last push and the result of the last action on one row,
+   wrapping on a narrow screen. */
 .statusline {
   display: flex;
   flex-wrap: wrap;
@@ -153,10 +153,6 @@ body {
 .statusline .state {
   margin: 0;
   font-size: 15px;
-}
-
-.statusline #push {
-  flex: 0 0 auto;
 }
 
 .statusline .result {
