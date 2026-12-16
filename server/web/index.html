@@ -1,14 +1,14 @@
 <!DOCTYPE html>
 <!--
   中文：网页壳。手机先行的单页：顶部三栏（照片 / 书库 / 设备），默认展开设备栏；标题行右上角是设备状态胶囊，
-  header 下只有一行操作结果；上次推送并入设备卡片的 facts。设备栏里有服务端预览图，刷新按钮在预览卡片底部。
+  header 下只有一行操作结果；上次推送并入设备卡片的 facts。设备栏有设备卡片与设备屏幕卡；不再有服务器预览。
   所有数据都从 /api 拿；页面本身是静态的，没有秘密。
 
   English: The page shell. One mobile-first page: three top sections (Photo / Books / Device),
   with the Device section open by default; the device-state badge sits at the top right of the title
   row, and only a one-line action result sits under the header; the last push joins the device card's
-  facts. The Device section holds the server-rendered preview, with the refresh button at the bottom
-  of the preview card. Every datum comes from /api; the page itself is static and holds no secrets.
+  facts. The Device section holds the device card and the device-screen card; the server preview is gone.
+  Every datum comes from /api; the page itself is static and holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -128,6 +128,7 @@
             <dt>上次推送</dt>
             <dd id="last-push">—</dd>
           </dl>
+          <p class="source-note" id="source-note"></p>
           <div class="source-switch" role="group" aria-label="显示内容">
             <button type="button" class="source-chip" data-source-chip="clock" aria-pressed="true">时钟看板</button>
             <button type="button" class="source-chip" data-source-chip="image" aria-pressed="false">照片轮播</button>
@@ -138,12 +139,11 @@
           </div>
         </section>
 
-        <div class="source-note-row">
-          <span class="source-note" id="source-note"></span>
-        </div>
-
-        <section class="card card-preview" aria-labelledby="preview-heading">
-          <h2 id="preview-heading">预览</h2>
+        <section class="card" aria-labelledby="screen-heading">
+          <h2 id="screen-heading">设备屏幕</h2>
+          <p class="hint">
+            这里是设备面板上的真实像素，只在画布页取得到；点按钮取一次，不自动刷新。
+          </p>
           <div class="preview-controls">
             <div class="preview-scale-row">
               <label for="preview-scale-range">显示大小</label>
@@ -152,20 +152,6 @@
             </div>
             <span class="preview-size" id="preview-size">设备实际 104.0 × 58.5 mm</span>
           </div>
-          <div class="preview-frame">
-            <img id="preview" class="preview" data-orientation="landscape" alt="服务端渲染的时钟看板预览" />
-          </div>
-          <p class="preview-note" id="preview-note" hidden>预览暂时取不到</p>
-          <div class="buttons">
-            <button type="button" id="refresh" class="secondary">刷新预览</button>
-          </div>
-        </section>
-
-        <section class="card" aria-labelledby="screen-heading">
-          <h2 id="screen-heading">设备屏幕</h2>
-          <p class="hint">
-            这里是设备面板上的真实像素，只在画布页取得到；点按钮取一次，不自动刷新。
-          </p>
           <img id="device-screen" class="screen-shot" alt="设备面板当前画面" hidden />
           <p class="state" id="screen-state" data-state="unknown">还没取</p>
           <dl class="facts">

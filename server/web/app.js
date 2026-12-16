@@ -1,13 +1,13 @@
 /*
- * 中文：网页壳的脚本，原生 JS、无构建。只做六件事：读设备状态、拉服务端预览图、手动推一拍、
+ * 中文：网页壳的脚本，原生 JS、无构建。只做五件事：读设备状态、手动推一拍、
  * 管照片库（批量上传、缩略图列表、大图查看、删除、设为定时内容与轮播设置）、
  * 管书库（上传 / 列表 / 同步到设备传书页）、
  * 只读显示定时间隔与内容源。不再有看板编辑器。
  * 所有请求都走相对路径的 /api；口令存在本标签页的 sessionStorage 里，只以 Basic 头带出，
  * 关掉即失效，不进 URL、不写持久存储。
  *
- * English: The page shell's script: plain JS, no build step. It does six things only — read the
- * device state, fetch the server-rendered preview, push once by hand, keep the photo library
+ * English: The page shell's script: plain JS, no build step. It does five things only — read the
+ * device state, push once by hand, keep the photo library
  * (batch upload, thumbnail grid, viewer, delete, use as the timer's source and slideshow
  * settings), keep the book library (upload, list, sync to the device's Transfer page),
  * and show the cadence and the content source read-only. There is no dashboard editor any more.
@@ -31,9 +31,8 @@
   var DEFAULT_CLOCK_CITY = "保定·徐水";
 
   var password = "";
-  var previewUrl = null;
-  // 预览与设备屏幕共用的显示大小倍数（默认 1 = 100% 适宽基线，不持久化）。
-  // Display-size multiplier shared by the preview and the device screen (default 1 = 100% fit baseline, not persisted).
+  // 设备屏幕的显示大小倍数（默认 1 = 100% 适宽基线，不持久化）。
+  // Display-size multiplier for the device screen (default 1 = 100% fit baseline, not persisted).
   var previewScale = 1;
   // 上一次画面图的 object URL，换图前要 revoke，否则每点一次漏一块内存。
   // The last screen image's object URL; revoke it before replacing, or every click leaks one.
@@ -53,9 +52,6 @@
   // Repaint generations: a response from an older list or viewer request is dropped and released.
   var thumbGeneration = 0;
   var viewerGeneration = 0;
-  // 最近一次 loadSource() 读到的内容源，上传成功后据此决定要不要刷新预览。
-  // The source last read by loadSource(), used after an upload to decide whether to refresh the preview.
-  var currentSource = "clock";
 
   var els = {};
 
@@ -376,13 +372,11 @@
     }
   }
 
-  // 内容源：读配置里的 push.source，把设备卡片里的内容源开关、设备卡那一行与提示语一次对齐；
-  // 预览框朝向由图片实际宽高决定，这里不管。
+  // 内容源：读配置里的 push.source，把设备卡片里的内容源开关、设备卡那一行与提示语一次对齐。
   // 这里失败不吭声：401 已经由 api() 请过口令，403 也在那一层有统一去处。
   // The content source: read `push.source` and line up the content-source switch in the device
-  // card, the device card's row and the note in one pass; the preview's orientation is left to the
-  // image's real pixel size. A failure here stays quiet — api() has already asked for the password
-  // on a 401, and a 403 lands in that same layer.
+  // card, the device card's row and the note in one pass. A failure here stays quiet — api() has
+  // already asked for the password on a 401, and a 403 lands in that same layer.
   async function loadSource() {
     try {
       var response = await api("/api/config");
@@ -390,7 +384,6 @@
       var config = raw !== null && typeof raw === "object" ? raw : {};
       var push = config.push !== null && typeof config.push === "object" ? config.push : {};
       var source = push.source === "image" ? "image" : "clock";
-      currentSource = source;
       els.sourceChips.forEach(function (chip) {
         chip.setAttribute("aria-pressed", chip.dataset.sourceChip === source ? "true" : "false");
       });
@@ -434,22 +427,11 @@
       if (!pushed.ok) throw new Error("HTTP " + pushed.status);
       setResult("已切到 " + (source === "image" ? "照片轮播" : "时钟看板") + "并推送", "good");
       await loadSource();
-      await loadPreview();
     } catch (error) {
       if (error.message === "unauthorized") setResult("需要口令", "warn");
       else setResult("切换失败: " + error.message, "bad");
     }
     await loadDevice({ soft: true });
-  }
-  // 预览框朝向按实际载入图片的宽高定：宽不小于高是横版，否则竖版。
-  // The preview frame's orientation follows the loaded image's pixel size: landscape when width is
-  // at least height, otherwise portrait.
-  function syncPreviewOrientation() {
-    var w = els.preview.naturalWidth;
-    var h = els.preview.naturalHeight;
-    if (!(w > 0 && h > 0)) return;
-    els.preview.dataset.orientation = w >= h ? "landscape" : "portrait";
-    applyViewScale();
   }
   // 容器内容区宽：clientWidth 减去左右 padding，非数按 0 算。
   // Content-box width: clientWidth minus left and right padding, non-numbers count as 0.
@@ -463,19 +445,10 @@
     width -= isNaN(padRight) ? 0 : padRight;
     return width > 0 ? width : 0;
   }
-  // 预览与设备屏幕共用一个显示大小：基线按各自内容区宽封顶，再乘滑块倍数，且不超过内容区宽。
-  // The preview and the device screen share one display size: the baseline is capped by each
-  // container's content width, multiplied by the slider, and clamped to it so it never overflows.
+  // 设备屏幕的显示大小：基线按内容区宽封顶到 900，再乘滑块倍数，且不超过内容区宽。
+  // The device screen's display size: the baseline is the content width capped at 900,
+  // multiplied by the slider, and clamped to the content width so it never overflows.
   function applyViewScale() {
-    var previewContainer = contentWidth(els.preview.parentElement);
-    if (previewContainer > 0) {
-      var portrait = els.preview.dataset.orientation === "portrait";
-      var previewBase = Math.min(previewContainer, portrait ? 420 : 760);
-      var previewWidth = Math.min(Math.round(previewBase * previewScale), previewContainer);
-      els.preview.style.width = previewWidth + "px";
-      els.preview.style.maxWidth = "none";
-      els.preview.style.height = "auto";
-    }
     var screenContainer = contentWidth(els.screenShot.parentElement);
     if (screenContainer > 0 && !els.screenShot.hidden && els.screenShot.clientWidth > 0) {
       var screenBase = Math.min(screenContainer, 900);
@@ -486,30 +459,6 @@
     }
     els.previewScaleValue.textContent = Math.round(previewScale * 100) + "%";
   }
-  // 预览图：换时间戳避开缓存。没设口令时正是卡片要的 <img src="/api/preview.png?page=1&t=…">；
-  // 设了口令时 <img> 带不出 Basic 头，于是先 fetch 成 blob 再交给同一个 <img>。
-  // The preview, with a fresh timestamp to dodge caches. Without a password this is exactly the
-  // card's <img src="/api/preview.png?page=1&t=…">; with one an <img> cannot carry the Basic header,
-  // so it is fetched into a blob and handed to the same <img>.
-  async function loadPreview() {
-    var stamp = Date.now();
-    try {
-      if (password === "") {
-        els.preview.src = "/api/preview.png?page=1&t=" + stamp;
-      } else {
-        var response = await api("/api/preview.png?page=1&t=" + stamp);
-        if (!response.ok) throw new Error("preview " + response.status);
-        var blob = await response.blob();
-        if (previewUrl !== null) URL.revokeObjectURL(previewUrl);
-        previewUrl = URL.createObjectURL(blob);
-        els.preview.src = previewUrl;
-      }
-      els.previewNote.hidden = true;
-    } catch (error) {
-      if (error.message === "unauthorized") return;
-      els.previewNote.hidden = false;
-    }
-  }
 
   async function pushNow() {
     els.push.disabled = true;
@@ -519,6 +468,7 @@
       var outcome = await response.json();
       if (outcome && outcome.status === "pushed") {
         setResult(outcomeText(outcome), "good");
+        await loadDeviceScreen();
       } else if (outcome && outcome.status === "skipped") {
         setResult(outcomeText(outcome), "warn");
       } else {
@@ -735,7 +685,6 @@
       if (okCount > 0) {
         els.photoFile.value = "";
         await loadImages();
-        if (currentSource === "image") await loadPreview();
       }
     } catch (error) {
       if (error.message === "unauthorized") setUploadResult("需要口令", "warn");
@@ -798,10 +747,10 @@
   }
 
   // 立即显示照片：先读盘上那份完整配置，把 push 里 source 与 image 两格改成当前大图，
-  // 写成功后紧接着推一拍；查看器保持打开，源与预览一起刷新。
+  // 写成功后紧接着推一拍；查看器保持打开，源跟着刷新。
   // Show the photo now: read the whole config off the disk, set the two cells `source` and `image`
   // in `push` to the photo open in the viewer, then push once after the write succeeds; the viewer
-  // stays open and the source and preview are refreshed together.
+  // stays open and the source is refreshed.
   async function showViewedPhotoNow() {
     if (viewerId === null) return;
     els.photoViewSet.disabled = true;
@@ -824,7 +773,6 @@
       if (!pushed.ok) throw new Error("HTTP " + pushed.status);
       setResult("已显示照片并推送", "good");
       await loadSource();
-      await loadPreview();
     } catch (error) {
       if (error.message === "unauthorized") setResult("需要口令", "warn");
       else setResult("设置请求失败: " + error.message, "bad");
@@ -833,9 +781,9 @@
     }
   }
 
-  // 删除当前大图：确认后 DELETE；后端会把当前源换到最新剩余，所以源与预览一起刷新。
+  // 删除当前大图：确认后 DELETE；后端会把当前源换到最新剩余，所以源跟着刷新。
   // Delete the viewed photo: a DELETE after confirmation; the backend moves the source to the newest
-  // remaining one, so the source and the preview are refreshed together.
+  // remaining one, so the source is refreshed.
   async function deleteViewedPhoto() {
     if (viewerId === null) return;
     if (!window.confirm("删除这张照片？")) return;
@@ -851,7 +799,6 @@
       closeViewer();
       await loadImages();
       await loadSource();
-      await loadPreview();
     } catch (error) {
       if (error.message === "unauthorized") setResult("需要口令", "warn");
       else setResult("删除请求失败: " + error.message, "bad");
@@ -927,7 +874,6 @@
         return;
       }
       setSettingsResult("设置已保存", "good");
-      await loadPreview();
     } catch (error) {
       if (error.message === "unauthorized") setSettingsResult("需要口令", "warn");
       else setSettingsResult("保存请求失败: " + error.message, "bad");
@@ -1160,7 +1106,6 @@
     loadDevice();
     loadInterval();
     loadSource();
-    loadPreview();
     loadImages();
     loadPhotoSettings();
     loadBooks();
@@ -1215,12 +1160,9 @@
     els.power = document.getElementById("device-power");
     els.frames = document.getElementById("device-frames");
     els.lastPush = document.getElementById("last-push");
-    els.preview = document.getElementById("preview");
-    els.previewNote = document.getElementById("preview-note");
     els.previewScaleRange = document.getElementById("preview-scale-range");
     els.previewScaleValue = document.getElementById("preview-scale-value");
     els.push = document.getElementById("push");
-    els.refresh = document.getElementById("refresh");
     els.result = document.getElementById("result");
     els.interval = document.getElementById("interval");
     els.source = document.getElementById("push-source");
@@ -1301,7 +1243,6 @@
         switchSource(chip.dataset.sourceChip);
       });
     });
-    els.refresh.addEventListener("click", loadPreview);
     els.screenRefresh.addEventListener("click", loadDeviceScreen);
     els.previewScaleRange.addEventListener("input", function () {
       previewScale = Number(els.previewScaleRange.value) / 100;
@@ -1341,23 +1282,6 @@
     els.photoViewClose.addEventListener("click", closeViewer);
     els.bookUpload.addEventListener("click", uploadBook);
     els.bookSync.addEventListener("click", syncBooks);
-    // 图片取不到（401 之外的原因：路由缺失、渲染 500）也要说出来，不让空格子沉默。
-    // A preview that fails for any reason other than 401 (route missing, render 500) is reported
-    // rather than left as a silent empty box.
-    els.preview.addEventListener("error", function () {
-      els.previewNote.hidden = false;
-    });
-    // 图片载入后按真实宽高定朝向，不靠内容源推断。
-    // Once the image loads, set the orientation from its real pixel size instead of the source.
-    els.preview.addEventListener("load", syncPreviewOrientation);
-    // 预览 blob 载入后立即释放 object URL，不留在标签页里。
-    // Release the preview blob's object URL as soon as it loads instead of keeping it in the tab.
-    els.preview.addEventListener("load", function () {
-      if (previewUrl !== null) {
-        URL.revokeObjectURL(previewUrl);
-        previewUrl = null;
-      }
-    });
     // 大图 blob 载入后立即释放 object URL；关闭或换图前的释放保留。
     // Release the view blob's object URL as soon as it loads; the release before closing or
     // replacing stays.

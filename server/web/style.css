@@ -1,13 +1,13 @@
 /*
  * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；顶部是标题行（标题 + 右上角状态胶囊）、
- * 三栏标签与 header 下的一行操作结果，上次推送在设备卡片的 facts 里；设备栏预览按内容源取横/竖比例，
- * 三栏始终单列。不引外部字体与 CSS 框架，一个文件说完。
+ * 三栏标签与 header 下的一行操作结果，上次推送在设备卡片的 facts 里；设备栏有设备卡片与
+ * 设备屏幕卡，三栏始终单列。不引外部字体与 CSS 框架，一个文件说完。
  *
  * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; the top holds the
  * title row (title plus the top-right state badge), the three section tabs and the one-line action
- * result under the header, with the last push in the device card's facts; the Device pane's preview
- * takes the landscape or portrait ratio of the content source, and all three panes stay
- * single-column. No external font, no CSS framework, one file.
+ * result under the header, with the last push in the device card's facts; the Device pane holds the
+ * device card and the device-screen card, and all three panes stay single-column. No external font,
+ * no CSS framework, one file.
  */
 
 :root {
@@ -141,10 +141,6 @@ body {
 .source-chip:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-.source-note-row {
-  display: flex;
-  align-items: center;
 }
 .source-note {
   font-size: 13px;
@@ -334,8 +330,8 @@ body {
   }
 }
 
-/* 预览控制行：显示大小滑块与设备物理尺寸文案。
-   Preview controls: the display-size slider and the device's physical-size label. */
+/* 设备屏幕控制行：显示大小滑块与设备物理尺寸文案。
+   Device screen controls: the display-size slider and the device's physical-size label. */
 .preview-controls {
   display: flex;
   flex-wrap: wrap;
@@ -364,46 +360,6 @@ body {
 .preview-size {
   font-size: 13px;
   color: var(--ink-soft);
-}
-
-.preview-frame {
-  display: flex;
-  justify-content: center;
-  overflow: hidden;
-}
-
-/* 预览按设备默认横版比例（1216 × 684）留白，图没到时也不塌成零高。
-   The preview reserves the device's default landscape ratio (1216 × 684) so the frame does not
-   collapse before the image arrives. */
-.preview {
-  display: block;
-  width: 100%;
-  max-width: 420px;
-  height: auto;
-  aspect-ratio: 1216 / 684;
-  object-fit: contain;
-  border: 1px solid var(--line);
-  background: #fff;
-}
-/* 预览按图片实际朝向给比例：竖版 684:1216，横版 1216:684。
-   The preview takes the loaded image's pixel orientation: portrait 684:1216, landscape 1216:684. */
-.preview[data-orientation="portrait"] {
-  aspect-ratio: 684 / 1216;
-}
-.preview[data-orientation="landscape"] {
-  aspect-ratio: 1216 / 684;
-}
-/* 横版看板宽 1216，420 px 装不下细节：横版按容器放宽，竖版不动。 */
-/* The landscape board is 1216 wide and 420 px loses detail, so landscape grows with the column. */
-.preview[data-orientation="landscape"] {
-  max-width: min(100%, 760px);
-}
-
-
-.preview-note {
-  margin: 8px 0 0;
-  font-size: 13px;
-  color: var(--bad);
 }
 
 /* 属性优先于布局类：`.buttons` 这类块自带 `display`，会压掉浏览器默认的 `[hidden] { display: none }`。

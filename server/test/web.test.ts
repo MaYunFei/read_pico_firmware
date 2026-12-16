@@ -4,15 +4,16 @@
  *
  * 中文：网页壳与预览图的路由测试。验七件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
  * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及网页壳接上了
- * 后端（三栏与设备栏预览在 HTML 里、状态按事件驱动刷新在脚本里、口令不落持久存储、已无看板编辑器）。
+ * 后端（三栏、设备卡片与设备屏幕卡在 HTML 里、状态按事件驱动刷新在脚本里、口令不落持久存储、已无看板编辑器）。
  * 全部走 `app.inject()`，不占端口、不连真机、不连网。
  *
  * English: Route tests for the page shell and the preview. Seven things are checked: static assets
  * skip the password check and escape the JSON content-type hook, the preview passes the password
  * check and answers with a real PNG, an out-of-range page reports `page`, `/api/health` does not
- * regress, and the page shell is wired to the backend (three panes and the Device pane's preview in
- * the HTML, event-driven status refreshes in the script, the password out of persistent storage, no
- * dashboard editor left). Everything goes through `app.inject()`: no port, no device, no network.
+ * regress, and the page shell is wired to the backend (three panes, the device card and the
+ * device-screen card in the HTML, event-driven status refreshes in the script, the password out of
+ * persistent storage, no dashboard editor left). Everything goes through `app.inject()`: no port,
+ * no device, no network.
  */
 
 import assert from "node:assert/strict";
@@ -182,7 +183,8 @@ test("GET / 免鉴权，回来的是 HTML", async () => {
 
     assert.equal(response.statusCode, 200);
     assert.match(String(response.headers["content-type"]), /text\/html/);
-    assert.match(response.body, /id="preview"/);
+    assert.match(response.body, /id="device-screen"/);
+    assert.doesNotMatch(response.body, /id="preview"/);
   });
 });
 
@@ -505,9 +507,8 @@ test("GET /app.js 照片内存优化：缩略图懒加载，blob URL 载入即�
     // The thumbnail blob is revoked right in onload/onerror once attached.
     const thumbBody = liftFunction(js, "loadThumb");
     assert.match(thumbBody, /img\.onload = img\.onerror = function \(\) \{[\s\S]*?URL\.revokeObjectURL\(url\)/);
-    // 预览、设备屏幕与大图的 object URL 都在 load 后置 null 释放。
-    // The preview, device-screen and view object URLs are all released and nulled after load.
-    assert.match(js, /if \(previewUrl !== null\) \{[\s\S]*?URL\.revokeObjectURL\(previewUrl\)[\s\S]*?previewUrl = null;/);
+    // 设备屏幕与大图的 object URL 都在 load 后置 null 释放。
+    // The device-screen and view object URLs are both released and nulled after load.
     assert.match(js, /els\.screenShot\.onload = function \(\) \{[\s\S]*?URL\.revokeObjectURL\(screenUrl\)[\s\S]*?screenUrl = null;/);
     assert.match(js, /els\.screenShot\.onerror = function \(\) \{[\s\S]*?URL\.revokeObjectURL\(screenUrl\)[\s\S]*?screenUrl = null;/);
     assert.match(js, /els\.photoViewImg\.addEventListener\("load", revokeViewerUrl\)/);
@@ -702,7 +703,7 @@ test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不
     assert.doesNotMatch(pushed, / —/);
   });
 });
-test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方向的预览", async () => {
+test("GET / 设备卡片里的内容源开关：两态 chip、提示行与设备屏幕卡", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
     assert.equal(response.statusCode, 200);
@@ -729,36 +730,40 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     assert.match(devicePane, /data-source-chip="clock" aria-pressed="true"/);
     assert.match(devicePane, /data-source-chip="image" aria-pressed="false"/);
     assert.match(devicePane, /切换后立即推到设备/);
-    assert.match(devicePane, /id="push-source"[\s\S]*class="source-switch"[\s\S]*id="refresh"/);
+    assert.match(devicePane, /id="push-source"[\s\S]*id="source-note"[\s\S]*class="source-switch"/);
     assert.match(
       devicePane,
       /<div class="buttons">\s*<button type="button" id="push">立即推送<\/button>\s*<\/div>/,
     );
-    // 设备卡片按钮行不再含预览刷新，刷新按钮移进预览卡底部。
-    // The device card's button row no longer holds the preview refresh; it moved to the preview card.
+    // 设备卡片按钮行没有预览刷新；刷新按钮只留给设备屏幕卡。
+    // The device card's button row holds no preview refresh; the screen card owns its refresh button.
     const statusCard = devicePane.slice(0, devicePane.indexOf("</section>"));
     assert.match(statusCard, /id="push"/);
+    assert.match(statusCard, /id="source-note"/);
     assert.doesNotMatch(statusCard, /id="refresh"/);
-    // 内容源说明与预览卡都在设备栏里，且排在设备卡片之后、设备屏幕卡之前。
-    // The source note and preview card both live in the Device pane, after the device card and before
-    // the device-screen card.
+    // 服务器预览卡、说明行与其刷新按钮都已删；设备栏只剩设备卡片与设备屏幕卡。
+    // The server preview card, note row and its refresh button are gone; the Device pane keeps only
+    // the device card and the device-screen card.
     assert.match(devicePane, /id="source-note"/);
-    assert.match(devicePane, /id="preview"/);
-    assert.match(devicePane, /id="preview-note"/);
-    const previewCard = devicePane.slice(devicePane.indexOf("card-preview"));
-    const previewCardHtml = previewCard.slice(0, previewCard.indexOf("</section>"));
-    assert.match(previewCardHtml, /id="refresh"/);
-    assert.ok(devicePane.indexOf("card-status") < devicePane.indexOf("source-note-row"));
-    assert.ok(devicePane.indexOf("source-note-row") < devicePane.indexOf("card-preview"));
+    assert.doesNotMatch(html, /id="preview"/);
+    assert.doesNotMatch(html, /id="preview-note"/);
+    assert.doesNotMatch(html, /id="refresh"/);
+    assert.doesNotMatch(html, /card-preview/);
+    assert.doesNotMatch(html, /source-note-row/);
+    // 显示大小滑块与物理尺寸文案在设备屏幕卡内、画面图之前。
+    // The display-size slider and physical-size label sit in the device-screen card, before the image.
+    const screenSection = devicePane.slice(devicePane.indexOf('aria-labelledby="screen-heading"'));
+    const screenCardHtml = screenSection.slice(0, screenSection.indexOf("</section>"));
+    assert.match(screenCardHtml, /id="device-screen"/);
+    assert.match(screenCardHtml, /id="preview-scale-range"/);
+    assert.match(screenCardHtml, /id="preview-scale-value"/);
+    assert.match(screenCardHtml, /id="preview-size"/);
     assert.ok(
-      devicePane.indexOf("card-preview") < devicePane.indexOf('aria-labelledby="screen-heading"'),
+      screenCardHtml.indexOf("preview-controls") < screenCardHtml.indexOf('id="device-screen"'),
     );
+    assert.ok(devicePane.indexOf("card-status") < devicePane.indexOf('aria-labelledby="screen-heading"'));
     assert.doesNotMatch(html, /data-source="clock"/);
     assert.doesNotMatch(html, /data-source="dashboard"/);
-    // 预览默认是横版占位，脚本载入图片后按实际宽高改朝向，不再按内容源推断。
-    // The preview starts out as a landscape placeholder; once the image loads the script sets the
-    // orientation from its real pixel size instead of guessing from the source.
-    assert.match(html, /id="preview"[^>]*data-orientation="landscape"/);
   });
 });
 test("GET /app.js 与 /style.css：状态胶囊短词、所在页赋值与胶囊样式", async () => {
@@ -798,7 +803,7 @@ test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改�
     assert.equal(js.statusCode, 200);
     assert.match(js.body, /function loadSource\(\)/);
     assert.match(js.body, /function switchSource\(next\)/);
-    assert.match(js.body, /\/api\/preview\.png/);
+    assert.doesNotMatch(js.body, /\/api\/preview\.png/);
     // 两个 chip 的点击都走 switchSource；切换函数里既有配置读改写又有推送。
     // Both chips call switchSource, and the switch function both rewrites the config and pushes.
     assert.match(js.body, /\[data-source-chip\]/);
@@ -807,19 +812,16 @@ test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改�
     assert.match(switchBody, /\/api\/config/);
     assert.match(switchBody, /\/api\/push/);
     assert.match(switchBody, /method: "POST"/);
-    // 预览朝向按图片实际宽高定：不按内容源猜，靠 #preview 的 load 事件同步。
-    // The preview orientation follows the image's real pixel size: no guessing from the source, and
-    // it syncs on #preview's load event.
-    assert.doesNotMatch(js.body, /source === "image" \? "portrait"/);
-    assert.doesNotMatch(js.body, /=== "clock" \? "landscape"/);
-    assert.match(js.body, /naturalWidth/);
-    assert.match(js.body, /naturalHeight/);
-    assert.match(js.body, /els\.preview\.addEventListener\("load", syncPreviewOrientation\)/);
-    // 日期/时间与预览方向都在脚本里，否则按钮点下去没有反应。
-    // The clock source and the preview orientation handling must be in the script, or the button
-    // does nothing.
+    // 服务器预览的取图与朝向函数已删，脚本不再引用它。
+    // The server preview's fetch and orientation helpers are gone, and the script no longer
+    // references them.
+    assert.doesNotMatch(js.body, /loadPreview/);
+    assert.doesNotMatch(js.body, /syncPreviewOrientation/);
+    assert.doesNotMatch(js.body, /els\.preview\b/);
+    assert.doesNotMatch(js.body, /previewUrl/);
+    // 日期/时间与内容源开关都在脚本里，否则按钮点下去没有反应。
+    // The clock source and content-source switch must be in the script, or the button does nothing.
     assert.match(js.body, /"clock"/);
-    assert.match(js.body, /data-orientation|dataset\.orientation/);
     assert.match(js.body, /aria-pressed/);
     // 立即推送按钮仍按 id 取、点击仍走 pushNow 调 /api/push。
     // The Push now button is still picked by id and its click still calls pushNow, which posts
@@ -829,6 +831,9 @@ test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改�
     const pushBody = liftFunction(js.body, "pushNow");
     assert.match(pushBody, /\/api\/push/);
     assert.match(pushBody, /method: "POST"/);
+    // 推送成功后自动取一次设备屏幕，失败/跳过不取。
+    // A successful push auto-fetches the device screen once; failure/skip does not.
+    assert.match(pushBody, /outcome\.status === "pushed"[\s\S]*?await loadDeviceScreen\(\)/);
   });
 });
 test("GET /app.js 大图「立即显示照片」：切 source=image 后立即推送，旧引用已清", async () => {
@@ -848,15 +853,17 @@ test("GET /app.js 大图「立即显示照片」：切 source=image 后立即推
     assert.doesNotMatch(js.body, /setViewedPhotoForTimer/);
   });
 });
-test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按宽度封顶", async () => {
+test("GET /style.css 内容源开关的样式，预览框与朝向规则已删", async () => {
   await withApp(async (app) => {
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
     assert.equal(css.statusCode, 200);
-    // 默认占位按设备横版 1216:684；两个朝向规则保留。
-    // The default placeholder follows the device's landscape 1216:684; both orientation rules stay.
-    assert.match(css.body, /\.preview\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
-    assert.match(css.body, /\.preview\[data-orientation="landscape"\]\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
-    assert.match(css.body, /\.preview\[data-orientation="portrait"\]\s*\{[^}]*aspect-ratio:\s*684 \/ 1216/);
+    // 只为服务器预览服务的框、图、朝向与提示规则已删。
+    // The frame, image, orientation and note rules that only served the server preview are gone.
+    assert.doesNotMatch(css.body, /\.preview\s*\{/);
+    assert.doesNotMatch(css.body, /\.preview-frame\s*\{/);
+    assert.doesNotMatch(css.body, /\.preview-note\s*\{/);
+    assert.doesNotMatch(css.body, /\.preview\[data-orientation/);
+    assert.doesNotMatch(css.body, /\.source-note-row\s*\{/);
     assert.match(css.body, /\.source-switch\s*\{/);
     assert.match(css.body, /\.source-switch\s*\{[^}]*display:\s*flex;[^}]*gap:\s*8px;/);
     assert.doesNotMatch(css.body, /\.source-switch\s*\{[^}]*flex-wrap/);
@@ -897,16 +904,22 @@ test("GET /app.js 取设备画面走 screen.png，切朝向走 orientation，且
     assert.match(js.body, /URL\.revokeObjectURL/);
   });
 });
-test("预览卡只有共用的显示大小滑块与设备物理尺寸文案，无 1:1 按钮与校准条", async () => {
+test("设备屏幕卡只有共用的显示大小滑块与设备物理尺寸文案，无 1:1 按钮与校准条", async () => {
   await withApp(async (app) => {
     const html = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
     assert.equal(html.statusCode, 200);
+    const devicePane = html.body.slice(html.body.indexOf('id="pane-device"'));
+    const screenSection = devicePane.slice(devicePane.indexOf('aria-labelledby="screen-heading"'));
+    const screenCardHtml = screenSection.slice(0, screenSection.indexOf("</section>"));
     assert.match(
-      html.body,
+      screenCardHtml,
       /id="preview-scale-range"[^>]*min="30"[^>]*max="150"[^>]*value="100"/,
     );
-    assert.match(html.body, /id="preview-scale-value"/);
-    assert.match(html.body, /id="preview-size"[^>]*>设备实际 104\.0 × 58\.5 mm</);
+    assert.match(screenCardHtml, /id="preview-scale-value"/);
+    assert.match(screenCardHtml, /id="preview-size"[^>]*>设备实际 104\.0 × 58\.5 mm</);
+    assert.ok(
+      screenCardHtml.indexOf("preview-controls") < screenCardHtml.indexOf('id="device-screen"'),
+    );
     assert.doesNotMatch(html.body, /data-preview-mode/);
     assert.doesNotMatch(html.body, /id="preview-calibrate"/);
 
@@ -931,8 +944,8 @@ test("预览卡只有共用的显示大小滑块与设备物理尺寸文案，�
     assert.doesNotMatch(css.body, /\.preview-mode-btn/);
     assert.doesNotMatch(css.body, /\.preview-cal-bar/);
     assert.doesNotMatch(css.body, /data-mode="actual"/);
-    assert.match(css.body, /\.preview\[data-orientation="portrait"\]/);
-    assert.match(css.body, /\.preview\[data-orientation="landscape"\]/);
+    assert.doesNotMatch(css.body, /\.preview\[data-orientation/);
+    assert.doesNotMatch(css.body, /\.source-note-row\s*\{/);
   });
 });
 test("GET /style.css 有设备画面的 .screen-shot 块，且不用最近邻缩放", async () => {
