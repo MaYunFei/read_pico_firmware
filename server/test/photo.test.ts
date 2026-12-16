@@ -278,14 +278,14 @@ function assertSameFrame(actual: Uint8Array, expected: Uint8Array, label: string
   );
 }
 
-test("竖图 60×120 + rotatePortrait: true → 与 rotate: 90 逐字节相同", async () => {
+test("竖图 60×120 + rotatePortrait: true → 与 rotate: 270 逐字节相同", async () => {
   const portrait = leftHalfBlack(60, 120);
   const automatic = await frame(portrait, { rotatePortrait: true });
-  const explicit = await frame(portrait, { rotate: 90 });
-  assertSameFrame(automatic, explicit, "rotatePortrait true vs rotate 90");
-  // 顺时针转 90° 后黑色（原左边）落在中线上方。/ After 90° clockwise the black (left) sits above the middle.
-  assert.equal(pixelAt(automatic, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 100), 0);
-  assert.equal(pixelAt(automatic, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 100), 255);
+  const explicit = await frame(portrait, { rotate: 270 });
+  assertSameFrame(automatic, explicit, "rotatePortrait true vs rotate 270");
+  // 逆时针转 90° 后黑色（原左边）落在中线下方。/ After 90° counterclockwise the black (left) sits below the middle.
+  assert.equal(pixelAt(automatic, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 100), 255);
+  assert.equal(pixelAt(automatic, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 100), 0);
 });
 
 test("竖图 rotatePortrait: false / 不传 → 与无旋转结果相同", async () => {
@@ -321,8 +321,8 @@ test("rotatePortrait 非布尔（\"true\"/1/null）报 decode", async () => {
   }
 });
 
-test("竖图 rotatePortrait: true 且 rotate: 270 → 等效 0，与 rotate: 0 相同", async () => {
+test("竖图 rotatePortrait: true 且 rotate: 270 → 等效 180，与 rotate: 180 相同", async () => {
   const portrait = leftHalfBlack(60, 120);
   const wrapped = await frame(portrait, { rotatePortrait: true, rotate: 270 });
-  assertSameFrame(wrapped, await frame(portrait, { rotate: 0 }), "270 + 90 wraps to 0");
+  assertSameFrame(wrapped, await frame(portrait, { rotate: 180 }), "270 + 270 wraps to 180");
 });

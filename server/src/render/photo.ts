@@ -15,12 +15,12 @@
  * change to the pixel meaning.
  *
  * 冻结：输出恒为目标画布尺寸（默认 684×1216）；contain 的留白是白（255），cover 的超出部分居中
- * 裁掉；旋转在缩放之前应用；rotatePortrait 只在源图高大于宽时把等效旋转角加 90°（顺时针），
+ * 裁掉；旋转在缩放之前应用；rotatePortrait 只在源图高大于宽时把等效旋转角加 270°（逆时针 90°），
  * 横图与方形不变；单张默认上限 50 MiB、解码像素默认上限 50,000,000。不自动反色、
  * 不智能裁剪、不做人脸检测。
  * Frozen: The output is always the target canvas size (684x1216 by default); contain letterboxes
  * white (255) and cover crops the overflow from the centre; rotation happens before scaling;
- * rotatePortrait adds 90 degrees clockwise to the effective rotation only when the source is
+ * rotatePortrait adds 270 degrees (90 degrees counterclockwise) to the effective rotation only when the source is
  * taller than wide, leaving landscape and square sources unchanged; the defaults are 50 MiB per
  * image and 50,000,000 decoded pixels. Never auto-invert, never smart-crop, never detect faces.
  */
@@ -54,9 +54,9 @@ export interface PhotoOptions {
   /// 顺时针旋转角度，只接受 0/90/180/270；手机拍照方向纠正用，默认 0。
   /// Clockwise rotation in degrees, only 0/90/180/270, for phone-camera orientation; 0 by default.
   rotate?: 0 | 90 | 180 | 270;
-  /// 默认 `false`；为 `true` 且解码出的源图高>宽时，等效旋转角再加顺时针 90°。
+  /// 默认 `false`；为 `true` 且解码出的源图高>宽时，等效旋转角再加逆时针 90°（等效 +270°）。
   /// `false` by default; when `true` and the decoded source is taller than wide, add another
-  /// 90 degrees clockwise to the effective rotation.
+  /// 90 degrees counterclockwise (equivalent to +270 degrees) to the effective rotation.
   rotatePortrait?: boolean;
   /// 目标画布宽，正整数，默认 `CANVAS_WIDTH` 684。/ Target canvas width, a positive integer, 684 by default.
   width?: number;
@@ -217,10 +217,11 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
     );
   }
 
-  // 竖图且开启 rotatePortrait 时等效角加 90°；横图与方形保持原角。
-  // With rotatePortrait on and a portrait source, add 90 degrees; landscape and square keep it.
+  // 竖图且开启 rotatePortrait 时等效角加 270°（逆时针 90°）；横图与方形保持原角。
+  // With rotatePortrait on and a portrait source, add 270 degrees (90 degrees counterclockwise);
+  // landscape and square keep it.
   const effectiveRotate: number = rotatePortrait === true && sourceHeight > sourceWidth
-    ? (rotate + 90) % 360
+    ? (rotate + 270) % 360
     : rotate;
 
   // 90/270 先把宽高换过来，再按旋转后的占位算缩放。

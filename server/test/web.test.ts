@@ -380,7 +380,7 @@ test("GET / 带照片上传块：多选、拖拽区、大图查看与轮播设�
     assert.match(html, /id="photo-rotate-portrait"/);
     assert.match(html, /自动旋转竖图/);
     assert.match(html, /<option value="off">关<\/option>/);
-    assert.match(html, /<option value="on">/);
+    assert.match(html, /<option value="on">开（竖图逆时针转 90°）<\/option>/);
     assert.match(html, /id="photo-view-delete"/);
     // 大图操作合并为「立即显示照片」（切源并推送），旧的立即推送按钮已删。
     // The viewer action is now "show the photo right now" (switch source and push); the old push
