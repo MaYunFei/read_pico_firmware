@@ -595,17 +595,23 @@ test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不
     assert.doesNotMatch(pushed, / —/);
   });
 });
-test("GET / 带顶部内容源开关：两态 chip、提示行与带方向的预览", async () => {
+test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方向的预览", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
     assert.equal(response.statusCode, 200);
     const html = response.body;
-    // 状态条里常驻两态开关，默认时钟；时钟栏不再有旧的 data-source 按钮。
-    // The status line carries the always-on two-state switch with the clock selected by default;
-    // the clock pane no longer has the old data-source button.
-    assert.match(html, /class="source-switch"/);
-    assert.match(html, /data-source-chip="clock" aria-pressed="true"/);
-    assert.match(html, /data-source-chip="image" aria-pressed="false"/);
+    // 内容源开关从状态条移进设备卡片：chip 在 pane-device 内，状态条里不再有，默认时钟。
+    // The content-source switch moved from the status line into the device card: the chips live in
+    // pane-device and are gone from the status line, clock selected by default.
+    const statusLine = html.slice(html.indexOf('class="statusline"'), html.indexOf('class="pane"'));
+    assert.doesNotMatch(statusLine, /data-source-chip=/);
+    assert.doesNotMatch(statusLine, /source-switch/);
+    const devicePane = html.slice(html.indexOf('id="pane-device"'));
+    assert.match(devicePane, /class="source-switch"/);
+    assert.match(devicePane, /data-source-chip="clock" aria-pressed="true"/);
+    assert.match(devicePane, /data-source-chip="image" aria-pressed="false"/);
+    assert.match(devicePane, /切换后立即推到设备/);
+    assert.match(devicePane, /id="push-source"[\s\S]*class="source-switch"[\s\S]*id="refresh"/);
     assert.doesNotMatch(html, /data-source="clock"/);
     assert.doesNotMatch(html, /data-source="dashboard"/);
     assert.match(html, /id="source-note"/);
@@ -661,9 +667,15 @@ test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按�
     assert.match(css.body, /\.preview\[data-orientation="landscape"\]\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
     assert.match(css.body, /\.preview\[data-orientation="portrait"\]\s*\{[^}]*aspect-ratio:\s*684 \/ 1216/);
     assert.match(css.body, /\.source-switch\s*\{/);
-    assert.match(css.body, /\.source-switch-label\s*\{/);
+    assert.match(css.body, /\.source-switch\s*\{[^}]*display:\s*flex;[^}]*gap:\s*8px;/);
+    assert.doesNotMatch(css.body, /\.source-switch\s*\{[^}]*flex-wrap/);
     assert.match(css.body, /\.source-chip\s*\{/);
+    assert.match(css.body, /\.source-chip\s*\{[^}]*flex:\s*1 1 0;[^}]*min-height:\s*44px;/);
     assert.match(css.body, /\.source-chip\[aria-pressed="true"\]/);
+    assert.match(css.body, /\.source-chip\[aria-pressed="false"\]/);
+    assert.match(css.body, /\.source-chip:focus-visible/);
+    assert.doesNotMatch(css.body, /\.source-switch-label/);
+    assert.doesNotMatch(css.body, /\.statusline \.source-switch/);
   });
 });
 test("GET / 带设备屏幕卡：画面 img、刷新按钮与三个 data-gear 档位", async () => {

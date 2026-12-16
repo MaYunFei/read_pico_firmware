@@ -26,9 +26,9 @@
   // The status strip polls once every 10 s.
   var POLL_INTERVAL_MS = 10000;
 
-  // 内容源的中文名：切换条、提示语与设备卡那一行共用这一份，三处不会各写各的。
-  // The sources' Chinese names, shared by the switch bar, the note and the device card's row so
-  // the three of them cannot drift apart.
+  // 内容源的中文名：内容源开关、提示语与设备卡那一行共用这一份，三处不会各写各的。
+  // The sources' Chinese names, shared by the content-source switch, the note and the device
+  // card's row so the three of them cannot drift apart.
   var SOURCE_LABELS = { clock: "时钟看板", image: "照片" };
   // 时钟看板的城市缺省值与服务端配置的缺省值一致。
   // The clock board's default city, the same one the server's config defaults to.
@@ -352,11 +352,12 @@
     }
   }
 
-  // 内容源：读配置里的 push.source，把顶部开关、预览方向、设备卡那一行与提示语一次对齐。
+  // 内容源：读配置里的 push.source，把设备卡片里的内容源开关、预览方向、设备卡那一行与提示语一次对齐。
   // 这里失败不吭声：401 已经由 api() 请过口令，403 也在那一层有统一去处。
-  // The content source: read `push.source` and line up the top switch, the preview's orientation,
-  // the device card's row and the note in one pass. A failure here stays quiet — api() has already
-  // asked for the password on a 401, and a 403 lands in that same layer.
+  // The content source: read `push.source` and line up the content-source switch in the device
+  // card, the preview's orientation, the device card's row and the note in one pass. A failure
+  // here stays quiet — api() has already asked for the password on a 401, and a 403 lands in that
+  // same layer.
   async function loadSource() {
     try {
       var response = await api("/api/config");

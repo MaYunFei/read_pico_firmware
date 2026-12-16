@@ -32,11 +32,6 @@
 
       <div class="statusline">
         <p class="state" id="device-state" data-state="unknown">正在读取…</p>
-        <div class="source-switch" role="group" aria-label="设备显示内容">
-          <span class="source-switch-label">显示</span>
-          <button type="button" class="source-chip" data-source-chip="clock" aria-pressed="true">时钟看板</button>
-          <button type="button" class="source-chip" data-source-chip="image" aria-pressed="false">照片轮播</button>
-        </div>
         <span class="status-item">上次推送 <b id="last-push">—</b></span>
         <button type="button" id="push">立即推送</button>
         <p class="result" id="result" role="status" aria-live="polite"></p>
@@ -136,6 +131,11 @@
             <dt>内容源</dt>
             <dd id="push-source">—</dd>
           </dl>
+          <div class="source-switch" role="group" aria-label="显示内容">
+            <button type="button" class="source-chip" data-source-chip="clock" aria-pressed="true">时钟看板</button>
+            <button type="button" class="source-chip" data-source-chip="image" aria-pressed="false">照片轮播</button>
+          </div>
+          <p class="hint">切换后立即推到设备；时钟看板与照片轮播互斥。</p>
           <div class="buttons">
             <button type="button" id="refresh" class="secondary">刷新预览</button>
           </div>

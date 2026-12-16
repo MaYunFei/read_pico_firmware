@@ -96,22 +96,17 @@ body {
   border-color: var(--accent);
 }
 
-/* 顶部内容源开关：状态条里的两态胶囊，一行排开、窄屏可换行，选中态跟着 aria-pressed 走。
-   The top content-source switch: two stateful capsules in the status line on one row, wrapping on a
-   narrow screen, with the selected state following aria-pressed. */
+/* 设备卡片里的内容源开关：整行两枚等宽分段按钮，窄屏不换行，选中态跟着 aria-pressed 走。
+   The content-source switch in the device card: two equal-width segmented buttons across the row,
+   never wrapping on a narrow screen, with the selected state following aria-pressed. */
 .source-switch {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 8px;
-}
-.source-switch-label {
-  font-size: 13px;
-  color: var(--ink-soft);
+  margin: 12px 0 8px;
 }
 .source-chip {
-  flex: 0 0 auto;
-  min-height: 36px;
+  flex: 1 1 0;
+  min-height: 44px;
   padding: 4px 14px;
   font: inherit;
   font-size: 14px;
@@ -119,13 +114,21 @@ body {
   color: var(--ink);
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 10px;
   cursor: pointer;
 }
 .source-chip[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+.source-chip[aria-pressed="false"] {
+  background: var(--card);
+  color: var(--ink);
+}
+.source-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .source-note-row {
   display: flex;
