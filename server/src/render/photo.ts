@@ -15,12 +15,14 @@
  * change to the pixel meaning.
  *
  * 冻结：输出恒为目标画布尺寸（默认 684×1216）；contain 的留白是白（255），cover 的超出部分居中
- * 裁掉；旋转在缩放之前应用；单张默认上限 50 MiB、解码像素默认上限 50,000,000。不自动反色、
+ * 裁掉；旋转在缩放之前应用；rotatePortrait 只在源图高大于宽时把等效旋转角加 90°（顺时针），
+ * 横图与方形不变；单张默认上限 50 MiB、解码像素默认上限 50,000,000。不自动反色、
  * 不智能裁剪、不做人脸检测。
  * Frozen: The output is always the target canvas size (684x1216 by default); contain letterboxes
- * white (255) and cover crops the overflow from the centre; rotation happens before scaling; the
- * defaults are 50 MiB per image and 50,000,000 decoded pixels. Never auto-invert, never
- * smart-crop, never detect faces.
+ * white (255) and cover crops the overflow from the centre; rotation happens before scaling;
+ * rotatePortrait adds 90 degrees clockwise to the effective rotation only when the source is
+ * taller than wide, leaving landscape and square sources unchanged; the defaults are 50 MiB per
+ * image and 50,000,000 decoded pixels. Never auto-invert, never smart-crop, never detect faces.
  */
 import { createRequire } from "node:module";
 import { createCanvas, loadImage, type SKRSContext2D } from "@napi-rs/canvas";
@@ -52,6 +54,10 @@ export interface PhotoOptions {
   /// 顺时针旋转角度，只接受 0/90/180/270；手机拍照方向纠正用，默认 0。
   /// Clockwise rotation in degrees, only 0/90/180/270, for phone-camera orientation; 0 by default.
   rotate?: 0 | 90 | 180 | 270;
+  /// 默认 `false`；为 `true` 且解码出的源图高>宽时，等效旋转角再加顺时针 90°。
+  /// `false` by default; when `true` and the decoded source is taller than wide, add another
+  /// 90 degrees clockwise to the effective rotation.
+  rotatePortrait?: boolean;
   /// 目标画布宽，正整数，默认 `CANVAS_WIDTH` 684。/ Target canvas width, a positive integer, 684 by default.
   width?: number;
   /// 目标画布高，正整数，默认 `CANVAS_HEIGHT` 1216。/ Target canvas height, a positive integer, 1216 by default.
@@ -143,6 +149,7 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const maxPixels = options.maxPixels ?? DEFAULT_MAX_PIXELS;
   const rotate = options.rotate ?? 0;
+  const rotatePortrait = options.rotatePortrait;
   const targetWidth = options.width ?? CANVAS_WIDTH;
   const targetHeight = options.height ?? CANVAS_HEIGHT;
 
@@ -161,6 +168,12 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
     throw new PhotoError(
       "decode",
       `rotate 只接受 0/90/180/270，收到 ${rotate} / rotate must be 0, 90, 180 or 270, got ${rotate}`,
+    );
+  }
+  if (rotatePortrait !== undefined && typeof rotatePortrait !== "boolean") {
+    throw new PhotoError(
+      "decode",
+      `rotatePortrait 必须是布尔值 / rotatePortrait must be a boolean, got ${String(rotatePortrait)}`,
     );
   }
   // 目标画布两条边都必须是正整数，否则建不出画布。
@@ -204,9 +217,15 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
     );
   }
 
+  // 竖图且开启 rotatePortrait 时等效角加 90°；横图与方形保持原角。
+  // With rotatePortrait on and a portrait source, add 90 degrees; landscape and square keep it.
+  const effectiveRotate: number = rotatePortrait === true && sourceHeight > sourceWidth
+    ? (rotate + 90) % 360
+    : rotate;
+
   // 90/270 先把宽高换过来，再按旋转后的占位算缩放。
   // For 90/270 swap the sides first, then scale against the rotated footprint.
-  const quarterTurn = rotate === 90 || rotate === 270;
+  const quarterTurn = effectiveRotate === 90 || effectiveRotate === 270;
   const uprightWidth = quarterTurn ? sourceHeight : sourceWidth;
   const uprightHeight = quarterTurn ? sourceWidth : sourceHeight;
   const fitScale = fit === "cover"
@@ -221,7 +240,7 @@ export async function photoToFrame(bytes: Uint8Array, options: PhotoOptions = {}
   // 两种适配都以画布中心为基准：contain 是居中留白，cover 是居中裁切。
   // Both fits centre on the canvas: contain letterboxes around the middle, cover crops there.
   ctx.translate(targetWidth / 2, targetHeight / 2);
-  ctx.rotate((rotate * Math.PI) / 180);
+  ctx.rotate((effectiveRotate * Math.PI) / 180);
   ctx.drawImage(image, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
 
   return readGray(ctx, targetWidth, targetHeight);

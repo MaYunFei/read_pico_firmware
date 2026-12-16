@@ -267,3 +267,62 @@ test("坏 HEIC：嗅探成 heic 但解码失败报 decode", async () => {
     (error: unknown) => error instanceof PhotoError && error.code === "decode",
   );
 });
+
+// 两帧必须逐字节相同，否则带上标签失败。
+// Two frames must be byte-for-byte identical; fail with a label otherwise.
+function assertSameFrame(actual: Uint8Array, expected: Uint8Array, label: string): void {
+  assert.equal(actual.length, expected.length, `${label}：长度不同 / length differs`);
+  assert.ok(
+    Buffer.from(actual).equals(Buffer.from(expected)),
+    `${label}：帧内容不同 / frame bytes differ`,
+  );
+}
+
+test("竖图 60×120 + rotatePortrait: true → 与 rotate: 90 逐字节相同", async () => {
+  const portrait = leftHalfBlack(60, 120);
+  const automatic = await frame(portrait, { rotatePortrait: true });
+  const explicit = await frame(portrait, { rotate: 90 });
+  assertSameFrame(automatic, explicit, "rotatePortrait true vs rotate 90");
+  // 顺时针转 90° 后黑色（原左边）落在中线上方。/ After 90° clockwise the black (left) sits above the middle.
+  assert.equal(pixelAt(automatic, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 - 100), 0);
+  assert.equal(pixelAt(automatic, CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2 + 100), 255);
+});
+
+test("竖图 rotatePortrait: false / 不传 → 与无旋转结果相同", async () => {
+  const portrait = leftHalfBlack(60, 120);
+  const baseline = await frame(portrait, { rotate: 0 });
+  assertSameFrame(await frame(portrait, { rotatePortrait: false }), baseline, "rotatePortrait false");
+  assertSameFrame(await frame(portrait), baseline, "rotatePortrait omitted");
+});
+
+test("横图与方形 + rotatePortrait: true → 与 rotate: 0 相同（不旋转）", async () => {
+  const landscape = leftHalfBlack(120, 60);
+  assertSameFrame(
+    await frame(landscape, { rotatePortrait: true }),
+    await frame(landscape, { rotate: 0 }),
+    "landscape rotatePortrait true",
+  );
+  const square = leftHalfBlack(80, 80);
+  assertSameFrame(
+    await frame(square, { rotatePortrait: true }),
+    await frame(square, { rotate: 0 }),
+    "square rotatePortrait true",
+  );
+});
+
+test("rotatePortrait 非布尔（\"true\"/1/null）报 decode", async () => {
+  const bytes = solid(10, 10, "#ffffff");
+  for (const value of ["true", 1, null] as unknown[]) {
+    await assert.rejects(
+      () => frame(bytes, { rotatePortrait: value as boolean }),
+      (error: unknown) => error instanceof PhotoError && error.code === "decode",
+      `rotatePortrait ${JSON.stringify(value)} 没报 decode / did not raise decode`,
+    );
+  }
+});
+
+test("竖图 rotatePortrait: true 且 rotate: 270 → 等效 0，与 rotate: 0 相同", async () => {
+  const portrait = leftHalfBlack(60, 120);
+  const wrapped = await frame(portrait, { rotatePortrait: true, rotate: 270 });
+  assertSameFrame(wrapped, await frame(portrait, { rotate: 0 }), "270 + 90 wraps to 0");
+});
