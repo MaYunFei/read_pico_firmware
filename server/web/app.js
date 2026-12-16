@@ -352,9 +352,9 @@
     }
   }
 
-  // 内容源：读配置里的 push.source，把切换条、预览方向、设备卡那一行与提示语一次对齐。
+  // 内容源：读配置里的 push.source，把顶部开关、预览方向、设备卡那一行与提示语一次对齐。
   // 这里失败不吭声：401 已经由 api() 请过口令，403 也在那一层有统一去处。
-  // The content source: read `push.source` and line up the switch bar, the preview's orientation,
+  // The content source: read `push.source` and line up the top switch, the preview's orientation,
   // the device card's row and the note in one pass. A failure here stays quiet — api() has already
   // asked for the password on a 401, and a 403 lands in that same layer.
   async function loadSource() {
@@ -365,8 +365,8 @@
       var push = config.push !== null && typeof config.push === "object" ? config.push : {};
       var source = push.source === "image" ? "image" : "clock";
       currentSource = source;
-      els.sourceButtons.forEach(function (button) {
-        button.setAttribute("aria-pressed", button.dataset.source === source ? "true" : "false");
+      els.sourceChips.forEach(function (chip) {
+        chip.setAttribute("aria-pressed", chip.dataset.sourceChip === source ? "true" : "false");
       });
       // 提示只说「现在推的是哪个」：照片带文件名，否则是时钟看板带城市。
       // The note only says which source is live: a photo brings its file name, otherwise the clock
@@ -388,23 +388,28 @@
       return;
     }
   }
-  // 切内容源：先读盘上那份完整配置再只改 push.source 一格，其余字段原样带回去。
-  // Switch the source: the whole config is read off the disk and only `push.source` changes, so
-  // the other fields ride along untouched.
-  async function setSource(next) {
+  // 切内容源并立即推送：先读盘上那份完整配置再只改 push.source 一格，其余字段原样带回去，
+  // 配置写成功后紧接着推一拍；点当前激活的 chip 也照跑一次，等于重推当前源。
+  // Switch the source and push at once: the whole config is read off the disk and only
+  // `push.source` changes, so the other fields ride along untouched, then one push follows.
+  // Clicking the active chip runs the same path, which re-pushes the current source.
+  async function switchSource(next) {
+    var source = next === "image" ? "image" : "clock";
     setResult("切换中…", "");
     try {
       var read = await api("/api/config");
       if (!read.ok) throw new Error("HTTP " + read.status);
       var config = await read.json();
-      var push = Object.assign({}, config.push, { source: next });
+      var push = Object.assign({}, config.push, { source: source });
       var response = await api("/api/config", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(Object.assign({}, config, { push: push })),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
-      setResult("已切到 " + SOURCE_LABELS[next], "");
+      var pushed = await api("/api/push", { method: "POST" });
+      if (!pushed.ok) throw new Error("HTTP " + pushed.status);
+      setResult("已切到 " + (source === "image" ? "照片轮播" : "时钟看板") + "并推送", "good");
       await loadSource();
       await loadPreview();
     } catch (error) {
@@ -691,10 +696,12 @@
     els.photoViewer.hidden = true;
   }
 
-  // 设为定时内容：先读盘上那份完整配置再只改 push 里两格，其余字段原样带回去。
-  // Use for the timer: the whole config is read off the disk and only two cells of `push` change, so
-  // the other fields ride along untouched.
-  async function setViewedPhotoForTimer() {
+  // 立即显示照片：先读盘上那份完整配置，把 push 里 source 与 image 两格改成当前大图，
+  // 写成功后紧接着推一拍；查看器保持打开，源与预览一起刷新。
+  // Show the photo now: read the whole config off the disk, set the two cells `source` and `image`
+  // in `push` to the photo open in the viewer, then push once after the write succeeds; the viewer
+  // stays open and the source and preview are refreshed together.
+  async function showViewedPhotoNow() {
     if (viewerId === null) return;
     els.photoViewSet.disabled = true;
     try {
@@ -712,7 +719,9 @@
         setResult("设置失败: " + failureText(payload, response), "bad");
         return;
       }
-      setResult("已设为定时内容", "good");
+      var pushed = await api("/api/push", { method: "POST" });
+      if (!pushed.ok) throw new Error("HTTP " + pushed.status);
+      setResult("已显示照片并推送", "good");
       await loadSource();
       await loadPreview();
     } catch (error) {
@@ -1123,7 +1132,7 @@
     els.interval = document.getElementById("interval");
     els.source = document.getElementById("push-source");
     els.sourceNote = document.getElementById("source-note");
-    els.sourceButtons = Array.prototype.slice.call(document.querySelectorAll(".source"));
+    els.sourceChips = Array.prototype.slice.call(document.querySelectorAll("[data-source-chip]"));
     els.photoFile = document.getElementById("photo-file");
     els.photoDrop = document.getElementById("photo-drop");
     els.photoUpload = document.getElementById("photo-upload");
@@ -1138,7 +1147,6 @@
     els.photoViewImg = document.getElementById("photo-view-img");
     els.photoViewMeta = document.getElementById("photo-view-meta");
     els.photoViewSet = document.getElementById("photo-view-set");
-    els.photoViewPush = document.getElementById("photo-view-push");
     els.photoViewDelete = document.getElementById("photo-view-delete");
     els.photoViewClose = document.getElementById("photo-view-close");
     els.booksDevice = document.getElementById("books-device");
@@ -1193,9 +1201,9 @@
     });
 
     els.push.addEventListener("click", pushNow);
-    els.sourceButtons.forEach(function (button) {
-      button.addEventListener("click", function () {
-        setSource(button.dataset.source);
+    els.sourceChips.forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        switchSource(chip.dataset.sourceChip);
       });
     });
     els.refresh.addEventListener("click", loadPreview);
@@ -1228,8 +1236,7 @@
       event.preventDefault();
       savePhotoSettings();
     });
-    els.photoViewSet.addEventListener("click", setViewedPhotoForTimer);
-    els.photoViewPush.addEventListener("click", pushNow);
+    els.photoViewSet.addEventListener("click", showViewedPhotoNow);
     els.photoViewDelete.addEventListener("click", deleteViewedPhoto);
     els.photoViewClose.addEventListener("click", closeViewer);
     els.bookUpload.addEventListener("click", uploadBook);

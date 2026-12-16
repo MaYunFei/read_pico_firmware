@@ -96,18 +96,22 @@ body {
   border-color: var(--accent);
 }
 
-/* 内容源切换条：chip 的观感照 tab，选中态跟着 aria-pressed 走，右边的提示只说「现在推的是哪个」。
-   The content-source bar: the chips borrow the tab look, the selected state follows
-   aria-pressed, and the note on the right only says which source is live. */
-.source-bar {
+/* 顶部内容源开关：状态条里的两态胶囊，一行排开、窄屏可换行，选中态跟着 aria-pressed 走。
+   The top content-source switch: two stateful capsules in the status line on one row, wrapping on a
+   narrow screen, with the selected state following aria-pressed. */
+.source-switch {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.source {
+.source-switch-label {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.source-chip {
   flex: 0 0 auto;
-  min-height: 40px;
+  min-height: 36px;
   padding: 4px 14px;
   font: inherit;
   font-size: 14px;
@@ -115,13 +119,17 @@ body {
   color: var(--ink);
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 999px;
   cursor: pointer;
 }
-.source[aria-pressed="true"] {
+.source-chip[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);
   color: #fff;
+}
+.source-note-row {
+  display: flex;
+  align-items: center;
 }
 .source-note {
   font-size: 13px;

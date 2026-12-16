@@ -32,14 +32,18 @@
 
       <div class="statusline">
         <p class="state" id="device-state" data-state="unknown">正在读取…</p>
+        <div class="source-switch" role="group" aria-label="设备显示内容">
+          <span class="source-switch-label">显示</span>
+          <button type="button" class="source-chip" data-source-chip="clock" aria-pressed="true">时钟看板</button>
+          <button type="button" class="source-chip" data-source-chip="image" aria-pressed="false">照片轮播</button>
+        </div>
         <span class="status-item">上次推送 <b id="last-push">—</b></span>
         <button type="button" id="push">立即推送</button>
         <p class="result" id="result" role="status" aria-live="polite"></p>
       </div>
 
       <div class="pane" data-pane="clock" role="tabpanel" data-active id="pane-clock">
-        <div class="source-bar" role="group" aria-label="内容源">
-          <button type="button" class="source" data-source="clock" aria-pressed="true">设为定时推送</button>
+        <div class="source-note-row">
           <span class="source-note" id="source-note"></span>
         </div>
 
@@ -89,8 +93,7 @@
             <img id="photo-view-img" class="photo-view-img" alt="" />
             <p id="photo-view-meta"></p>
             <div class="buttons">
-              <button type="button" id="photo-view-set">设为定时内容</button>
-              <button type="button" id="photo-view-push" class="secondary">立即推送</button>
+              <button type="button" id="photo-view-set">立即显示照片</button>
               <button type="button" id="photo-view-delete" class="secondary">删除</button>
               <button type="button" id="photo-view-close" class="secondary">关闭</button>
             </div>

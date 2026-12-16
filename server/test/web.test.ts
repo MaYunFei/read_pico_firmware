@@ -373,7 +373,12 @@ test("GET / 带照片上传块：多选、拖拽区、大图查看与轮播设�
     assert.match(html, /id="photo-order"/);
     assert.match(html, /id="photo-slideshow-seconds"/);
     assert.match(html, /id="photo-view-delete"/);
-    assert.match(html, /设为定时内容/);
+    // 大图操作合并为「立即显示照片」（切源并推送），旧的立即推送按钮已删。
+    // The viewer action is now "show the photo right now" (switch source and push); the old push
+    // button is gone.
+    assert.match(html, /id="photo-view-set"[^>]*>立即显示照片</);
+    assert.match(html, /立即显示照片/);
+    assert.doesNotMatch(html, /id="photo-view-push"/);
     assert.match(html, /id="result"/);
     // 旧的选中行操作块已删。
     // The old selection action block is gone.
@@ -590,17 +595,19 @@ test("GET /app.js 把 0、负数与 null 当成「没有时间」，状态条不
     assert.doesNotMatch(pushed, / —/);
   });
 });
-test("GET / 带内容源切换条：只有一个时钟 data-source、提示行与带方向的预览", async () => {
+test("GET / 带顶部内容源开关：两态 chip、提示行与带方向的预览", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
     assert.equal(response.statusCode, 200);
     const html = response.body;
-    // 切换条只剩时钟一个 chip，默认就是它。
-    // The bar carries only the clock chip now, and it is selected by default.
-    assert.match(html, /class="source-bar"/);
-    assert.match(html, /data-source="clock" aria-pressed="true"/);
+    // 状态条里常驻两态开关，默认时钟；时钟栏不再有旧的 data-source 按钮。
+    // The status line carries the always-on two-state switch with the clock selected by default;
+    // the clock pane no longer has the old data-source button.
+    assert.match(html, /class="source-switch"/);
+    assert.match(html, /data-source-chip="clock" aria-pressed="true"/);
+    assert.match(html, /data-source-chip="image" aria-pressed="false"/);
+    assert.doesNotMatch(html, /data-source="clock"/);
     assert.doesNotMatch(html, /data-source="dashboard"/);
-    assert.doesNotMatch(html, /data-source="clock" aria-pressed="false"/);
     assert.match(html, /id="source-note"/);
     // 预览自带初始方向（时钟是横版），脚本随后按源改写。
     // The preview starts out with an orientation (landscape for the clock) the script then rewrites per
@@ -608,18 +615,43 @@ test("GET / 带内容源切换条：只有一个时钟 data-source、提示行�
     assert.match(html, /id="preview"[^>]*data-orientation="landscape"/);
   });
 });
-test("GET /app.js 带内容源：loadSource 读 push.source，setSource 走 PUT", async () => {
+test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改配置后推送", async () => {
   await withApp(async (app) => {
     const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
     assert.equal(js.statusCode, 200);
     assert.match(js.body, /function loadSource\(\)/);
-    assert.match(js.body, /function setSource\(next\)/);
+    assert.match(js.body, /function switchSource\(next\)/);
     assert.match(js.body, /\/api\/preview\.png/);
+    // 两个 chip 的点击都走 switchSource；切换函数里既有配置读改写又有推送。
+    // Both chips call switchSource, and the switch function both rewrites the config and pushes.
+    assert.match(js.body, /\[data-source-chip\]/);
+    assert.match(js.body, /switchSource\(chip\.dataset\.sourceChip\)/);
+    const switchBody = liftFunction(js.body, "switchSource");
+    assert.match(switchBody, /\/api\/config/);
+    assert.match(switchBody, /\/api\/push/);
+    assert.match(switchBody, /method: "POST"/);
     // 时钟看板的源名与横竖方向都要在脚本里出现，否则按钮点下去没有反应。
     // The clock source and both orientations must be in the script, or the button does nothing.
     assert.match(js.body, /"clock"/);
     assert.match(js.body, /data-orientation|dataset\.orientation/);
     assert.match(js.body, /aria-pressed/);
+  });
+});
+test("GET /app.js 大图「立即显示照片」：切 source=image 后立即推送，旧引用已清", async () => {
+  await withApp(async (app) => {
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(js.statusCode, 200);
+    const photoBody = liftFunction(js.body, "showViewedPhotoNow");
+    // 大图事件里既把 source 设成 image，也调 /api/push。
+    // The viewer handler sets source to image and calls /api/push.
+    assert.match(photoBody, /source: "image"/);
+    assert.match(photoBody, /\/api\/push/);
+    assert.match(js.body, /showViewedPhotoNow/);
+    // 旧的大图推送按钮与操作块引用不再出现。
+    // References to the old viewer push button and action block are gone.
+    assert.doesNotMatch(js.body, /photo-view-push/);
+    assert.doesNotMatch(js.body, /photo-actions/);
+    assert.doesNotMatch(js.body, /setViewedPhotoForTimer/);
   });
 });
 test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按宽度封顶", async () => {
@@ -628,8 +660,10 @@ test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按�
     assert.equal(css.statusCode, 200);
     assert.match(css.body, /\.preview\[data-orientation="landscape"\]\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
     assert.match(css.body, /\.preview\[data-orientation="portrait"\]\s*\{[^}]*aspect-ratio:\s*684 \/ 1216/);
-    assert.match(css.body, /\.source-bar\s*\{/);
-    assert.match(css.body, /\.source\[aria-pressed="true"\]/);
+    assert.match(css.body, /\.source-switch\s*\{/);
+    assert.match(css.body, /\.source-switch-label\s*\{/);
+    assert.match(css.body, /\.source-chip\s*\{/);
+    assert.match(css.body, /\.source-chip\[aria-pressed="true"\]/);
   });
 });
 test("GET / 带设备屏幕卡：画面 img、刷新按钮与三个 data-gear 档位", async () => {
