@@ -245,7 +245,6 @@ flowchart LR
 | POST | `/api/push` | 是 | 立刻推一拍 |
 | POST | `/api/image` | 是 | 上传照片（multipart，≤ 8 MiB，PNG/JPEG/WebP） |
 | GET | `/api/images` | 是 | 照片清单（最多 100 条） |
-| GET | `/api/preview.png` | 是 | 服务端渲染预览，`?page=N&mono=1` |
 | GET | `/api/device` | 是 | 设备页/充电态/最近一拍 |
 | POST | `/api/book` | 是 | 上传书（`.txt`/`.epub`，≤ 64 MiB） |
 | GET | `/api/books` | 是 | 服务器/设备书目对照 |

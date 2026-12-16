@@ -452,8 +452,8 @@ scp -q yf-server:/tmp/device.png /tmp/device.png    # 再用图片查看工具�
 curl -s 'http://192.168.66.124/screen?bpp=4' -o /tmp/screen4.bin
 ```
 
-- `/api/device/screen.png` 是「设备面板当前真实像素」；`/api/preview.png` 是「服务器将要推的预览」，
-  两者不一致时说明推送没到设备或朝向/尺寸对不上。
+- `/api/device/screen.png` 是「设备面板当前真实像素」；服务器预览 `/api/preview.png` 已随 T-141 删除，
+  要看效果用设备屏幕或「立即推送」后直接取 `/api/device/screen.png`。
 - 设备必须在画布页 `/screen` 才可用；不在画布页或帧未就绪返回 409/503。
 - 改网页 UI 时也可以用无头浏览器打开服务器页面截图自查（页面不带敏感数据）。
 

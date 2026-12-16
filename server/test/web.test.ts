@@ -16,7 +16,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -245,20 +245,40 @@ test("GET / 不再有看板编辑器：没有区块看板字样，也没有 edit
   });
 });
 
-test("GET /app.js 不再碰 /api/dashboard，口令只在 sessionStorage，不碰 localStorage", async () => {
+test("GET /app.js 不再碰 /api/dashboard，口令只在 sessionStorage，localStorage 只存显示大小", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
     assert.doesNotMatch(response.body, /\/api\/dashboard/);
     assert.doesNotMatch(response.body, /from "\.\/model\.js"/);
-    // 口令仍只用 sessionStorage 的 readpico:password 键，完全不用 localStorage。
-    // The password still uses only the sessionStorage readpico:password key, and localStorage is untouched.
+    // 口令仍只用 sessionStorage 的 readpico:password 键，localStorage 只存显示大小键。
+    // The password still uses only the sessionStorage readpico:password key; localStorage holds
+    // only the display-size key.
     assert.match(response.body, /PASSWORD_KEY = "readpico:password"/);
     assert.match(response.body, /sessionStorage\.getItem\(PASSWORD_KEY\)/);
     assert.match(response.body, /sessionStorage\.setItem\(PASSWORD_KEY/);
-    assert.doesNotMatch(response.body, /localStorage/);
+    assert.match(response.body, /SCREEN_SCALE_KEY = "readpico:screenScale"/);
+    assert.doesNotMatch(response.body, /localStorage\.\w+\([^)]*PASSWORD_KEY/);
+    assert.doesNotMatch(response.body, /localStorage\.setItem\(\s*["']readpico:password/);
   });
+});
+
+test("GET /app.js 显示大小持久化：localStorage 读回、0.3..1.5 夹取与滑块初始化；package.json 无 board-mock", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(response.statusCode, 200);
+    const js = response.body;
+    assert.match(js, /SCREEN_SCALE_KEY = "readpico:screenScale"/);
+    assert.match(js, /function readScreenScale\(/);
+    assert.match(js, /localStorage\.getItem\(SCREEN_SCALE_KEY\)/);
+    assert.match(js, /localStorage\.setItem\(SCREEN_SCALE_KEY/);
+    assert.match(js, /Math\.min\(1\.5,\s*Math\.max\(0\.3,/);
+    assert.match(js, /previewScale = readScreenScale\(\)/);
+    assert.match(js, /els\.previewScaleRange\.value = String\(Math\.round\(previewScale \* 100\)\)/);
+  });
+  const pkg = await readFile(new URL("../../package.json", import.meta.url), "utf8");
+  assert.doesNotMatch(pkg, /board-mock/);
 });
 
 test("GET /app.js 状态改事件驱动刷新：无 setInterval，各事件后调 loadDevice", async () => {

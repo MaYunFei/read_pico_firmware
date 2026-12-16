@@ -20,6 +20,9 @@
 
 (function () {
   var PASSWORD_KEY = "readpico:password";
+  // 设备屏幕显示大小的持久化键；口令仍只存在 sessionStorage。
+  // Persistence key for the device screen display size; the password stays in sessionStorage.
+  var SCREEN_SCALE_KEY = "readpico:screenScale";
   var BASIC_USER = "readpico";
 
   // 内容源的中文名：内容源开关、提示语与设备卡那一行共用这一份，三处不会各写各的。
@@ -31,8 +34,8 @@
   var DEFAULT_CLOCK_CITY = "保定·徐水";
 
   var password = "";
-  // 设备屏幕的显示大小倍数（默认 1 = 100% 适宽基线，不持久化）。
-  // Display-size multiplier for the device screen (default 1 = 100% fit baseline, not persisted).
+  // 设备屏幕的显示大小倍数（默认 1 = 100% 适宽基线，存在 localStorage）。
+  // Display-size multiplier for the device screen (default 1 = 100% fit baseline, stored in localStorage).
   var previewScale = 1;
   // 上一次画面图的 object URL，换图前要 revoke，否则每点一次漏一块内存。
   // The last screen image's object URL; revoke it before replacing, or every click leaks one.
@@ -444,6 +447,20 @@
     width -= isNaN(padLeft) ? 0 : padLeft;
     width -= isNaN(padRight) ? 0 : padRight;
     return width > 0 ? width : 0;
+  }
+  // 读取保存的显示大小倍数，夹在 0.3..1.5 内；读不到、解析失败或存取抛错时回到 1。
+  // Read the saved display-size multiplier, clamped to 0.3..1.5; a missing value, a parse
+  // failure or a throwing store falls back to 1.
+  function readScreenScale() {
+    try {
+      var raw = localStorage.getItem(SCREEN_SCALE_KEY);
+      if (raw === null || raw.trim() === "") return 1;
+      var stored = Number(raw);
+      if (!isFinite(stored)) return 1;
+      return Math.min(1.5, Math.max(0.3, stored));
+    } catch (error) {
+      return 1;
+    }
   }
   // 设备屏幕的显示大小：基线按内容区宽封顶到 900，再乘滑块倍数，且不超过内容区宽。
   // The device screen's display size: the baseline is the content width capped at 900,
@@ -1206,6 +1223,8 @@
   function start() {
     pick();
     password = sessionStorage.getItem(PASSWORD_KEY) || "";
+    previewScale = readScreenScale();
+    els.previewScaleRange.value = String(Math.round(previewScale * 100));
 
     showPane(paneFromHash());
     document.querySelectorAll(".tab").forEach(function (tab) {
@@ -1246,6 +1265,12 @@
     els.screenRefresh.addEventListener("click", loadDeviceScreen);
     els.previewScaleRange.addEventListener("input", function () {
       previewScale = Number(els.previewScaleRange.value) / 100;
+      try {
+        localStorage.setItem(SCREEN_SCALE_KEY, String(previewScale));
+      } catch (error) {
+        // 存不进去也不影响当前比例生效。
+        // A failed write leaves the current scale in effect.
+      }
       applyViewScale();
     });
     window.addEventListener("resize", applyViewScale);

@@ -721,7 +721,8 @@ M18（插电与充电态优化）已收尾，T-001…T-007 全部通过并本地
    blob objectURL 在 `onload` 后立即 revoke，不再长期持有对象 URL。
    （补记11）删掉「设备」栏的服务器预览卡（「预览」大图与刷新预览）；「设备屏幕」成为唯一画面区：显示大小滑块移到
    设备屏幕卡内只缩放该图，保留设备实际尺寸文案；「立即推送」成功后自动刷新一次设备屏幕；`#source-note` 移入设备卡片。
-   网页不再请求 `/api/preview.png`（服务端路由暂留作集群/测试用，后续可清理卡再删）。
+   网页不再请求 `/api/preview.png`。（T-141 已清理：服务端 `/api/preview.png`、Skia 预览渲染、C helper 与共享副本全部删除。）
+   （补记12）设备屏幕「显示大小」持久化到浏览器 localStorage（键 `readpico:screenScale`，默认 1，夹 0.3..1.5），刷新后恢复；口令仍只存 sessionStorage。
    （补记6）照片在设备上的适配默认改为「铺满裁切」（cover，1216×684/684×1216 填满）；新增配置
    `push.photoFit`（`cover` 默认 / `contain` 完整留白）与 `push.rotatePortrait`（默认 `false`，开启时源图高>宽先逆时针转 90° 再适配），
    轮播设置表单可改；调度生成设备帧与 `/api/preview.png` 照片预览都按这两项。

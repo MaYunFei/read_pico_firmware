@@ -10,7 +10,6 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/src/server/main.js",
-    "board-mock": "node dist/tools/board-mock.js",
     "pretest": "npm run build",
     "test": "node --test dist/test/*.test.js"
   },
