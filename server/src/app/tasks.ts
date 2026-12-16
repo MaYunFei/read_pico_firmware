@@ -3,11 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * 中文：任务快照：Mac 采集器投递的「提醒事项」先过这里校验，再原子落盘到配置文件旁边的
- * `tasks.json`；调度器后来把它交给 `todayPlan()` 筛今日任务。只管结构与字段，不排版、不绘图、
- * 不联网、不读时钟。
+ * `tasks.json`；调度器拿快照组装今日任务。只管结构与字段，不排版、不绘图、不联网、不读时钟。
  *
  * English: The task snapshot: what the Mac collector posts is validated here and stored atomically as
- * `tasks.json` beside the config file; the scheduler later hands it to `todayPlan()` for today's
+ * `tasks.json` beside the config file; the scheduler later takes the snapshot to assemble today's
  * tasks. Structure and fields only; no layout, no drawing, no network, no clock.
  *
  * 冻结：快照只是一份缓存，坏文件当没有（读出一律 null），一份坏快照不得拖垮推送。
@@ -60,8 +59,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// 只认字串开头的日期部分，与 todayPlan 的 parseDueDay 同一形状。
-// Only the leading date part of a string is read, the shape todayPlan's parseDueDay takes.
+// 只认字串开头的 yyyy-MM-dd 部分，其余当无截止日。
+// Only the leading yyyy-MM-dd part of a string is read; the rest counts as no due date.
 const DUE_PREFIX = /^\d{4}-\d{2}-\d{2}/u;
 
 // 采集时刻：数字当毫秒；字串交给 Date.parse。其余一律不认。
