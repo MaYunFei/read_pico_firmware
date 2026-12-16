@@ -1,12 +1,12 @@
 /*
- * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；顶部是四栏标签与一行常驻状态条，
- * 时钟栏预览按内容源取横/竖比例，四栏始终单列。
+ * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；顶部是标题行（标题 + 右上角状态胶囊）、
+ * 四栏标签与一行常驻状态条，时钟栏预览按内容源取横/竖比例，四栏始终单列。
  * 不引外部字体与 CSS 框架，一个文件说完。
  *
  * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; the top holds the
- * four section tabs and one always-on status line, and the Clock pane's preview takes the landscape
- * or portrait ratio of the content source; all four panes stay single-column.
- * No external font, no CSS framework, one file.
+ * title row (title plus the top-right state badge), the four section tabs and one always-on status
+ * line, and the Clock pane's preview takes the landscape or portrait ratio of the content source;
+ * all four panes stay single-column. No external font, no CSS framework, one file.
  */
 
 :root {
@@ -54,8 +54,19 @@ body {
   padding: 16px;
 }
 
+/* 标题行：左标题、右状态胶囊同行；间距交给行容器，标题不再自带外边距。
+   The title row: title on the left and state badge on the right share one line; spacing lives on
+   the row container, not on the title. */
+.topbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px 0 12px;
+}
+
 .title {
-  margin: 8px 0 16px;
+  margin: 0;
   font-size: 20px;
   font-weight: 600;
   line-height: 1.3;
@@ -139,20 +150,15 @@ body {
   color: var(--ink-soft);
 }
 
-/* 常驻状态条：设备状态、上次推送与操作结果挤在一行，窄屏自动换行。
-   The always-on status line: device state, last push and the result of the last action on one row,
-   wrapping on a narrow screen. */
+/* 常驻状态条：上次推送与操作结果挤在一行，窄屏自动换行；设备状态已移到标题行右上角。
+   The always-on status line: last push and the result of the last action on one row, wrapping on a
+   narrow screen; device state now lives in the top-right badge on the title row. */
 .statusline {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin: 0 0 12px;
-}
-
-.statusline .state {
-  margin: 0;
-  font-size: 15px;
 }
 
 .statusline .result {
@@ -232,6 +238,53 @@ body {
 
 .state[data-state="offline"] {
   color: var(--bad);
+}
+
+/* 标题行右上角状态胶囊：圆点 + 短词，配色跟着 data-state 走；写在 .state 之后并由
+   `.state.state-badge` 盖住 .state 的字号、字重与下边距。窄屏不换行、不撑破标题行。
+   The state badge at the top right of the title row: a dot plus a short label, coloured by
+   data-state; placed after .state and using `.state.state-badge` so it outranks .state's size,
+   weight and bottom margin. It stays on one line and never overflows the row on a narrow screen. */
+.state.state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 3px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink-soft);
+}
+
+.state-badge::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.state-badge[data-state="online"] {
+  color: var(--accent);
+}
+
+.state-badge[data-state="elsewhere"] {
+  color: var(--warn);
+}
+
+.state-badge[data-state="offline"] {
+  color: var(--bad);
+}
+
+.state-badge[data-state="unknown"] {
+  color: var(--ink-soft);
 }
 /* 降级时状态条换成错误色：连续失败够多或太久没成功推过，比「最后一次结果」更该先说。
    In the degraded state the strip takes the error colour: too many failures in a row or no successful

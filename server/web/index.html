@@ -1,13 +1,14 @@
 <!DOCTYPE html>
 <!--
-  中文：网页壳。手机先行的单页：顶部四栏（时钟 / 照片 / 书库 / 设备）加一行常驻状态条。时钟栏只有
-  服务端预览图，状态条上是设备状态、上次推送、立即推送与操作结果。所有数据都从 /api 拿；
+  中文：网页壳。手机先行的单页：顶部四栏（时钟 / 照片 / 书库 / 设备），标题行右上角是设备状态胶囊，
+  下面一行常驻状态条只剩上次推送与操作结果。时钟栏只有服务端预览图。所有数据都从 /api 拿；
   页面本身是静态的，没有秘密。
 
   English: The page shell. One mobile-first page: four top sections (Clock / Photo / Books /
-  Device) plus one always-on status line. The Clock section holds only the server-rendered preview;
-  the status line carries the device state, the last push, Push now and the result of an
-  action. Every datum comes from /api; the page itself is static and holds no secrets.
+  Device), the device-state badge sits at the top right of the title row, and the always-on status
+  line below carries only the last push and the result of an action. The Clock section holds only
+  the server-rendered preview. Every datum comes from /api; the page itself is static and holds no
+  secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -20,8 +21,10 @@
   <body>
     <main class="shell">
       <header class="topbar">
-        <h1 class="title">小纸 Pico</h1>
-
+        <div class="topbar-row">
+          <h1 class="title">小纸 Pico</h1>
+          <p class="state state-badge" id="device-state" data-state="unknown">读取中</p>
+        </div>
         <nav class="tabs" role="tablist" aria-label="功能">
           <button type="button" class="tab" role="tab" data-pane="clock" aria-selected="true" aria-controls="pane-clock">时钟</button>
           <button type="button" class="tab" role="tab" data-pane="photo" aria-selected="false" aria-controls="pane-photo">照片</button>
@@ -31,7 +34,6 @@
       </header>
 
       <div class="statusline">
-        <p class="state" id="device-state" data-state="unknown">正在读取…</p>
         <span class="status-item">上次推送 <b id="last-push">—</b></span>
         <p class="result" id="result" role="status" aria-live="polite"></p>
       </div>
@@ -129,6 +131,8 @@
             <dd id="device-frames">—</dd>
             <dt>内容源</dt>
             <dd id="push-source">—</dd>
+            <dt>所在页</dt>
+            <dd id="device-page">—</dd>
           </dl>
           <div class="source-switch" role="group" aria-label="显示内容">
             <button type="button" class="source-chip" data-source-chip="clock" aria-pressed="true">时钟看板</button>

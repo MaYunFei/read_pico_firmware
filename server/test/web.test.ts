@@ -606,13 +606,21 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     const statusLine = html.slice(html.indexOf('class="statusline"'), html.indexOf('class="pane"'));
     assert.doesNotMatch(statusLine, /data-source-chip=/);
     assert.doesNotMatch(statusLine, /source-switch/);
-    // 立即推送从状态条移进设备卡片；状态条仍保留设备状态、上次推送与结果行。
-    // Push now moved from the status line into the device card; the status line keeps device state,
-    // last push and the result row.
+    // 立即推送从状态条移进设备卡片；设备状态移到标题行右上角短词胶囊，状态条只剩上次推送与结果行。
+    // Push now lives in the device card; the device state moved to the short-label badge at the top
+    // right of the title row, leaving only last push and the result row in the status line.
     assert.doesNotMatch(statusLine, /id="push"/);
-    assert.match(statusLine, /id="device-state"/);
+    assert.doesNotMatch(statusLine, /id="device-state"/);
     assert.match(statusLine, /id="last-push"/);
     assert.match(statusLine, /id="result"/);
+    const topbarRow = html.slice(html.indexOf('class="topbar-row"'), html.indexOf("</header>"));
+    assert.match(topbarRow, /class="title"/);
+    assert.match(topbarRow, /class="state state-badge"[^>]*id="device-state"/);
+    assert.match(topbarRow, /id="device-state"[^>]*data-state="unknown"[^>]*>读取中</);
+    assert.match(
+      html,
+      /<dt>内容源<\/dt>\s*<dd id="push-source">—<\/dd>\s*<dt>所在页<\/dt>\s*<dd id="device-page">—<\/dd>/,
+    );
     const devicePane = html.slice(html.indexOf('id="pane-device"'));
     assert.match(devicePane, /class="source-switch"/);
     assert.match(devicePane, /data-source-chip="clock" aria-pressed="true"/);
@@ -630,6 +638,36 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     // The preview starts out with an orientation (landscape for the clock) the script then rewrites per
     // source.
     assert.match(html, /id="preview"[^>]*data-orientation="landscape"/);
+  });
+});
+test("GET /app.js 与 /style.css：状态胶囊短词、所在页赋值与胶囊样式", async () => {
+  await withApp(async (app) => {
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(js.statusCode, 200);
+    // 四句短词与所在页赋值都在，旧的整句状态文案已删。
+    // The short labels and the page assignment are all there; the old full sentence is gone.
+    assert.match(js.body, /textContent = "在线"/);
+    assert.match(js.body, /textContent = "不在画布页"/);
+    assert.match(js.body, /textContent = "离线"/);
+    assert.match(js.body, /getElementById\("device-page"\)/);
+    assert.match(js.body, /devicePage\.textContent = "画布页"/);
+    assert.doesNotMatch(js.body, /在线（画布页）/);
+    assert.doesNotMatch(js.body, /不在画布页，当前/);
+
+    const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(css.statusCode, 200);
+    assert.match(css.body, /\.topbar-row\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*space-between;/);
+    assert.match(css.body, /\.title\s*\{[^}]*margin:\s*0;/);
+    assert.match(css.body, /\.state\.state-badge\s*\{[^}]*border-radius:\s*999px;/);
+    assert.match(css.body, /\.state-badge::before\s*\{[^}]*width:\s*8px;[^}]*height:\s*8px;/);
+    assert.match(css.body, /\.state-badge\[data-state="online"\]\s*\{[^}]*var\(--accent\)/);
+    assert.match(css.body, /\.state-badge\[data-state="elsewhere"\]\s*\{[^}]*var\(--warn\)/);
+    assert.match(css.body, /\.state-badge\[data-state="offline"\]\s*\{[^}]*var\(--bad\)/);
+    assert.match(css.body, /\.state-badge\[data-state="unknown"\]\s*\{[^}]*var\(--ink-soft\)/);
+    assert.doesNotMatch(css.body, /\.statusline \.state\s*\{/);
+    // 胶囊规则写在 .state 之后，靠后者与更高特异性盖过 .state。
+    // The badge rules sit after .state and override it by order plus higher specificity.
+    assert.ok(css.body.indexOf(".state.state-badge") > css.body.indexOf(".state {"));
   });
 });
 test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改配置后推送", async () => {

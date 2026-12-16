@@ -22,8 +22,8 @@
   var PASSWORD_KEY = "readpico:password";
   var BASIC_USER = "readpico";
 
-  // 状态条的轮询间隔：10 s 一次。
-  // The status strip polls once every 10 s.
+  // 右上角状态胶囊与状态条的轮询间隔：10 s 一次。
+  // The top-right state badge and the status line poll once every 10 s.
   var POLL_INTERVAL_MS = 10000;
 
   // 内容源的中文名：内容源开关、提示语与设备卡那一行共用这一份，三处不会各写各的。
@@ -192,9 +192,9 @@
 
   /* ---- 三个区块 / The three panels ---- */
 
-  // `soft` 是轮询用的：失败时只把状态改成离线，不清掉上一次读到的电量、帧数与推送时间。
-  // `soft` is the polling flavour: on failure only the state turns offline; the last known power,
-  // frame count and push time are left alone.
+  // `soft` 是轮询用的：失败时只把右上角状态胶囊改成离线，不清掉上一次读到的电量、帧数、所在页与推送时间。
+  // `soft` is the polling flavour: on failure only the top-right state badge turns offline; the
+  // last known power, frame count, page and push time are left alone.
   async function loadDevice(options) {
     var soft = Boolean(options && options.soft);
     var device;
@@ -205,13 +205,15 @@
       if (error.message === "unauthorized") return;
       els.state.dataset.state = "offline";
       els.state.textContent = "离线";
+      if (els.devicePage) els.devicePage.textContent = "—";
       if (!soft) els.hint.hidden = false;
       return;
     }
 
-    // 三种状态按设备自己的回答区分：能读到且在画布页、能读到但不在画布页、读不到。
+    // 三种状态按设备自己的回答区分：能读到且在画布页、能读到但不在画布页、读不到；
+    // 完整所在页另写进设备卡片的「所在页」一行。
     // The three states come from the device's own answer: readable and on the Canvas page,
-    // readable but elsewhere, unreadable.
+    // readable but elsewhere, unreadable; the full page name goes to the device card's row.
     var offline = device === null || typeof device !== "object" || device.ok !== true;
     // 降级比「读不到设备」与最后一次结果都优先：读不到设备时服务端照样带着健康度，而这正是最该
     // 报警的一种；读到的时候也一样，一次成功就会把 outcomeText 盖掉。
@@ -228,6 +230,7 @@
     if (offline) {
       els.state.dataset.state = "offline";
       els.state.textContent = "离线";
+      if (els.devicePage) els.devicePage.textContent = "—";
       if (soft) return;
       els.power.textContent = "—";
       els.frames.textContent = "—";
@@ -241,10 +244,12 @@
     els.hint.hidden = device.page === "canvas";
     if (device.page === "canvas") {
       els.state.dataset.state = "online";
-      els.state.textContent = "在线（画布页）";
+      els.state.textContent = "在线";
+      if (els.devicePage) els.devicePage.textContent = "画布页";
     } else {
       els.state.dataset.state = "elsewhere";
-      els.state.textContent = "不在画布页，当前 " + device.page;
+      els.state.textContent = "不在画布页";
+      if (els.devicePage) els.devicePage.textContent = String(device.page);
     }
     els.power.textContent = formatPower(device);
     els.frames.textContent = typeof device.frames === "number" ? String(device.frames) : "—";
@@ -1121,6 +1126,7 @@
 
   function pick() {
     els.state = document.getElementById("device-state");
+    els.devicePage = document.getElementById("device-page");
     els.hint = document.getElementById("device-hint");
     els.power = document.getElementById("device-power");
     els.frames = document.getElementById("device-frames");
