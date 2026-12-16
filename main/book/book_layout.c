@@ -5,6 +5,9 @@
  * 中文：借鉴阅读演示的逐码点折行，建立 PSRAM 页表并绘制章节。
  * English: Adapt the reading demo's codepoint wrapping into PSRAM chapter pagination.
  *
+ * 区块（横幅在文件内）：常量与状态 → 行距与块查找 → 度量与占位框 → 分页与折行 → 页面查询 → 页面绘制 → 命中与区间查询。
+ * Sections (banners inline): Constants and state → Line spacing and block lookup → Metrics and placeholders → Pagination and wrapping → Page queries → Page drawing → Hit testing and range queries.
+ *
  * 冻结：原文由调用方持有；字体测量和绘制必须由调用方串行化。
  * 为尽早进入阅读，支持分批分页；未加载图片绘制可点击占位及已读重复提示，不在绘图时读取资源或解码。
  * Frozen: Caller owns source text and serializes all font measurement and drawing.
@@ -18,6 +21,7 @@
 #include "esp_heap_caps.h"
 #include "ttf_font.h"
 
+/* ---- 常量与状态 / Constants and state ---- */
 #define PAGE_MAX 4096u
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define LINE_SPACING_MIN 120
@@ -40,6 +44,7 @@ static bool s_complete;
 static const blk_t* s_blocks;
 static size_t s_block_count;
 
+/* ---- 行距与块查找 / Line spacing and block lookup ---- */
 // 行距是全局排版参数，释放布局不重置；默认 150 与原写法 px + px / 2 完全一致。
 // Line spacing is a global layout parameter and survives free; the 150 default equals the old px + px / 2.
 static int line_height(int px) { return (int)((int64_t)px * s_line_spacing / 100); }
@@ -63,6 +68,7 @@ static const blk_t* block_at(size_t off) {
     }
     return &s_blocks[lo];
 }
+/* ---- 度量与占位框 / Metrics and placeholders ---- */
 // 插图等比适配正文区域，不放大；整块换页，不切断图片。
 // Fit illustrations proportionally without upscaling; move whole images across page boundaries.
 static void image_size(const blk_t* block, int* width, int* height) {
@@ -119,6 +125,7 @@ static size_t codepoint_size(const char* text, size_t remaining) {
     return n;
 }
 
+/* ---- 分页与折行 / Pagination and wrapping ---- */
 void book_layout_free(void) {
     free(s_pages);
     free(s_line);
@@ -267,6 +274,7 @@ fail:
     return false;
 }
 
+/* ---- 页面查询 / Page queries ---- */
 size_t book_layout_page_count(void) { return s_count ? s_count - !s_complete : 0; }
 bool book_layout_complete(void) { return s_complete; }
 
@@ -284,6 +292,7 @@ size_t book_layout_page_for_offset(size_t off) {
     return lo;
 }
 
+/* ---- 页面绘制 / Page drawing ---- */
 // 绘图尺寸必须与建页时一致，坐标不得越界。
 // Drawing dimensions must match the built layout and coordinates must stay in range.
 static bool page_rect_ok(size_t page, EpdRect rect, int px) {
@@ -388,6 +397,7 @@ void book_layout_draw_page_marked(uint8_t* fb, size_t page, EpdRect rect, int px
     }
 }
 
+/* ---- 命中与区间查询 / Hit testing and range queries ---- */
 // 把行内 (x 相对正文区左缘) 映射到该行码点起始字节；越过行尾时取最后一个码点。
 // Map an in-line x (relative to the body left edge) to a codepoint start; past the end use the last one.
 static size_t line_offset_at(int line_px, int rel) {

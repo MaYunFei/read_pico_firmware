@@ -7,6 +7,9 @@
  * Fonts. Pick a TTF, preview type, and bench cold/warm cache. Header right
  * cycles weight; bar is cold/warm start.
  *
+ * 区块（横幅在文件内）：标题与常量 → 几何与状态 → 列表与样本辅助 → 布局与条目 → 基准与绘制辅助 → 页面绘制 → 命中与基准运行 → 切换与回调 → 回调表。
+ * Sections (banners inline): Titles and constants → Geometry and state → List and sample helpers → Layout and items → Bench and drawing helpers → Page drawing → Hit testing and bench run → Picking and callbacks → Callback table.
+ *
  * 冻结：列表走 UI_BTN_H；行数和样本数由剩余高度解出；换字体或字重整屏 GC16。
  * Frozen: list rows use UI_BTN_H; row and sample counts come from leftover
  * height; switching font or weight is a full-screen GC16.
@@ -25,6 +28,7 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 
+/* ---- 标题与常量 / Titles and constants ---- */
 #define TAG "app_font"
 #define FONT_TITLE "字体 Font"
 #define FONT_ROW_H UI_BTN_H
@@ -40,6 +44,7 @@
 #define FONT_HIT_WARM (-5)
 #define FONT_HIT_WGHT (-6)
 
+/* ---- 几何与状态 / Geometry and state ---- */
 typedef struct {
     int list_y;
     int nav_y;
@@ -70,6 +75,7 @@ static const int k_wght[] = { 300, 400, 500, 600, 700, 800 };
 #define FONT_WGHT_N ((int)(sizeof(k_wght) / sizeof(k_wght[0])))
 static int s_wght_i = 1;
 
+/* ---- 列表与样本辅助 / List and sample helpers ---- */
 static int font_total(void) {
     return 1 + ttf_font_scan();
 }
@@ -126,6 +132,7 @@ static int rows_for(int budget) {
     return per < 1 ? 1 : per;
 }
 
+/* ---- 布局与条目 / Layout and items ---- */
 static font_geom_t font_geom(void) {
     const int content = UI_CONTENT_BOTTOM - UI_CONTENT_TOP;
     const int score_h = UI_SEC_HEAD + FONT_SCORE_ROWS * UI_ROW_H_SM;
@@ -216,6 +223,7 @@ static int leaf_for_current(int per_page) {
     return 0;
 }
 
+/* ---- 基准与绘制辅助 / Bench and drawing helpers ---- */
 static void bench_reset(void) {
     memset(&s_bench, 0, sizeof(s_bench));
 }
@@ -276,6 +284,7 @@ static void draw_scores(uint8_t* fb, int y) {
     ui_draw_row2(fb, y, "光栅 Raster", rast, "刷屏 EPD", epd);
 }
 
+/* ---- 页面绘制 / Page drawing ---- */
 static void draw_fonts(uint8_t* fb, const font_geom_t* g, int leaf) {
     const int n = font_total();
     const int first = leaf * g->per_page;
@@ -348,6 +357,7 @@ static void draw_page(uint8_t* fb, int leaf, bool time_samples) {
     ui_draw_menu_handle(fb, false);
 }
 
+/* ---- 命中与基准运行 / Hit testing and bench run ---- */
 static int hit_test(uint16_t x, uint16_t y, int leaf) {
     const font_geom_t g = font_geom();
     const int n = font_total();
@@ -398,6 +408,7 @@ static app_redraw_t bench_run(app_ctx_t* ctx, bool cold) {
     return APP_REDRAW_PAGE;
 }
 
+/* ---- 切换与回调 / Picking and callbacks ---- */
 static app_redraw_t pick(int index) {
     if (font_is_current(index)) return APP_REDRAW_NONE;
     bench_reset();
@@ -463,6 +474,7 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
     return APP_REDRAW_NONE;
 }
 
+/* ---- 回调表 / Callback table ---- */
 const app_desc_t app_font_pick = {
     .title = FONT_TITLE,
     .detail = "选择、排版与基准 Select, Type & Bench",

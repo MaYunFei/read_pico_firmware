@@ -8,6 +8,9 @@
  * CST836U touch. Dragging in the thumbnail uses continuous DU to darken dots
  * one phase at a time; lift settles the page with GC16. Raw chip registers
  * stay off-screen and go to the log only.
+ *
+ * 区块（横幅在文件内）：标题与常量 → 页面状态 → 几何布局 → 触点辅助与键位 → 页面绘制 → 生命周期与事件 → 跟手与定稿 → 回调表。
+ * Sections (banners inline): Titles and constants → Page state → Geometry layout → Touch helpers and keys → Page drawing → Lifecycle and events → Tracking and settle → Callback table.
  */
 
 #include <stdio.h>
@@ -22,6 +25,7 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 
+/* ---- 标题与常量 / Titles and constants ---- */
 #define TOUCH_TITLE "触摸 Touch"
 #define TOUCH_SLEEP_BTN "触摸屏睡眠 Touchscreen Sleep"
 #define TOUCH_UPDATE_INTERVAL_MS 15
@@ -37,6 +41,7 @@
 #define TOUCH_FOLLOW_PAD_X 24
 #define TOUCH_FOLLOW_PAD_Y 28
 
+/* ---- 页面状态 / Page state ---- */
 static const char* TAG = "app_touch";
 
 static bool s_asleep;
@@ -53,6 +58,7 @@ static int s_dot_count;
 static int s_scans;
 static int64_t s_scan_us;
 
+/* ---- 几何布局 / Geometry layout ---- */
 typedef struct {
     EpdRect map;
     EpdRect follow;
@@ -105,6 +111,7 @@ static touch_geom_t touch_geom(void) {
     return g;
 }
 
+/* ---- 触点辅助与键位 / Touch helpers and keys ---- */
 static bool touch_point_is_key(const cst836u_point_t* pt) {
     return pt->y >= UI_KEY_AREA_TOP;
 }
@@ -154,6 +161,7 @@ static void touch_keys_down(const cst836u_touch_t* touch, bool* down) {
     }
 }
 
+/* ---- 页面绘制 / Page drawing ---- */
 static void draw_touch_keys(
     uint8_t* framebuffer, const touch_geom_t* g, const bool* down
 ) {
@@ -325,6 +333,7 @@ static void du_mark_dot(int lx, int ly, int r, int phases) {
     continuous_du_mark_circle(cx, cy, r, phases);
 }
 
+/* ---- 生命周期与事件 / Lifecycle and events ---- */
 static void on_enter(app_ctx_t* ctx) {
     s_continuous = false;
     s_stale_touch = true;
@@ -366,6 +375,7 @@ static app_redraw_t tick_sleep(app_ctx_t* ctx) {
     return APP_REDRAW_PAGE;
 }
 
+/* ---- 跟手与定稿 / Tracking and settle ---- */
 static app_redraw_t tick_follow_continuous(app_ctx_t* ctx) {
     const cst836u_touch_t* touch = ctx->touch;
     const int light = -continuous_du_light_phases();
@@ -535,6 +545,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     return tick_follow_plain(ctx);
 }
 
+/* ---- 回调表 / Callback table ---- */
 const app_desc_t app_touch = {
     .title = TOUCH_TITLE,
     .detail = "触点跟踪与唤醒 Touch Tracking & Wake",
