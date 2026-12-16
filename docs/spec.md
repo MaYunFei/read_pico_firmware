@@ -32,6 +32,11 @@
 | 4 | 大文件均有地图与区块横幅，diff 仅注释 | `git diff` 核对 |
 | 5 | `server`: `npm test` 仍全绿，删掉的旧符号无引用 | `cd server && npm test` |
 
+### 结果（2026-12-16）
+
+- 已完成：T-143/T-144（宿主测试修好 + 一键入口）、T-145–148（≥400 行文件地图/横幅）、T-149（server 死代码）、T-150（`server/README.md` 同步）；根 `AGENTS.md` 路由、`docs/standards.md`、`docs/SECONDARY-DEV.md`、`docs/spec.md` 同步更新。
+- 未做（低价值，不再排卡）：≤400 行的中等文件不加横幅（地图已有文件头职责段）；未单独写 `冻结 / Frozen` 的文件不再批量补（统一遵循`AGENTS.md` 硬约束）。
+
 ---
 
 ## M19：内网推送服务（历史，已交付）

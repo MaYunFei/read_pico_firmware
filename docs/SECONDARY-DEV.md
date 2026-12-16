@@ -198,39 +198,38 @@ tools/canvas_charge_policy_host_test.c      # 由 canvas 测试脚本编译
 ```
 server/src/
   app/config.ts       配置读写、校验、默认值、原子替换
+  app/photo_store.ts  照片池落盘、清单、删除
   app/scheduler.ts    到点判定、一拍编排、定时器
-  render/document.ts  看板 JSON 模型与解析
-  render/paint.ts     竖版看板绘制（Canvas 2D）
-  render/bits.ts      1bpp 打包
+  app/taskplan.ts     今日任务计划组装
+  app/tasks.ts        任务快照校验与落盘
+  render/bits.ts      1bpp 打包与 16 级灰
+  render/clock.ts     时钟/任务共享类型（仅类型，无绘制）
+  render/lunar.ts     农历与节日
   render/photo.ts     照片 → 灰阶帧
-  render/clock.ts     横版时钟看板（1059 行）
   render/quotes.ts    名言池
-  render/fonts.ts     字体加载
-  device/client.ts    /state 探活 + /image 整组推送
+  device/client.ts    /state 探活 + /image 整组推图 + POST /clock 快照
   device/transfer.ts  /info 探活 + PUT /upload 书库同步
-  server/routes.ts    全部 HTTP 路由（1040 行）
+  server/routes.ts    全部 HTTP 路由
   server/auth.ts      Basic / 本机 / 局域网 / 反代头判定
-  server/preview.ts   预览 PNG
-  server/pngGray.ts   灰度 PNG 编码
+  server/preview.ts   灰度帧 → 网页可看的 PNG（设备画面回传）
+  server/pngGray.ts   灰度 PNG 编解码
   weather.ts          Open-Meteo 取数
   server/main.ts      进程装配
-web/                  index.html / style.css / app.js / model.js
-test/                 13 个 node:test 文件
+web/                  index.html / style.css / app.js
 ```
 
 ### 3.2 一次推送的数据流
 
 ```mermaid
 flowchart LR
-  C["config.json<br/>device / push / dashboard / clock"] --> S["scheduler.tick()"]
-  S -->|"source=dashboard"| D["parseDashboard → paintPages → 1bpp"]
-  S -->|"source=image"| P["读 data/images/* → 8 位灰 PNG"]
-  S -->|"source=clock"| K["天气 + 名言 + 今日任务 → 横版帧 → 灰 PNG"]
-  D --> G["device/client.pushPages()"]
-  P --> G
+  C["config.json<br/>device / push / clock"] --> S["scheduler.tick()"]
+  S -->|"source=image"| P["照片池 → 按朝向 1216×684 或 684×1216 灰阶 → PNG（组 ≤8 页）"]
+  S -->|"source=clock"| K["天气 + 名言 + 今日任务 → POST /clock JSON 快照"]
+  P --> G["device/client"]
   K --> G
   G -->|"GET /state 探活"| DEV["设备画布页"]
   G -->|"POST /image + X-Canvas-*"| DEV
+  G -->|"POST /clock + 时钟快照"| DEV
 ```
 
 失败语义：设备不可达或不在画布页记 `skipped`，下一拍重试；渲染失败记 `render_failed`；推送失败记 `push_failed`。**失败也推进 `lastAttemptAt`**，弱网时不会每拍都打设备（冻结语义）。
@@ -241,22 +240,26 @@ flowchart LR
 | --- | --- | --- | --- |
 | GET | `/api/health` | 否 | 进程存活 |
 | GET / PUT | `/api/config` | 是 | 读/换整份配置（立即重建调度器） |
-| GET / PUT | `/api/dashboard` | 是 | 只读写看板段 |
 | POST | `/api/push` | 是 | 立刻推一拍 |
-| POST | `/api/image` | 是 | 上传照片（multipart，≤ 8 MiB，PNG/JPEG/WebP） |
-| GET | `/api/images` | 是 | 照片清单（最多 100 条） |
+| POST | `/api/image` | 是 | 上传照片（multipart，单张 ≤ 50 MiB，PNG/JPEG/WebP/GIF/BMP/HEIC） |
+| GET | `/api/images` | 是 | 照片清单（全量） |
+| GET | `/api/image/:id`（及 `/thumb`、`/view`） | 是 | 取原图 / 缩略图 / 转 JPEG 大图 |
+| DELETE | `/api/image/:id` | 是 | 删照片（删当前图自动换最新） |
 | GET | `/api/device` | 是 | 设备页/充电态/最近一拍 |
+| GET | `/api/device/screen.png` | 是 | 设备面板当前真实画面（代理） |
+| PUT | `/api/device/orientation` | 是 | 设备朝向开关 |
+| POST / GET | `/api/tasks` | 是 | 投递 / 读任务快照（供时钟看板） |
 | POST | `/api/book` | 是 | 上传书（`.txt`/`.epub`，≤ 64 MiB） |
 | GET | `/api/books` | 是 | 服务器/设备书目对照 |
 | POST | `/api/books/sync` | 是 | 缺书推到设备，一次最多 10 本 |
 | DELETE | `/api/book?name=` | 是 | 删服务器上的书 |
-| GET | `/`、`/style.css`、`/app.js`、`/model.js` | 否 | 网页壳与纯函数模型 |
+| GET | `/`、`/style.css`、`/app.js` | 否 | 网页壳（无 `/model.js`，逻辑全在 `web/app.js`） |
 
 ### 3.4 配置
 
-`READPICO_CONFIG` 默认 `./data/config.json`，首次启动写缺省值；`READPICO_PORT` 默认 8080；`READPICO_FONT` 指定 CJK 字体；`READPICO_PASSWORD` 为空表示只信本机；`READPICO_TRUST_LAN=1` 额外放行私有网段。
+`READPICO_CONFIG` 默认 `./data/config.json`，首次启动写缺省值；`READPICO_PORT` 默认 8080；`READPICO_PASSWORD` 为空表示只信本机；`READPICO_TRUST_LAN=1` 额外放行私有网段；`READPICO_FONT` 已不使用（服务器不渲染文字）。
 
-`AppConfig` 四段：
+`AppConfig` 三段：
 
 ```jsonc
 {
@@ -264,23 +267,29 @@ flowchart LR
   "push": {
     "intervalMs": 60000,          // 下限 60000
     "persist": false,
-    "source": "dashboard",        // dashboard | image | clock
-    "image": null                 // source=image 时的文件名
+    "source": "clock",            // clock | image
+    "image": null,                // source=image 时的锚点文件名；null 表示照片池轮播
+    "slideshowSeconds": 300,      // 组内自动翻页间隔秒；0 关，否则 60..86400
+    "order": "sequential",        // sequential | shuffle
+    "photoFit": "cover",          // cover | contain
+    "rotatePortrait": false
   },
-  "dashboard": { "title": "小纸 Pico", "blocks": [] },
-  "clock": { "city": { "name": "保定·徐水", "latitude": 39.02, "longitude": 115.66 }, "quote": null }
+  "clock": {
+    "city": { "name": "保定·徐水", "latitude": 39.02, "longitude": 115.66 },
+    "quote": null,
+    "deviceFont": null            // 卡上字体名（不含 .ttf）；null 不指定
+  }
 }
 ```
 
-`clock.quote` 为 `null` 时按日轮换内置名言；天气失败保留上一次成功值 1 小时。
+旧盘里有 `dashboard` 段或 `push.source=dashboard` 时，读入自动归一成 `clock`，无需手工迁移。`clock.quote` 为 `null` 时按日轮换内置名言；天气失败保留上一次成功值 1 小时。
 
-### 3.5 三条内容源
+### 3.5 两条内容源
 
 | `push.source` | 尺寸/格式 | 说明 |
 | --- | --- | --- |
-| `dashboard` | 684×1216，1bpp | 竖版区块看板；自动分页，最多 8 页，页脚页码 |
-| `image` | 684×1216（竖版），8 位灰 PNG | 照片等比缩放/裁切、可旋转；像素量化到 16 级灰 |
-| `clock` | 1216×684，8 位灰 PNG | 横版时钟看板，单页；时间/日期由服务器画进帧（M19.7），不再下发 `X-Canvas-Clock` |
+| `clock` | 设备自绘（`POST /clock` JSON 快照） | 横版时钟看板；设备端 `main/canvas/clock_board_layout.c` 布局自绘，服务器不再画帧 |
+| `image` | 1216×684（横）或 684×1216（竖），8 位灰 PNG | 照片池轮播：每次取下一组 ≤ 8 张，像素量化到 16 级灰，多页每页带 `X-Canvas-Slideshow` |
 
 固件端接收约定：
 
@@ -299,18 +308,15 @@ flowchart LR
 
 ### 3.7 网页
 
-四个顶部功能栏，一次只显示一个，选择写入 `location.hash`：
+三个顶部功能栏，一次只显示一个，默认「设备」：
 
 | 栏 | 内容 |
 | --- | --- |
-| 看板 | 左预览（按当前朝向比例、sticky）+ 右编辑器；竖版区块看板/横版时钟看板切换 |
-| 照片 | 左上传 + 右历史列表；上传后可“设为定时内容/立即推送” |
-| 书库 | 左上传 + 右书目；显示设备是否就绪、`设备已有/只在服务器/大小不同` |
-| 设备 | 设备在线/页面/充电态、最近推送结果、定时间隔（只读） |
+| 照片 | 上传（拖拽/多选，≤ 20 文件）、缩略图列表、大图查看、删除、轮播设置（间隔/顺序/适配/竖图旋转） |
+| 书库 | 上传 + 书目；显示设备是否就绪、`设备已有/只在服务器/大小不同`；同步到设备 |
+| 设备 | 设备状态卡（在线/充电/当前内容源/上次推送/立即推送/内容源两态开关）+ 设备屏幕卡（显示大小滑块 + 朝向开关） |
 
-分栏上方是常驻状态条：设备状态、上次推送、立即推送、结果。设备状态每 10 s 轮询，后台标签页暂停。
-
-`web/model.js` 是零依赖纯函数模块（页面模型 ↔ JSON、校验），浏览器与 Node 单测共用同一份。
+状态刷新是事件驱动（无定时轮询）：打开/回前台/切栏/推送/切源/上传/删除/保存设置/刷新屏幕后各取一次。`web/app.js` 是唯一的页面脚本（无 `model.js`）。
 
 ### 3.8 服务端测试
 
@@ -321,7 +327,7 @@ npm run build
 npm test          # prebuild + node --test dist/test/*.test.js
 ```
 
-覆盖：配置、调度、推送客户端、鉴权、HTTP 路由、预览、渲染、照片、天气、时钟、网页模型。
+覆盖：配置、调度、推送客户端、鉴权、HTTP 路由、设备画面、照片、天气、农历、任务计划、时钟快照、转移与网页（14 个 `node:test` 文件，317 个用例）。
 
 ---
 
@@ -410,30 +416,19 @@ xcodebuild -project companion/mac/ReadPicoApp.xcodeproj -scheme ReadPico -config
 ### 6.3 新增一个服务端内容源
 
 1. `app/config.ts`：扩展 `push.source` 联合类型、默认值、`parsePush` 校验。
-2. 新建 `render/<source>.ts`：输入配置与 `now`，输出 `PushFrame[]`。
-3. `app/scheduler.ts` 的 `runOnce` 加分支；决定是否需要 `X-Canvas-Clock` / `X-Canvas-Persist`。
-4. `server/routes.ts` 的 `/api/preview.png` 与网页预览支持该源。
-5. `web/` 增加内容源切换与表单；`web/model.js` 的纯函数补测试。
-6. 写 `test/<source>.test.ts`，断言尺寸、PNG/1bpp 字节数、失败回退。
+2. 新建 `render/<source>.ts`：输入配置与 `now`，输出帧或快照；并在 `app/scheduler.ts` 的 `runOnce` 接分支。
+3. `device/client.ts` 补对应发送函数（参照 `pushPages` 与 `pushClock`）。
+4. `web/app.js` 增加内容源切换与表单；`test/<source>.test.ts` 断言帧尺寸/字节或快照字段、失败回退。
 
-### 6.4 新增一种看板区块
+### 6.4 调整横版时钟看板
 
-1. `render/document.ts`：`DashboardBlock` 联合类型 + `parseDashboard` 校验。
-2. `render/paint.ts`：绘制与分页高度计算；超出自动分页仍要成立。
-3. `app/config.ts`：确认存盘键名与 `dashboard.json` 同形。
-4. `web/model.js` + `web/app.js`：编辑器字段、校验、排序。
-5. `test/render.test.ts` / `web.test.ts`：断言像素或页数变化。
+- 设备端版式在 `main/canvas/clock_board_layout.c`，绘制在 `main/canvas/clock_board_render.c`；共享类型在 `server/src/render/clock.ts`（只有类型，已无绘制）。
+- 服务器发 `POST /clock` JSON 快照（`device/client.ts` 的 `pushClock`）；不再下发 `X-Canvas-Clock` 或服务器渲染的时钟 PNG。
+- 改字体度量后同时看：网页设备屏幕卡（`/api/device/screen.png`）、真机 `/screen` 回传、`test/taskplan.test.ts`。
 
-### 6.5 调整横版时钟看板
+### 6.5 字体
 
-- 全部版式在 `server/src/render/clock.ts`（`CLOCK_BOARD` 常量、`clockBoardRect()`、`paintClockBoard()`）。
-- 时间/日期已经由服务器画进帧；`scheduler.clockPage()` 明确不下发 `X-Canvas-Clock`。
-- 设备端时钟能力仍在，供伴生端 `--device-clock` / `X-Canvas-Clock` 路径使用，不要顺手删。
-- 改字体度量后同时看：`/api/preview.png`、真机 `/screen` 回传、`test/clock.test.ts`。
-
-### 6.6 字体
-
-- 服务器：`READPICO_FONT` 指定 CJK 字体；Docker 镜像自带 Noto CJK。
+- 服务器不渲染文字（时钟设备自绘、照片只灰度缩放），不需要 CJK 字体；Docker 镜像不带 CJK 字体也不影响。
 - 设备：`PUT /fonts?name=X.ttf[&overwrite=1]` 写 `/sdcard/fonts`；当前固件字体扫描只认 `.ttf`，`.otf` 会存但不上列表。
 - 设备端时钟字体名经 `X-Canvas-Clock` 的最后一段传入；`GET /state` 用 `clock_font` / `clock_font_ok` 回报实际字体与是否命中。
 - 字号上限在 `main/font/ttf_font.c`（`TTF_PX_MAX 256`）。
