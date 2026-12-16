@@ -39,11 +39,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='book-epub-') as temp:
         work = Path(temp)
         exe = work / 'test'
-        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined', '-DBOOK_HEAP_TRACK', '-Wl,--wrap=free',
-                        '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
-                        '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
-                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
-                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/book/book_image.c'), str(ROOT / 'main/book/vendor/tjpgd.c'), str(ROOT / 'tools/book_heap_track.c'), '-lz', '-o', str(exe)], check=True)
+        # Apple ld 不支持 --wrap；Darwin 下跳过堆计数替身。/ Apple ld lacks --wrap; skip the heap tracker on Darwin.
+        args = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined']
+        extra = []
+        if sys.platform != 'darwin':
+            # 非 Darwin 保留原样：注入堆计数并 wrap free。/ Non-Darwin keeps the heap tracker and free wrap.
+            args += ['-DBOOK_HEAP_TRACK', '-Wl,--wrap=free']
+            extra = [str(ROOT / 'tools/book_heap_track.c')]
+        args += ['-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
+                 '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
+                 str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
+                 str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/book/book_image.c'), str(ROOT / 'main/book/vendor/tjpgd.c')] + extra + ['-lz', '-o', str(exe)]
+        subprocess.run(args, check=True)
         cases = []
 
         def case(name, edit=None):

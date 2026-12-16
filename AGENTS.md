@@ -12,8 +12,6 @@ Newcomers (human or agent): read [docs/ONBOARDING.md](docs/ONBOARDING.md). Takin
 
 **The live project state — branch, where it is deployed, open items and known traps — sits at the top of `docs/HANDOFF.local.md`** (untracked, local worktree only). Read that section first, then decide what to do.
 
-Newcomers (human or agent): read [docs/ONBOARDING.md](docs/ONBOARDING.md). Taking over an in-flight task: read [docs/HANDOFF.md](docs/HANDOFF.md) first.
-
 ## 构建 / Build
 
 需要 ESP-IDF v6.1。`components/read_pico/read_pico_flash_hpm.c` 依赖 v6 才有的 `esp_flash_chips/spi_flash_override.h`。
@@ -57,6 +55,18 @@ idf.py build
 | `docs/CHANGELOG.md` | 按版本简述对用户可见的功能变化与修复。/ Brief user-visible changes and fixes by version. |
 
 功能操作见三份 README；页面契约以本文及 `main/app/app.h` 为准。/ See the READMEs for feature usage; this file and `main/app/app.h` define the page contract.
+
+### 其它子系统入口 / Other subsystems
+
+本文的硬约束、页面契约与构建命令只覆盖固件（`main/` + `components/`）。动其它目录前先读它们自己的入口：
+The hard rules, page contract and build commands above cover firmware (`main/` + `components/`) only. Read the local entry below before touching anything else:
+
+| 目录 / Dir | 入口文档 / Entry | 命令 / Commands |
+| --- | --- | --- |
+| `server/` | [server/README.md](server/README.md)（Node 推送服务 + 响应式网页；`src/{server,app,device,render}` 与 `web/`） | `cd server && npm test`（先 `npm run build`）；`npm start` |
+| `companion/` | [companion/AGENTS.md](companion/AGENTS.md)（Mac / iOS 配套端，Swift） | `cd companion/ReadPicoKit && swift build && swift test` |
+| `tools/` | 固件宿主测试（编译真实 `.c` + stub 头，不需要 IDF） | 单个：`./tools/run_<名字>.sh`；一键入口见 `docs/standards.md` |
+| `docs/` | [docs/PROTOCOL.md](docs/PROTOCOL.md) 设备 HTTP/WS 协议；[docs/ONBOARDING.md](docs/ONBOARDING.md) 上手与排障 | — |
 
 ### 文档交付边界 / Documentation delivery boundary
 

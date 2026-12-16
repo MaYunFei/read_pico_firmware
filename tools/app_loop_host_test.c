@@ -51,6 +51,9 @@ bool display_take_white_exit(void) {return false;}
 void rails_idle_check(int64_t n) {(void)n;}
 bool read_pico_pmu_ready(void) {return lock_due;}
 bool read_pico_pmu_take_key_short(void) {return true;}
+esp_err_t read_pico_pmu_quick_refresh(void) {return ESP_OK;}
+esp_err_t read_pico_pmu_sync_charge_led(void) {return ESP_OK;}
+bool ttf_font_borrowed(void) {return false;}
 void enter_lock_and_sleep(EpdiyHighlevelState*h,int64_t*t,void*a) {(void)h;(void)t;(void)a;lock_due=false;time_offset+=1000000;}
 bool app_lock_powers_down(void) {return false;}
 const char* app_settings_font_path(void) {return "builtin";}
