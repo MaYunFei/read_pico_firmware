@@ -28,6 +28,10 @@ cd companion/ReadPicoKit && swift build && swift test
 # 画布与字体入库的宿主测试
 ./tools/run_canvas_host_tests.sh
 ./tools/run_font_store_host_tests.sh
+
+# 一键跑全部固件宿主测试（不需要 IDF；输出 PASS/FAIL/SKIP 汇总，任一失败非零退出）
+./tools/run_all_host_tests.sh
+# 只跑指定套件：./tools/run_all_host_tests.sh run_listen_host_tests
 ```
 
 真机烧录与真机验收由架构师（管理者）执行，主开发**不烧录**。

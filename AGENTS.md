@@ -65,7 +65,7 @@ The hard rules, page contract and build commands above cover firmware (`main/` +
 | --- | --- | --- |
 | `server/` | [server/README.md](server/README.md)（Node 推送服务 + 响应式网页；`src/{server,app,device,render}` 与 `web/`） | `cd server && npm test`（先 `npm run build`）；`npm start` |
 | `companion/` | [companion/AGENTS.md](companion/AGENTS.md)（Mac / iOS 配套端，Swift） | `cd companion/ReadPicoKit && swift build && swift test` |
-| `tools/` | 固件宿主测试（编译真实 `.c` + stub 头，不需要 IDF） | 单个：`./tools/run_<名字>.sh`；一键入口见 `docs/standards.md` |
+| `tools/` | 固件宿主测试（编译真实 `.c` + stub 头，不需要 IDF） | 一键：`./tools/run_all_host_tests.sh`（PASS/FAIL/SKIP 汇总）；单个：`./tools/run_<名字>.sh` |
 | `docs/` | [docs/PROTOCOL.md](docs/PROTOCOL.md) 设备 HTTP/WS 协议；[docs/ONBOARDING.md](docs/ONBOARDING.md) 上手与排障 | — |
 
 ### 文档交付边界 / Documentation delivery boundary
