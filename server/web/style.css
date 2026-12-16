@@ -340,21 +340,21 @@ body {
   overflow: hidden;
 }
 
-/* 预览按面板真实比例（684 × 1216）留白，图没到时也不塌成零高。
-   The preview reserves the panel's real ratio (684 × 1216) so the frame does not collapse before
-   the image arrives. */
+/* 预览按设备默认横版比例（1216 × 684）留白，图没到时也不塌成零高。
+   The preview reserves the device's default landscape ratio (1216 × 684) so the frame does not
+   collapse before the image arrives. */
 .preview {
   display: block;
   width: 100%;
   max-width: 420px;
   height: auto;
-  aspect-ratio: 684 / 1216;
+  aspect-ratio: 1216 / 684;
   object-fit: contain;
   border: 1px solid var(--line);
   background: #fff;
 }
-/* 预览按当前源的方向给比例：竖版 684:1216，横版 1216:684。
-   The preview takes the ratio of the current source: portrait 684:1216, landscape 1216:684. */
+/* 预览按图片实际朝向给比例：竖版 684:1216，横版 1216:684。
+   The preview takes the loaded image's pixel orientation: portrait 684:1216, landscape 1216:684. */
 .preview[data-orientation="portrait"] {
   aspect-ratio: 684 / 1216;
 }
@@ -367,15 +367,22 @@ body {
   max-width: min(100%, 760px);
 }
 
-/* 窄屏给预览封顶：按 684 × 1216 走宽度会把预览撑得太高，改成按高度封顶。
-   Cap the preview on a narrow screen: following the 684 × 1216 width makes it far too tall, so it is
-   capped by height instead. */
+/* 窄屏默认按横版走宽度封顶，避免不加 data-orientation 的横版溢出。
+   On a narrow screen the default caps by width, so a landscape preview without data-orientation
+   does not overflow. */
 @media (max-width: 767px) {
   .preview {
-    width: auto;
-    height: 46vh;
+    width: 100%;
+    height: auto;
     max-width: 100%;
     margin: 0 auto;
+  }
+  /* 竖版 684 × 1216 按宽度会把预览撑得太高，改成按高度封顶。
+     A portrait preview following the 684 × 1216 width makes it far too tall, so it is capped by
+     height instead. */
+  .preview[data-orientation="portrait"] {
+    width: auto;
+    height: 46vh;
   }
   /* 横版预览按宽度封顶：1216 × 684 跟着 46vh 走会横向溢出。
      A landscape preview is capped by width: 1216 × 684 at 46vh would overflow sideways. */

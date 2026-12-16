@@ -439,6 +439,24 @@ flowchart TD
 
 ---
 
+### 11.3 AI 自查真机画面 / Agents: read the real screen
+
+改完网页、服务器或固件后，AI 可以自己拿真机当前画面核对效果，不必等人工拍照：
+
+```bash
+# 推荐：经服务器代理取正立 PNG（自动展开 4bpp 并转正；有口令时从服务器 .env 读，不写进脚本）
+ssh yf-server 'cd /opt/readpico-server && P=$(grep -E "^READPICO_PASSWORD=" .env | cut -d= -f2-); A="-su readpico:$P"; [ -z "$P" ] && A=""; curl -s $A http://127.0.0.1:8080/api/device/screen.png -o /tmp/device.png'
+scp -q yf-server:/tmp/device.png /tmp/device.png    # 再用图片查看工具（read）看 /tmp/device.png
+
+# 直连设备原始帧（需要自己按 PROTOCOL §4.5 展开；bpp=4 无损 16 级灰）
+curl -s 'http://192.168.66.124/screen?bpp=4' -o /tmp/screen4.bin
+```
+
+- `/api/device/screen.png` 是「设备面板当前真实像素」；`/api/preview.png` 是「服务器将要推的预览」，
+  两者不一致时说明推送没到设备或朝向/尺寸对不上。
+- 设备必须在画布页 `/screen` 才可用；不在画布页或帧未就绪返回 409/503。
+- 改网页 UI 时也可以用无头浏览器打开服务器页面截图自查（页面不带敏感数据）。
+
 ## 12. Agent 协作与交接约定 / Multi-agent collaboration & handoff
 
 开发者会混用多种 agent（Copilot、Claude、Cursor、Gemini、Codex……）和多次会话。**任何 agent 的私有记忆、聊天记录、会话摘要都不是仓库状态**——它们随会话丢失。能跨 agent 存活的只有：**工作区里的文件**。其中规则与协议入库共享，任务状态留在本机、不入库。

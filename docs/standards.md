@@ -31,6 +31,7 @@ cd companion/ReadPicoKit && swift build && swift test
 ```
 
 真机烧录与真机验收由架构师（管理者）执行，主开发**不烧录**。
+自查真机画面（AI 可直接用）：`GET /api/device/screen.png` 或设备 `GET /screen?bpp=4`，见 `docs/ONBOARDING.md` §11.3。
 
 ## 分层与边界
 

@@ -681,9 +681,9 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     );
     assert.doesNotMatch(html, /data-source="clock"/);
     assert.doesNotMatch(html, /data-source="dashboard"/);
-    // 预览自带初始方向（时钟是横版），脚本随后按源改写。
-    // The preview starts out with an orientation (landscape for the clock) the script then rewrites per
-    // source.
+    // 预览默认是横版占位，脚本载入图片后按实际宽高改朝向，不再按内容源推断。
+    // The preview starts out as a landscape placeholder; once the image loads the script sets the
+    // orientation from its real pixel size instead of guessing from the source.
     assert.match(html, /id="preview"[^>]*data-orientation="landscape"/);
   });
 });
@@ -733,8 +733,17 @@ test("GET /app.js 带内容源：loadSource 读 push.source，switchSource 改�
     assert.match(switchBody, /\/api\/config/);
     assert.match(switchBody, /\/api\/push/);
     assert.match(switchBody, /method: "POST"/);
-    // 时钟看板的源名与横竖方向都要在脚本里出现，否则按钮点下去没有反应。
-    // The clock source and both orientations must be in the script, or the button does nothing.
+    // 预览朝向按图片实际宽高定：不按内容源猜，靠 #preview 的 load 事件同步。
+    // The preview orientation follows the image's real pixel size: no guessing from the source, and
+    // it syncs on #preview's load event.
+    assert.doesNotMatch(js.body, /source === "image" \? "portrait"/);
+    assert.doesNotMatch(js.body, /=== "clock" \? "landscape"/);
+    assert.match(js.body, /naturalWidth/);
+    assert.match(js.body, /naturalHeight/);
+    assert.match(js.body, /els\.preview\.addEventListener\("load", syncPreviewOrientation\)/);
+    // 日期/时间与预览方向都在脚本里，否则按钮点下去没有反应。
+    // The clock source and the preview orientation handling must be in the script, or the button
+    // does nothing.
     assert.match(js.body, /"clock"/);
     assert.match(js.body, /data-orientation|dataset\.orientation/);
     assert.match(js.body, /aria-pressed/);
@@ -769,6 +778,9 @@ test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按�
   await withApp(async (app) => {
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
     assert.equal(css.statusCode, 200);
+    // 默认占位按设备横版 1216:684；两个朝向规则保留。
+    // The default placeholder follows the device's landscape 1216:684; both orientation rules stay.
+    assert.match(css.body, /\.preview\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
     assert.match(css.body, /\.preview\[data-orientation="landscape"\]\s*\{[^}]*aspect-ratio:\s*1216 \/ 684/);
     assert.match(css.body, /\.preview\[data-orientation="portrait"\]\s*\{[^}]*aspect-ratio:\s*684 \/ 1216/);
     assert.match(css.body, /\.source-switch\s*\{/);

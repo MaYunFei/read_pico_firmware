@@ -357,12 +357,13 @@
     }
   }
 
-  // 内容源：读配置里的 push.source，把设备卡片里的内容源开关、预览方向、设备卡那一行与提示语一次对齐。
+  // 内容源：读配置里的 push.source，把设备卡片里的内容源开关、设备卡那一行与提示语一次对齐；
+  // 预览框朝向由图片实际宽高决定，这里不管。
   // 这里失败不吭声：401 已经由 api() 请过口令，403 也在那一层有统一去处。
   // The content source: read `push.source` and line up the content-source switch in the device
-  // card, the preview's orientation, the device card's row and the note in one pass. A failure
-  // here stays quiet — api() has already asked for the password on a 401, and a 403 lands in that
-  // same layer.
+  // card, the device card's row and the note in one pass; the preview's orientation is left to the
+  // image's real pixel size. A failure here stays quiet — api() has already asked for the password
+  // on a 401, and a 403 lands in that same layer.
   async function loadSource() {
     try {
       var response = await api("/api/config");
@@ -386,9 +387,6 @@
         els.sourceNote.textContent =
           "当前：时钟看板 · " + (typeof name === "string" && name !== "" ? name : DEFAULT_CLOCK_CITY);
       }
-      // 预览框按当前源的朝向取比例：竖版 684:1216，横版 1216:684。
-      // The preview frame takes the ratio of the current source: portrait 684:1216, landscape 1216:684.
-      els.preview.dataset.orientation = source === "image" ? "portrait" : "landscape";
       els.source.textContent = SOURCE_LABELS[source] ?? source;
     } catch (error) {
       return;
@@ -422,6 +420,15 @@
       if (error.message === "unauthorized") setResult("需要口令", "warn");
       else setResult("切换失败: " + error.message, "bad");
     }
+  }
+  // 预览框朝向按实际载入图片的宽高定：宽不小于高是横版，否则竖版。
+  // The preview frame's orientation follows the loaded image's pixel size: landscape when width is
+  // at least height, otherwise portrait.
+  function syncPreviewOrientation() {
+    var w = els.preview.naturalWidth;
+    var h = els.preview.naturalHeight;
+    if (!(w > 0 && h > 0)) return;
+    els.preview.dataset.orientation = w >= h ? "landscape" : "portrait";
   }
   // 预览图：换时间戳避开缓存。没设口令时正是卡片要的 <img src="/api/preview.png?page=1&t=…">；
   // 设了口令时 <img> 带不出 Basic 头，于是先 fetch 成 blob 再交给同一个 <img>。
@@ -1262,6 +1269,9 @@
     els.preview.addEventListener("error", function () {
       els.previewNote.hidden = false;
     });
+    // 图片载入后按真实宽高定朝向，不靠内容源推断。
+    // Once the image loads, set the orientation from its real pixel size instead of the source.
+    els.preview.addEventListener("load", syncPreviewOrientation);
     els.authForm.addEventListener("submit", function (event) {
       event.preventDefault();
       var value = els.password.value;
