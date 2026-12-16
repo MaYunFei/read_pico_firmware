@@ -42,11 +42,13 @@
   // 当前查看的照片 id（服务端给的文件名）；null 表示查看区关着。
   // The photo id open in the viewer (the file name the backend gave it); null means closed.
   var viewerId = null;
-  // 口令非空时缩略图与大图都要先 fetch 成 blob，这里记着 object URL 以便重画或离开时释放。
-  // With a password, thumbnails and the view image are fetched into blobs; these keep the object URLs
-  // so a repaint or leaving can release them.
-  var thumbUrls = [];
+  // 口令非空时大图先 fetch 成 blob，这里记着 object URL 以便换图、关闭或载入后释放。
+  // With a password the view image is fetched into a blob; this keeps its object URL so replacing,
+  // closing or loading can release it.
   var viewerUrl = null;
+  // 缩略图的懒加载观察器；重画列表前先解绑旧实例。
+  // Lazy-load observer for thumbnails; the old instance is disconnected before repainting the list.
+  var thumbObserver = null;
   // 渲染代次：重画列表或换图后，旧请求回来的结果直接丢掉并释放。
   // Repaint generations: a response from an older list or viewer request is dropped and released.
   var thumbGeneration = 0;
@@ -293,8 +295,22 @@
     // 每次覆盖 onload 就是解绑上一张，尺寸只跟当前这张图走。
     // Overwriting onload each time unbinds the last one, so the size follows only the current image.
     els.screenShot.onload = function () {
+      // 画面载入后立即释放 blob URL，不在标签页里留到下次刷新。
+      // Release the screen blob URL as soon as it loads instead of keeping it until the next refresh.
+      if (screenUrl !== null) {
+        URL.revokeObjectURL(screenUrl);
+        screenUrl = null;
+      }
       els.screenSize.textContent = els.screenShot.naturalWidth + " × " + els.screenShot.naturalHeight;
       applyViewScale();
+    };
+    els.screenShot.onerror = function () {
+      // 取图失败也同样释放，避免漏掉 object URL。
+      // Release on failure too so the object URL does not leak.
+      if (screenUrl !== null) {
+        URL.revokeObjectURL(screenUrl);
+        screenUrl = null;
+      }
     };
     els.screenShot.src = screenUrl;
     els.screenShot.hidden = false;
@@ -532,13 +548,6 @@
     return "/api/image/" + encodeURIComponent(id);
   }
 
-  function revokeThumbUrls() {
-    thumbUrls.forEach(function (url) {
-      URL.revokeObjectURL(url);
-    });
-    thumbUrls = [];
-  }
-
   function revokeViewerUrl() {
     if (viewerUrl !== null) {
       URL.revokeObjectURL(viewerUrl);
@@ -577,8 +586,13 @@
         URL.revokeObjectURL(url);
         return;
       }
-      thumbUrls.push(url);
       img.src = url;
+      // 缩略图 blob 挂上即释放，不等下次重画或离开页面。
+      // Release the thumbnail blob as soon as it loads, not on the next repaint or page leave.
+      img.onload = img.onerror = function () {
+        URL.revokeObjectURL(url);
+        img.onload = img.onerror = null;
+      };
     } catch (error) {
       if (error.message === "unauthorized") return;
     }
@@ -588,17 +602,22 @@
   // Every photo as a thumbnail tile: an image plus time and size, and a click opens the viewer.
   function renderImages(images) {
     thumbGeneration += 1;
-    revokeThumbUrls();
+    if (thumbObserver !== null) {
+      thumbObserver.disconnect();
+      thumbObserver = null;
+    }
     els.photoList.textContent = "";
     if (images.length === 0) {
       els.photoList.appendChild(element("p", "photo-empty", "还没有照片"));
       return;
     }
+    var pending = [];
     images.forEach(function (image) {
       var tile = element("button", "photo-tile");
       tile.type = "button";
       tile.dataset.id = image.id;
       var img = element("img", "photo-thumb");
+      img.dataset.id = image.id;
       img.loading = "lazy";
       img.alt = "";
       tile.appendChild(img);
@@ -609,7 +628,26 @@
         openViewer(image);
       });
       els.photoList.appendChild(tile);
-      loadThumb(img, image.id);
+      pending.push({ img: img, id: image.id });
+    });
+    if (typeof IntersectionObserver !== "function") {
+      pending.forEach(function (entry) {
+        loadThumb(entry.img, entry.id);
+      });
+      return;
+    }
+    // 进入视口才拉缩略图，不再渲染列表时全量请求。
+    // Fetch a thumbnail only once it enters the viewport, not for the whole list while rendering.
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        observer.unobserve(entry.target);
+        loadThumb(entry.target, entry.target.dataset.id);
+      });
+    });
+    thumbObserver = observer;
+    pending.forEach(function (entry) {
+      observer.observe(entry.img);
     });
   }
 
@@ -622,7 +660,10 @@
     } catch (error) {
       if (error.message === "unauthorized") return;
       thumbGeneration += 1;
-      revokeThumbUrls();
+      if (thumbObserver !== null) {
+        thumbObserver.disconnect();
+        thumbObserver = null;
+      }
       els.photoList.textContent = "";
       els.photoList.appendChild(element("p", "photo-empty", "读不到照片列表"));
     }
@@ -1309,6 +1350,18 @@
     // 图片载入后按真实宽高定朝向，不靠内容源推断。
     // Once the image loads, set the orientation from its real pixel size instead of the source.
     els.preview.addEventListener("load", syncPreviewOrientation);
+    // 预览 blob 载入后立即释放 object URL，不留在标签页里。
+    // Release the preview blob's object URL as soon as it loads instead of keeping it in the tab.
+    els.preview.addEventListener("load", function () {
+      if (previewUrl !== null) {
+        URL.revokeObjectURL(previewUrl);
+        previewUrl = null;
+      }
+    });
+    // 大图 blob 载入后立即释放 object URL；关闭或换图前的释放保留。
+    // Release the view blob's object URL as soon as it loads; the release before closing or
+    // replacing stays.
+    els.photoViewImg.addEventListener("load", revokeViewerUrl);
     els.authForm.addEventListener("submit", function (event) {
       event.preventDefault();
       var value = els.password.value;
@@ -1325,7 +1378,6 @@
     // 页面离开时放掉照片的 object URL，不在标签页里留到下次刷新。
     // Release the photos' object URLs when the page goes away instead of keeping them until a reload.
     window.addEventListener("pagehide", function () {
-      revokeThumbUrls();
       revokeViewerUrl();
     });
 

@@ -483,6 +483,37 @@ test("GET /app.js 上传走 /api/image，设内容源走 /api/config，列表走
   });
 });
 
+test("GET /app.js 照片内存优化：缩略图懒加载，blob URL 载入即释放", async () => {
+  await withApp(async (app) => {
+    const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+    assert.equal(response.statusCode, 200);
+    const js = response.body;
+    // 缩略图按视口懒加载，不再渲染列表时对所有图立即请求。
+    // Thumbnails load lazily by viewport instead of every image being fetched while rendering.
+    assert.match(js, /IntersectionObserver/);
+    const renderBody = liftFunction(js, "renderImages");
+    assert.match(renderBody, /isIntersecting/);
+    assert.match(renderBody, /unobserve/);
+    assert.match(renderBody, /isIntersecting[\s\S]*?unobserve[\s\S]*?loadThumb/);
+    assert.match(renderBody, /dataset\.id/);
+    assert.doesNotMatch(renderBody, /loadThumb\(img,\s*image\.id\)/);
+    // 旧的 thumbUrls 数组与整批释放函数已删。
+    // The old thumbUrls array and batch release helper are gone.
+    assert.doesNotMatch(js, /thumbUrls/);
+    assert.doesNotMatch(js, /revokeThumbUrls/);
+    // 缩略图 blob 挂上后在 onload/onerror 里立即 revoke。
+    // The thumbnail blob is revoked right in onload/onerror once attached.
+    const thumbBody = liftFunction(js, "loadThumb");
+    assert.match(thumbBody, /img\.onload = img\.onerror = function \(\) \{[\s\S]*?URL\.revokeObjectURL\(url\)/);
+    // 预览、设备屏幕与大图的 object URL 都在 load 后置 null 释放。
+    // The preview, device-screen and view object URLs are all released and nulled after load.
+    assert.match(js, /if \(previewUrl !== null\) \{[\s\S]*?URL\.revokeObjectURL\(previewUrl\)[\s\S]*?previewUrl = null;/);
+    assert.match(js, /els\.screenShot\.onload = function \(\) \{[\s\S]*?URL\.revokeObjectURL\(screenUrl\)[\s\S]*?screenUrl = null;/);
+    assert.match(js, /els\.screenShot\.onerror = function \(\) \{[\s\S]*?URL\.revokeObjectURL\(screenUrl\)[\s\S]*?screenUrl = null;/);
+    assert.match(js, /els\.photoViewImg\.addEventListener\("load", revokeViewerUrl\)/);
+  });
+});
+
 test("GET /style.css 带照片卡的样式，且栏切换靠 pane 的 active 态", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
