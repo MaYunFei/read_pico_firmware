@@ -1,12 +1,13 @@
 /*
  * 中文：网页壳的样式，移动优先。360 px 宽不横向滚动；顶部是标题行（标题 + 右上角状态胶囊）、
- * 四栏标签与一行常驻状态条，时钟栏预览按内容源取横/竖比例，四栏始终单列。
- * 不引外部字体与 CSS 框架，一个文件说完。
+ * 四栏标签与 header 下的一行操作结果，上次推送在设备卡片的 facts 里；时钟栏预览按内容源取横/竖比例，
+ * 四栏始终单列。不引外部字体与 CSS 框架，一个文件说完。
  *
  * English: The page shell's styles, mobile first. No horizontal scroll at 360 px; the top holds the
- * title row (title plus the top-right state badge), the four section tabs and one always-on status
- * line, and the Clock pane's preview takes the landscape or portrait ratio of the content source;
- * all four panes stay single-column. No external font, no CSS framework, one file.
+ * title row (title plus the top-right state badge), the four section tabs and the one-line action
+ * result under the header, with the last push in the device card's facts; the Clock pane's preview
+ * takes the landscape or portrait ratio of the content source, and all four panes stay
+ * single-column. No external font, no CSS framework, one file.
  */
 
 :root {
@@ -150,19 +151,15 @@ body {
   color: var(--ink-soft);
 }
 
-/* 常驻状态条：上次推送与操作结果挤在一行，窄屏自动换行；设备状态已移到标题行右上角。
-   The always-on status line: last push and the result of the last action on one row, wrapping on a
-   narrow screen; device state now lives in the top-right badge on the title row. */
-.statusline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+/* 顶部结果行：空时不占行；上次推送已并入设备卡片的 facts。
+   The top result line: takes no space when empty; the last push now lives in the device card's
+   facts. */
+#result {
   margin: 0 0 12px;
 }
 
-.statusline .result {
-  margin: 0;
+#result:empty {
+  display: none;
 }
 
 /* 一栏一屏：没选中的栏不占位，选中的栏按单列卡片排。
@@ -286,10 +283,10 @@ body {
 .state-badge[data-state="unknown"] {
   color: var(--ink-soft);
 }
-/* 降级时状态条换成错误色：连续失败够多或太久没成功推过，比「最后一次结果」更该先说。
-   In the degraded state the strip takes the error colour: too many failures in a row or no successful
-   push for long outranks the last outcome. */
-.statusline #last-push.degraded {
+/* 降级时设备卡片里「上次推送」一行换成错误色：连续失败够多或太久没成功推过，比「最后一次结果」更该先说。
+   In the degraded state the device card's last-push row takes the error colour: too many failures in
+   a row or no successful push for long outranks the last outcome. */
+.facts #last-push.degraded {
   color: var(--bad);
   font-weight: 700;
 }
@@ -314,6 +311,7 @@ body {
 
 .facts dd {
   margin: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 

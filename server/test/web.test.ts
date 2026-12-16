@@ -156,8 +156,8 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     // The reason: unreachable says so, and anything unrecognised passes through as is.
     assert.equal(degraded.degradedReason({ status: "skipped", reason: "unreachable" }), "设备离线");
     assert.equal(degraded.degradedReason({ status: "skipped", reason: "not_canvas" }), "not_canvas");
-    // 状态条真加了 class，样式表里有那一条着色规则，且用的是现有变量。
-    // The strip really takes the class, the stylesheet carries the one colour rule, on the existing var.
+    // 设备卡片真加了 class，样式表里有那一条着色规则，且用的是现有变量。
+    // The device card really takes the class, the stylesheet carries the one colour rule, on the existing var.
     assert.match(js.body, /还没有与设备同步过（服务启动后尚未确认设备状态）/);
     // 模板片段：全角开、全角收，中间夹 degradedReason()；整句只有中文，不再带英文后缀。
     // The template fragment opens and closes in full width around degradedReason(); the line is
@@ -171,7 +171,7 @@ test("GET /app.js 降级文案：没成功过 / N 分钟未更新 / 400 指向�
     assert.match(js.body, /classList\.remove\("degraded"\)/);
     const css = await app.inject({ method: "GET", url: "/style.css", remoteAddress: REMOTE_ADDRESS });
     assert.equal(css.statusCode, 200);
-    assert.match(css.body, /\.statusline #last-push\.degraded/);
+    assert.match(css.body, /\.facts #last-push\.degraded/);
     assert.match(css.body, /var\(--bad\)/);
   });
 });
@@ -600,28 +600,24 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
     assert.equal(response.statusCode, 200);
     const html = response.body;
-    // 内容源开关从状态条移进设备卡片：chip 在 pane-device 内，状态条里不再有，默认时钟。
-    // The content-source switch moved from the status line into the device card: the chips live in
-    // pane-device and are gone from the status line, clock selected by default.
-    const statusLine = html.slice(html.indexOf('class="statusline"'), html.indexOf('class="pane"'));
-    assert.doesNotMatch(statusLine, /data-source-chip=/);
-    assert.doesNotMatch(statusLine, /source-switch/);
-    // 立即推送从状态条移进设备卡片；设备状态移到标题行右上角短词胶囊，状态条只剩上次推送与结果行。
-    // Push now lives in the device card; the device state moved to the short-label badge at the top
-    // right of the title row, leaving only last push and the result row in the status line.
-    assert.doesNotMatch(statusLine, /id="push"/);
-    assert.doesNotMatch(statusLine, /id="device-state"/);
-    assert.match(statusLine, /id="last-push"/);
-    assert.match(statusLine, /id="result"/);
+    // 内容源开关在设备卡片内，页面不再有状态条；header 下只剩结果行，上次推送进了设备卡片的 facts。
+    // The content-source switch lives in the device card and the page no longer has a status line;
+    // under the header there is only the result line, and the last push joins the device card's facts.
+    assert.doesNotMatch(html, /class="statusline"/);
+    assert.match(
+      html,
+      /<\/header>\s*<p class="result" id="result" role="status" aria-live="polite"><\/p>/,
+    );
     const topbarRow = html.slice(html.indexOf('class="topbar-row"'), html.indexOf("</header>"));
     assert.match(topbarRow, /class="title"/);
     assert.match(topbarRow, /class="state state-badge"[^>]*id="device-state"/);
     assert.match(topbarRow, /id="device-state"[^>]*data-state="unknown"[^>]*>读取中</);
     assert.match(
       html,
-      /<dt>内容源<\/dt>\s*<dd id="push-source">—<\/dd>\s*<dt>所在页<\/dt>\s*<dd id="device-page">—<\/dd>/,
+      /<dt>内容源<\/dt>\s*<dd id="push-source">—<\/dd>\s*<dt>所在页<\/dt>\s*<dd id="device-page">—<\/dd>\s*<dt>上次推送<\/dt>\s*<dd id="last-push">—<\/dd>/,
     );
     const devicePane = html.slice(html.indexOf('id="pane-device"'));
+    assert.match(devicePane, /id="last-push"/);
     assert.match(devicePane, /class="source-switch"/);
     assert.match(devicePane, /data-source-chip="clock" aria-pressed="true"/);
     assert.match(devicePane, /data-source-chip="image" aria-pressed="false"/);
@@ -664,7 +660,8 @@ test("GET /app.js 与 /style.css：状态胶囊短词、所在页赋值与胶囊
     assert.match(css.body, /\.state-badge\[data-state="elsewhere"\]\s*\{[^}]*var\(--warn\)/);
     assert.match(css.body, /\.state-badge\[data-state="offline"\]\s*\{[^}]*var\(--bad\)/);
     assert.match(css.body, /\.state-badge\[data-state="unknown"\]\s*\{[^}]*var\(--ink-soft\)/);
-    assert.doesNotMatch(css.body, /\.statusline \.state\s*\{/);
+    assert.match(css.body, /#result:empty\s*\{[^}]*display:\s*none/);
+    assert.doesNotMatch(css.body, /\.statusline/);
     // 胶囊规则写在 .state 之后，靠后者与更高特异性盖过 .state。
     // The badge rules sit after .state and override it by order plus higher specificity.
     assert.ok(css.body.indexOf(".state.state-badge") > css.body.indexOf(".state {"));
@@ -732,7 +729,7 @@ test("GET /style.css 按内容源的朝向给预览比例，横版在窄屏按�
     assert.match(css.body, /\.source-chip\[aria-pressed="false"\]/);
     assert.match(css.body, /\.source-chip:focus-visible/);
     assert.doesNotMatch(css.body, /\.source-switch-label/);
-    assert.doesNotMatch(css.body, /\.statusline \.source-switch/);
+    assert.doesNotMatch(css.body, /\.statusline/);
   });
 });
 test("GET / 带设备屏幕卡：画面 img、刷新按钮与三个 data-gear 档位", async () => {

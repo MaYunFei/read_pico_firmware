@@ -22,8 +22,8 @@
   var PASSWORD_KEY = "readpico:password";
   var BASIC_USER = "readpico";
 
-  // 右上角状态胶囊与状态条的轮询间隔：10 s 一次。
-  // The top-right state badge and the status line poll once every 10 s.
+  // 右上角状态胶囊与设备卡片的轮询间隔：10 s 一次。
+  // The top-right state badge and the device card poll once every 10 s.
   var POLL_INTERVAL_MS = 10000;
 
   // 内容源的中文名：内容源开关、提示语与设备卡那一行共用这一份，三处不会各写各的。
@@ -134,11 +134,11 @@
     if (outcome.status === "skipped") return String(outcome.reason);
     return String(outcome.status);
   }
-  // 降级文案：连续失败够多或太久没与设备确认同步时，状态条要说「已经多久没更新」与原因。
+  // 降级文案：连续失败够多或太久没与设备确认同步时，设备卡片的「上次推送」行要说「已经多久没更新」与原因。
   // 优先级高于 outcomeText：成功一次就会覆盖上一次的结果，只有这里能留下「好久没更新」。
-  // The degraded line: after enough failures in a row, or no confirmed sync for long, the strip says
-  // how long the device has gone without an update and why. It outranks outcomeText, which a single
-  // success would overwrite.
+  // The degraded line: after enough failures in a row, or no confirmed sync for long, the device
+  // card's last-push row says how long the device has gone without an update and why. It outranks
+  // outcomeText, which a single success would overwrite.
   function degradedText(device, now) {
     var health = (device && device.health) || {};
     var at = typeof health.lastInSyncAt === "number" ? health.lastInSyncAt : 0;

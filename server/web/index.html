@@ -1,14 +1,14 @@
 <!DOCTYPE html>
 <!--
   中文：网页壳。手机先行的单页：顶部四栏（时钟 / 照片 / 书库 / 设备），标题行右上角是设备状态胶囊，
-  下面一行常驻状态条只剩上次推送与操作结果。时钟栏只有服务端预览图。所有数据都从 /api 拿；
-  页面本身是静态的，没有秘密。
+  header 下只有一行操作结果；上次推送并入设备卡片的 facts。时钟栏只有服务端预览图。所有数据都
+  从 /api 拿；页面本身是静态的，没有秘密。
 
   English: The page shell. One mobile-first page: four top sections (Clock / Photo / Books /
-  Device), the device-state badge sits at the top right of the title row, and the always-on status
-  line below carries only the last push and the result of an action. The Clock section holds only
-  the server-rendered preview. Every datum comes from /api; the page itself is static and holds no
-  secrets.
+  Device), the device-state badge sits at the top right of the title row, and only a one-line action
+  result sits under the header; the last push joins the device card's facts. The Clock section holds
+  only the server-rendered preview. Every datum comes from /api; the page itself is static and
+  holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -33,10 +33,7 @@
         </nav>
       </header>
 
-      <div class="statusline">
-        <span class="status-item">上次推送 <b id="last-push">—</b></span>
-        <p class="result" id="result" role="status" aria-live="polite"></p>
-      </div>
+      <p class="result" id="result" role="status" aria-live="polite"></p>
 
       <div class="pane" data-pane="clock" role="tabpanel" data-active id="pane-clock">
         <div class="source-note-row">
@@ -133,6 +130,8 @@
             <dd id="push-source">—</dd>
             <dt>所在页</dt>
             <dd id="device-page">—</dd>
+            <dt>上次推送</dt>
+            <dd id="last-push">—</dd>
           </dl>
           <div class="source-switch" role="group" aria-label="显示内容">
             <button type="button" class="source-chip" data-source-chip="clock" aria-pressed="true">时钟看板</button>
