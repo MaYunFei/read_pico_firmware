@@ -22,10 +22,6 @@
   var PASSWORD_KEY = "readpico:password";
   var BASIC_USER = "readpico";
 
-  // 右上角状态胶囊与设备卡片的轮询间隔：10 s 一次。
-  // The top-right state badge and the device card poll once every 10 s.
-  var POLL_INTERVAL_MS = 10000;
-
   // 内容源的中文名：内容源开关、提示语与设备卡那一行共用这一份，三处不会各写各的。
   // The sources' Chinese names, shared by the content-source switch, the note and the device
   // card's row so the three of them cannot drift apart.
@@ -195,9 +191,9 @@
 
   /* ---- 三个区块 / The three panels ---- */
 
-  // `soft` 是轮询用的：失败时只把右上角状态胶囊改成离线，不清掉上一次读到的电量、帧数、所在页与推送时间。
-  // `soft` is the polling flavour: on failure only the top-right state badge turns offline; the
-  // last known power, frame count, page and push time are left alone.
+  // `soft` 是事件驱动刷新用的：失败时只把右上角状态胶囊改成离线，不清掉上一次读到的电量、帧数、所在页与推送时间。
+  // `soft` is the event-driven refresh flavour: on failure only the top-right state badge turns
+  // offline; the last known power, frame count, page and push time are left alone.
   async function loadDevice(options) {
     var soft = Boolean(options && options.soft);
     var device;
@@ -277,6 +273,7 @@
       if (error.message === "unauthorized") return;
       els.screenState.dataset.state = "offline";
       els.screenState.textContent = "读不到设备";
+      await loadDevice({ soft: true });
       return;
     }
     if (!response.ok) {
@@ -287,6 +284,7 @@
         els.screenState.dataset.state = "offline";
         els.screenState.textContent = "读不到设备";
       }
+      await loadDevice({ soft: true });
       return;
     }
     var blob = await response.blob();
@@ -303,6 +301,7 @@
     els.screenOrientation.textContent = response.headers.get("x-device-orientation") || "—";
     els.screenState.dataset.state = "online";
     els.screenState.textContent = "已取到";
+    await loadDevice({ soft: true });
   }
 
   // 远程切朝向：PUT {gear}；200 只表示设备受理，结果要用户自己点「刷新屏幕」看。
@@ -424,6 +423,7 @@
       if (error.message === "unauthorized") setResult("需要口令", "warn");
       else setResult("切换失败: " + error.message, "bad");
     }
+    await loadDevice({ soft: true });
   }
   // 预览框朝向按实际载入图片的宽高定：宽不小于高是横版，否则竖版。
   // The preview frame's orientation follows the loaded image's pixel size: landscape when width is
@@ -503,18 +503,24 @@
       var outcome = await response.json();
       if (outcome && outcome.status === "pushed") {
         setResult(outcomeText(outcome), "good");
-        await loadDevice();
       } else if (outcome && outcome.status === "skipped") {
         setResult(outcomeText(outcome), "warn");
       } else {
         setResult(outcomeText(outcome), "bad");
       }
     } catch (error) {
-      if (error.message === "unauthorized") setResult("需要口令", "warn");
-      else setResult("推送请求失败: " + error.message, "bad");
+      if (error.message === "unauthorized") {
+        setResult("需要口令", "warn");
+      } else {
+        setResult("推送请求失败: " + error.message, "bad");
+        els.state.dataset.state = "offline";
+        els.state.textContent = "离线";
+        if (els.devicePage) els.devicePage.textContent = "—";
+      }
     } finally {
       els.push.disabled = false;
     }
+    await loadDevice({ soft: true });
   }
 
   /* ---- 照片 / Photo ---- */
@@ -696,6 +702,7 @@
     } finally {
       els.photoUpload.disabled = !(els.photoFile.files && els.photoFile.files.length > 0);
     }
+    await loadDevice({ soft: true });
   }
 
   function onPhotoFileChange() {
@@ -810,6 +817,7 @@
     } finally {
       els.photoViewDelete.disabled = false;
     }
+    await loadDevice({ soft: true });
   }
 
   function removeDynamicSecondsOptions() {
@@ -885,6 +893,7 @@
     } finally {
       els.photoSettingsSave.disabled = false;
     }
+    await loadDevice({ soft: true });
   }
 
   /* ---- 书库 / Books ---- */
@@ -1097,33 +1106,13 @@
     return node;
   }
 
-  /* ---- 状态轮询 / Status polling ---- */
+  /* ---- 状态刷新 / Status refresh ---- */
 
-  var pollTimer = null;
-
-  function startPolling() {
-    if (pollTimer !== null) return;
-    pollTimer = setInterval(function () {
-      loadDevice({ soft: true });
-    }, POLL_INTERVAL_MS);
-  }
-
-  function stopPolling() {
-    if (pollTimer === null) return;
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
-
-  // 页面藏起来就停轮询，回到前台立刻补一次再续上：手机上不后台空转。
-  // A hidden page stops polling; coming back takes one sample at once and resumes, so a phone does
-  // not keep waking up in the background.
+  // 页面回到前台就补取一次设备状态；藏起来时什么都不做，手机上不后台空转。
+  // Coming back to the foreground takes one device-state sample; going hidden does nothing, so a
+  // phone does not keep waking up in the background.
   function onVisibilityChange() {
-    if (document.hidden) {
-      stopPolling();
-      return;
-    }
-    loadDevice({ soft: true });
-    startPolling();
+    if (!document.hidden) loadDevice({ soft: true });
   }
 
   function refreshAll() {
@@ -1149,9 +1138,9 @@
     return PANES.indexOf(name) >= 0 ? name : DEFAULT_PANE;
   }
 
-  // 只切显示与选中态，不动数据：各栏的数据还是 refreshAll() 一次取齐。
-  // Only visibility and the selected state change here, never the data: refreshAll() still fetches
-  // every section's data at once.
+  // 只切显示与选中态，不动数据；切到设备栏时补取一次设备状态。
+  // Only visibility and the selected state change here, never the data; switching to the device
+  // section takes one device-state refresh.
   function showPane(name) {
     PANES.forEach(function (key) {
       var pane = document.getElementById("pane-" + key);
@@ -1162,6 +1151,7 @@
         tab.tabIndex = key === name ? 0 : -1;
       }
     });
+    if (name === "device") loadDevice({ soft: true });
   }
 
   function paneTabs() {
@@ -1341,7 +1331,6 @@
 
     applyViewScale();
     refreshAll();
-    startPolling();
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

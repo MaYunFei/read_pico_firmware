@@ -4,15 +4,15 @@
  *
  * 中文：网页壳与预览图的路由测试。验七件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
  * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及网页壳接上了
- * 后端（三栏与设备栏预览在 HTML 里、10 s 轮询在脚本里、口令不落持久存储、已无看板编辑器）。
+ * 后端（三栏与设备栏预览在 HTML 里、状态按事件驱动刷新在脚本里、口令不落持久存储、已无看板编辑器）。
  * 全部走 `app.inject()`，不占端口、不连真机、不连网。
  *
  * English: Route tests for the page shell and the preview. Seven things are checked: static assets
  * skip the password check and escape the JSON content-type hook, the preview passes the password
  * check and answers with a real PNG, an out-of-range page reports `page`, `/api/health` does not
  * regress, and the page shell is wired to the backend (three panes and the Device pane's preview in
- * the HTML, the 10 s poll in the script, the password out of persistent storage, no dashboard editor
- * left). Everything goes through `app.inject()`: no port, no device, no network.
+ * the HTML, event-driven status refreshes in the script, the password out of persistent storage, no
+ * dashboard editor left). Everything goes through `app.inject()`: no port, no device, no network.
  */
 
 import assert from "node:assert/strict";
@@ -260,13 +260,51 @@ test("GET /app.js 不再碰 /api/dashboard，口令只在 sessionStorage，不�
   });
 });
 
-test("GET /app.js 每 10 s 轮询状态，并在 visibilitychange 时暂停与补一次", async () => {
+test("GET /app.js 状态改事件驱动刷新：无 setInterval，各事件后调 loadDevice", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    assert.match(response.body, /10000/);
-    assert.match(response.body, /visibilitychange/);
+    const js = response.body;
+    // 不再有定时轮询：没有 setInterval 与 10 s 间隔常量。
+    // No timer polling remains: neither setInterval nor the 10 s cadence constant.
+    assert.doesNotMatch(js, /setInterval/);
+    assert.doesNotMatch(js, /clearInterval/);
+    assert.doesNotMatch(js, /POLL_INTERVAL_MS/);
+    // 回到前台补取一次，藏起来什么都不做。
+    // Coming back to the foreground takes one sample; hidden does nothing.
+    assert.match(js, /visibilitychange/);
+    assert.match(js, /document\.hidden/);
+    const visBody = liftFunction(js, "onVisibilityChange");
+    assert.match(visBody, /!document\.hidden/);
+    assert.match(visBody, /loadDevice\(\{ soft: true \}\)/);
+    // 切到设备栏、推送、切源、上传、删除、保存轮播设置、刷新屏幕后各补一次状态。
+    // Each of these events follows with one status refresh.
+    const showPaneBody = liftFunction(js, "showPane");
+    assert.match(showPaneBody, /name === "device"/);
+    assert.match(showPaneBody, /loadDevice\(\{ soft: true \}\)/);
+    for (const name of [
+      "pushNow",
+      "switchSource",
+      "uploadFiles",
+      "deleteViewedPhoto",
+      "savePhotoSettings",
+      "loadDeviceScreen",
+    ]) {
+      assert.match(
+        liftFunction(js, name),
+        /loadDevice\(\{ soft: true \}\)/,
+        `${name}() 后缺 loadDevice({ soft: true }) / ${name}() lacks the status refresh`,
+      );
+    }
+    // 推送请求抛错时结果行报错同时把胶囊与所在页置离线。
+    // A thrown push request reports the failure and flips the badge and page row offline.
+    const pushBody = liftFunction(js, "pushNow");
+    assert.match(pushBody, /els\.state\.dataset\.state = "offline"/);
+    assert.match(pushBody, /els\.state\.textContent = "离线"/);
+    assert.match(pushBody, /els\.devicePage\.textContent = "—"/);
+    assert.match(pushBody, /\/api\/push/);
+    assert.match(pushBody, /method: "POST"/);
   });
 });
 
