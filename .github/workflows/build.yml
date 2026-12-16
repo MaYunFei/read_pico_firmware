@@ -31,3 +31,29 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           idf.py size
+
+  # 宿主测试不依赖 IDF 容器；zlib1g-dev 供 EPUB 解压替身的 -lz 链接。
+  # Host tests do not need the IDF container; zlib1g-dev provides -lz for the EPUB unzip stand-in.
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: zlib
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - name: host tests
+        run: ./tools/run_all_host_tests.sh
+
+  # 推送服务要求 Node >= 22；npm test 的 pretest 会先跑 npm run build。
+  # The push server requires Node >= 22; npm test's pretest runs npm run build first.
+  server-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
