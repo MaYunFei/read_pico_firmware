@@ -8,6 +8,9 @@
  * Variable TTF: sector I/O from the card; glyf/gvar map into PSRAM when
  * they fit. Glyphs are cached by codepoint, size and weight. The built-in
  * font is a ChillDuanSans subset.
+ *
+ * 区块（横幅在文件内）：调参 → SD 分块 IO → 字节序与文件读 → 字体目录与打开 → SFNT 表与字形引用 → gvar 变体 → 工作字体 → 字形缓存 → 度量与缓存控制 → 字体加载与切换 → 行度量与宽度 → 绘制。
+ * Sections (banners inline): Tunables → SD block I/O → Endian and file I/O → Font catalog and open → SFNT tables and glyph refs → gvar variation → Working font → Glyph cache → Metrics and cache control → Font load and switch → Line metrics and width → Draw.
  */
 
 #include "ttf_font.h"
@@ -517,6 +520,7 @@ static bool try_map_table(
     return true;
 }
 
+/* ---- 字体目录与打开 / Font catalog and open ---- */
 static const char* font_basename(const char* path) {
     const char* slash = strrchr(path, '/');
     return slash != NULL ? slash + 1 : path;
@@ -645,6 +649,7 @@ const char* ttf_font_display_name(void) {
     return name;
 }
 
+/* ---- SFNT 表与字形引用 / SFNT tables and glyph refs ---- */
 static bool find_sfnt_table(
     const uint8_t* header, size_t header_len, const char* tag,
     uint32_t* offset, uint32_t* length
@@ -1413,6 +1418,7 @@ static bool load_variation(const uint8_t* header, size_t header_len) {
     return true;
 }
 
+/* ---- 工作字体 / Working font ---- */
 // 把当前字形及其复合引用从 SD 填进工作字体的 glyf 窗口，并改写 loca。
 static bool pack_glyph_tree(int root_gid) {
     if (root_gid == packed_root && current_weight == packed_weight) {
@@ -1818,6 +1824,7 @@ static int measure_width(int pixel_height, const char* text) {
     return width;
 }
 
+/* ---- 度量与缓存控制 / Metrics and cache control ---- */
 bool ttf_font_ready(void) {
     return font_ready;
 }
@@ -1880,6 +1887,7 @@ void ttf_bench_end(ttf_bench_stats_t* out) {
     if (out != NULL) *out = bench;
 }
 
+/* ---- 字体加载与切换 / Font load and switch ---- */
 static void abandon_font_source(void) {
     if (font_fd >= 0) {
         close(font_fd);
@@ -2059,6 +2067,7 @@ esp_err_t ttf_font_init(void) {
     return err;
 }
 
+/* ---- 行度量与宽度 / Line metrics and width ---- */
 void ttf_measure_line(int size, const char* text, int* above, int* below) {
     ttf_measure_line_px(size_to_px(size), text, above, below);
 }

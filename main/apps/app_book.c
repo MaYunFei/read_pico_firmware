@@ -5,6 +5,9 @@
  * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
  * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
  *
+ * 区块（横幅在文件内）：页面状态与常量 → 几何与绘制辅助 → 文本与页信息 → 进度暂存与重试 → 管理详情 → 绘制与预渲染 → 文件与进度 → 书架数据 → 输入与生命周期 → 回调表。
+ * Sections (banners inline): Page state and constants → Geometry and drawing helpers → Text and page info → Pending progress and retry → Management details → Drawing and preparation → Files and progress → Shelf data → Input and lifecycle → Callback table.
+ *
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具条保留强刷，长按中键或把手打开演示菜单。屏幕翻页在抬起提交，不画按下态。
  * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
  * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
@@ -62,6 +65,7 @@
 #include "ui_gesture.h"
 #include "ui_menu.h"
 
+/* ---- 页面状态与常量 / Page state and constants ---- */
 #define BOOK_ROWS 7
 #define BOOK_TOC_ROWS 10
 #define BOOK_PX_MIN 36
@@ -155,6 +159,7 @@ static void free_book(void);
 static void save_progress(void);
 static void invalidate_prep(void);
 static void sort_shelf(app_ctx_t* ctx);
+/* ---- 几何与绘制辅助 / Geometry and drawing helpers ---- */
 static void draw_control(uint8_t* fb, EpdRect rect, const char* label, int id) {
     if (id == 112 && s_query[0]) {
         ui_fill_round_rect(fb, rect, UI_BTN_RADIUS, UI_GRAY_BLACK);
@@ -192,6 +197,7 @@ static int leaves(void) {
     return count ? 1 + (count - 1) / rows : 1;
 }
 
+/* ---- 文本与页信息 / Text and page info ---- */
 // 截断必须停在UTF8字符边界。/ Truncation must stop at a UTF8 character boundary.
 static void copy_text(char* dst, size_t cap, const char* src) {
     if (!cap) return;
@@ -222,6 +228,7 @@ static unsigned percent(size_t page) {
                                        book_layout_page_start_offset(page), s_text_len);
     return (unsigned)((uint64_t)off * 100 / total);
 }
+/* ---- 进度暂存与重试 / Pending progress and retry ---- */
 static pending_progress_t* pending_find(const char* path) {
     for (pending_progress_t* p = s_pending; p; p = p->next) if (!strcmp(p->path, path)) return p;
     return NULL;
@@ -1693,6 +1700,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 }
 static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
 
+/* ---- 回调表 / Callback table ---- */
 const app_desc_t app_book = {
     .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
     .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,

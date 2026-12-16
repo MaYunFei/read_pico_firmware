@@ -5,6 +5,9 @@
  * CW32 PMU 主机：64 字节带 CRC 的帧、序号恢复、超时后复位 I2C。
  *
  * CW32 PMU host: 64-byte CRC frames, sequence recovery, I2C reset on timeout.
+ *
+ * 区块（横幅在文件内）：帧收发 → I2C 传输 → 帧解析 → 序列恢复与请求 → 命令接口 → 电源控制 → 状态快照与挂钟 → 初始化与状态 → 枚举名称。
+ * Sections (banners inline): Frame I/O → I2C transport → Frame parsing → Sequence recovery and requests → Command API → Power control → Status snapshot and wall clock → Init and status → Name tables.
  */
 
 #include "read_pico_pmu.h"
@@ -68,6 +71,7 @@ static bool crc_ok(const uint8_t* data, size_t cover, uint16_t expect) {
 }
 
 // I2C 超时后复位总线，避免 SCL 被钳死。/ Reset the bus after I2C timeout so SCL is not held.
+/* ---- I2C 传输 / I2C transport ---- */
 static void pmu_bus_recover(esp_err_t err) {
     if (err != ESP_ERR_TIMEOUT) return;
     if (s_bus != NULL) {
@@ -102,6 +106,7 @@ static esp_err_t pmu_write_reg(uint8_t reg, const uint8_t* data, size_t len) {
     return err;
 }
 
+/* ---- 帧解析 / Frame parsing ---- */
 static bool parse_identity(const uint8_t* raw) {
     if (raw[0] != 'P' || raw[1] != 'M' || raw[2] != 'U' ||
         !crc_ok(raw, 30, rd16(&raw[30]))) {
@@ -206,6 +211,7 @@ static void parse_config(const uint8_t* p) {
 
 // USB 只复位 ESP 时 boot_id 不变，本地 seq 从 last_command_sequence+1 起。
 // A USB reset of the ESP keeps boot_id; resume seq from last_command_sequence+1.
+/* ---- 序列恢复与请求 / Sequence recovery and requests ---- */
 static void recover_seq(void) {
     uint8_t ident[PMU_IDENTITY_SIZE];
     uint8_t status[PMU_STATUS_SIZE];
@@ -268,6 +274,7 @@ static esp_err_t read_response_for(uint16_t seq, pmu_frame_t* resp) {
 
 // 发一帧命令。序号冲突或过期会话就恢复序号再试。
 // Send one command. Recover seq and retry on conflict or a stale session.
+/* ---- 命令接口 / Command API ---- */
 esp_err_t read_pico_pmu_cmd(uint16_t code, const uint8_t* payload, uint8_t plen) {
     if (s_dev == NULL) return ESP_ERR_INVALID_STATE;
 
@@ -427,6 +434,7 @@ bool read_pico_pmu_take_key_wakeup(void) {
 
 // 命令 OK/ACCEPTED 只表示受理，以 STATUS power_state 为准。
 // OK/ACCEPTED means accepted; the real state is STATUS power_state.
+/* ---- 电源控制 / Power control ---- */
 static esp_err_t wait_power_state(uint8_t want, int timeout_ms) {
     int steps = timeout_ms / 20;
     if (steps < 1) steps = 1;
@@ -575,6 +583,7 @@ esp_err_t read_pico_pmu_action(uint8_t action, uint16_t delay_ms, uint16_t reaso
 
 // full：身份/状态/诊断/配置/时间/闹钟。否则只刷状态、快照电池和事件计数。
 // full: identity, status, diag, config, time, alarm. Else status, quick battery, event count.
+/* ---- 状态快照与挂钟 / Status snapshot and wall clock ---- */
 static esp_err_t refresh_core(bool full) {
     if (s_dev == NULL) return ESP_ERR_INVALID_STATE;
 
@@ -726,6 +735,7 @@ esp_err_t pmu_wall_clock_set(uint32_t unix_sec) {
     return ESP_OK;
 }
 
+/* ---- 初始化与状态 / Init and status ---- */
 esp_err_t read_pico_pmu_init(i2c_master_bus_handle_t bus_handle, const read_pico_pmu_config_t* config) {
     memset(&s_snap, 0, sizeof(s_snap));
     s_led_sent = -1;
@@ -825,6 +835,7 @@ const pmu_snapshot_t* read_pico_pmu_get(void) {
     return &s_snap;
 }
 
+/* ---- 枚举名称 / Name tables ---- */
 const char* pmu_power_name(uint8_t state) {
     switch (state) {
         case PMU_PWR_OFF: return "OFF";
