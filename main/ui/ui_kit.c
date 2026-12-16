@@ -6,6 +6,9 @@
  *
  * Implementation of the ui_kit drawing primitives. Layout constants live
  * in the header.
+ *
+ * 区块（横幅在文件内）：矩形工具 → 文字与位图 → 圆角矩形 → 网格与命中 → 页头与条目 → Code 39 条码 → Code 128 条码 → Data Matrix 码 → 清屏与旋转 → 无字体验视页 → 整屏位图与样张。
+ * Sections (banners inline): Rect utilities → Text and bitmaps → Rounded rects → Grids and hits → Header and rows → Code 39 barcode → Code 128 barcode → Data Matrix code → Clearing and rotation → No-font fallback page → Full image and samples.
  */
 
 #include "ui_kit.h"
@@ -15,6 +18,7 @@
 #include "datamatrix.h"
 #include "ttf_font.h"
 
+/* ---- 矩形工具 / Rect utilities ---- */
 #define UI_SEL_INSET 4
 #define UI_SEL_RING 3
 
@@ -48,6 +52,7 @@ void ui_draw_pressed_round_rect(uint8_t* framebuffer, EpdRect rect, int radius) 
     ui_draw_selected_round_rect(framebuffer, rect, radius);
 }
 
+/* ---- 文字与位图 / Text and bitmaps ---- */
 void ui_text(
     uint8_t* framebuffer, int x, int y_top, int px, const char* text,
     enum EpdFontFlags align, bool inverted
@@ -98,6 +103,7 @@ void ui_blit_bmp(
     }
 }
 
+/* ---- 圆角矩形 / Rounded rects ---- */
 static int clamp_radius(EpdRect rect, int radius) {
     if (radius > rect.width / 2) radius = rect.width / 2;
     if (radius > rect.height / 2) radius = rect.height / 2;
@@ -244,6 +250,7 @@ void ui_fill_round_rect(
     );
 }
 
+/* ---- 网格与命中 / Grids and hits ---- */
 bool ui_rect_hit(EpdRect rect, uint16_t x, uint16_t y) {
     return (int)x >= rect.x && (int)x < rect.x + rect.width
         && (int)y >= rect.y && (int)y < rect.y + rect.height;
@@ -322,6 +329,7 @@ void ui_hairline(uint8_t* framebuffer, int y, int x, int w, uint8_t color) {
     );
 }
 
+/* ---- 页头与条目 / Header and rows ---- */
 static void header_ink_span(int y_top, int px, const char* text, int* top, int* bot) {
     int above = 0;
     int below = 0;
@@ -528,6 +536,7 @@ void ui_draw_chip(
     );
 }
 
+/* ---- Code 39 条码 / Code 39 barcode ---- */
 // Code 39 条码。/ Code 39 barcode.
 #define C39_MAX 32
 #define C39_MIN_NARROW 2
@@ -695,6 +704,7 @@ void ui_draw_barcode(uint8_t* framebuffer, EpdRect rect, const char* text) {
     }
 }
 
+/* ---- Code 128 条码 / Code 128 barcode ---- */
 // Code 128 Auto 自动切换码集。/ Code 128 Auto.
 static const uint16_t k_c128[] = {
     0x6CC, 0x66C, 0x666, 0x498, 0x48C, 0x44C, 0x4C8, 0x4C4, 0x464, 0x648,
@@ -929,6 +939,7 @@ void ui_draw_code128(uint8_t* framebuffer, EpdRect rect, const char* text) {
     }
 }
 
+/* ---- Data Matrix 码 / Data Matrix code ---- */
 #define DM_QUIET 2
 #define DM_MIN_MOD 2
 // 297 PPI 上 1 px ≈ 3.4 mil。4.7 mil 枪要 ≥2 px；1 px 低于解析能力。
@@ -1005,6 +1016,7 @@ void ui_draw_datamatrix(uint8_t* framebuffer, EpdRect rect, const char* text) {
     }
 }
 
+/* ---- 清屏与旋转 / Clearing and rotation ---- */
 void ui_clear_page(uint8_t* framebuffer) {
     memset(framebuffer, 0xFF, (size_t)epd_width() * epd_height() / 2);
 }
@@ -1073,6 +1085,7 @@ void ui_clear_rect_fast(uint8_t* framebuffer, EpdRect rect) {
     }
 }
 
+/* ---- 无字体验视页 / No-font fallback page ---- */
 #define UI_NO_FONT_CARD_H 140
 #define UI_NO_FONT_CARD_GAP 16
 
@@ -1130,6 +1143,7 @@ int ui_no_font_hit_test(uint16_t x, uint16_t y) {
     return UI_NO_FONT_HIT_NONE;
 }
 
+/* ---- 整屏位图与样张 / Full image and samples ---- */
 // 开机图 / 锁屏图：整屏 4bpp 位图，尺寸必须和 framebuffer 一致。
 // Boot / lock image: full-screen 4bpp bitmap; size must match the framebuffer.
 void ui_draw_full_image(uint8_t* framebuffer, const uint8_t* image) {

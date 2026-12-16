@@ -9,6 +9,9 @@
  * Test on the lab page. Both share draw and chip state; app_desc_t.user
  * selects the view subset.
  *
+ * 区块（横幅在文件内）：标题与编号常量 → 页面状态 → 几何布局 → 控件与标签 → 读数页绘制 → 子页绘制 → 页面组装 → 命中测试 → 刷新区与芯片控制 → 视图与事件处理 → 页面生命周期 → 回调表。
+ * Sections (banners inline): Titles and IDs → Page state → Geometry layout → Controls and labels → Live page drawing → Sub-page drawing → Page assembly → Hit testing → Refresh area and chip control → View and event handling → Page lifecycle → Callback table.
+ *
  * 冻结：默认不跟手，点启用监听才 DU；敲击提到 200Hz；FIFO 默认存满即停；
  * 自测/噪声前旁路 FIFO；KEY3 走主循环菜单把手。
  * Frozen: no live tracking by default; Start Listen starts DU; tap uses 200Hz;
@@ -34,6 +37,7 @@
 #include "ui_kit.h"
 #include "ui_menu.h"
 
+/* ---- 标题与编号常量 / Titles and IDs ---- */
 #define TAG "app_axis"
 
 #define AXIS_TITLE "加速度计 Accel"
@@ -99,6 +103,7 @@
 #define UI_AXIS_HIT_DIAG_DUMP 72
 #define UI_AXIS_HIT_DIAG_RESET 73
 
+/* ---- 页面状态 / Page state ---- */
 typedef struct {
     int view;
     sc7a20h_sample_t sample;
@@ -194,6 +199,7 @@ static axis_tier_t s_lab_tier = {
     .count = (int)(sizeof(k_lab_views) / sizeof(k_lab_views[0])),
 };
 
+/* ---- 几何布局 / Geometry layout ---- */
 #define UI_SENSOR_RANGE_MG 2000
 #define UI_SENSOR_BAR_H 40
 #define UI_SENSOR_STRIDE 148
@@ -245,6 +251,7 @@ static EpdRect axis_ori_chip(int i, int y0) {
     };
 }
 
+/* ---- 控件与标签 / Controls and labels ---- */
 // 中英并列比单行中文长，按钮用略小一档，避免窄格裁字。/ Bilingual labels are longer than Chinese-only; use a smaller button size so narrow cells do not clip.
 static void axis_draw_btn(uint8_t* framebuffer, EpdRect rect, const char* label, bool on) {
     ui_draw_choice_round_rect(framebuffer, rect, UI_BTN_RADIUS, on);
@@ -381,6 +388,7 @@ static const char* ui_axis_int_route_name(uint8_t mask) {
     return "未连接 None";
 }
 
+/* ---- 读数页绘制 / Live page drawing ---- */
 static void draw_axis_live(uint8_t* framebuffer, const ui_axis_state_t* st) {
     char a[24];
     char p[24];
@@ -421,6 +429,7 @@ static void draw_axis_live(uint8_t* framebuffer, const ui_axis_state_t* st) {
     );
 }
 
+/* ---- 子页绘制 / Sub-page drawing ---- */
 static const char* axis_osr_name(uint8_t osr) {
     static const char* const names[] = {
         "关闭 Off", "2 次 2×", "4 次 4×", "8 次 8×", "16 次 16×", "32 次 32×",
@@ -769,6 +778,7 @@ static void draw_axis_diag(uint8_t* framebuffer, const ui_axis_state_t* st) {
     }
 }
 
+/* ---- 页面组装 / Page assembly ---- */
 static void draw_axis_page(
     uint8_t* framebuffer, const ui_axis_state_t* state, const char* title,
     const int* views, int count
@@ -808,6 +818,7 @@ static void draw_axis_page(
     ui_draw_menu_handle(framebuffer, false);
 }
 
+/* ---- 命中测试 / Hit testing ---- */
 typedef struct {
     int cols;
     int rows;
@@ -909,6 +920,7 @@ static int axis_hit_test(
     return UI_AXIS_HIT_NONE;
 }
 
+/* ---- 刷新区与芯片控制 / Refresh area and chip control ---- */
 static EpdRect axis_refresh_area(void) {
     return axis_geom().refresh;
 }
@@ -1036,6 +1048,7 @@ static bool axis_fifo_wait(int need) {
     return axis_fifo_level(&s_axis_ui.fifo_st) >= 2;
 }
 
+/* ---- 视图与事件处理 / View and event handling ---- */
 static void axis_select_view(int view) {
     s_axis_ui.view = view;
     s_axis_ui.last_msg[0] = '\0';
@@ -1300,6 +1313,7 @@ static void axis_handle_hit(int hit) {
     }
 }
 
+/* ---- 页面生命周期 / Page lifecycle ---- */
 static bool view_in_tier(const axis_tier_t* tier, int view) {
     for (int i = 0; i < tier->count; i++) {
         if (tier->views[i] == view) return true;
@@ -1466,6 +1480,7 @@ static app_redraw_t tick_tier(app_ctx_t* ctx, const axis_tier_t* tier) {
     return APP_REDRAW_DONE;
 }
 
+/* ---- 回调表 / Callback table ---- */
 static void demo_enter(app_ctx_t* ctx) { enter_tier(ctx, &s_demo_tier); }
 static void demo_render(app_ctx_t* ctx, uint8_t* fb) { render_tier(ctx, fb, &s_demo_tier); }
 static app_redraw_t demo_touch(app_ctx_t* ctx, const cst836u_touch_t* t) {
