@@ -372,6 +372,15 @@ test("GET / 带照片上传块：多选、拖拽区、大图查看与轮播设�
     assert.match(html, /id="photo-viewer"[^>]*hidden/);
     assert.match(html, /id="photo-order"/);
     assert.match(html, /id="photo-slideshow-seconds"/);
+    // 照片适配与自动旋转竖图：选项与文案都在。
+    // Photo fit and auto-rotate portrait: options and copy are present.
+    assert.match(html, /id="photo-fit"/);
+    assert.match(html, /<option value="cover">铺满裁切<\/option>/);
+    assert.match(html, /<option value="contain">完整留白<\/option>/);
+    assert.match(html, /id="photo-rotate-portrait"/);
+    assert.match(html, /自动旋转竖图/);
+    assert.match(html, /<option value="off">关<\/option>/);
+    assert.match(html, /<option value="on">/);
     assert.match(html, /id="photo-view-delete"/);
     // 大图操作合并为「立即显示照片」（切源并推送），旧的立即推送按钮已删。
     // The viewer action is now "show the photo right now" (switch source and push); the old push
@@ -409,6 +418,20 @@ test("GET /app.js 上传走 /api/image，设内容源走 /api/config，列表走
     assert.match(js, /DELETE/);
     assert.match(js, /slideshowSeconds/);
     assert.match(js, /order/);
+    // 轮播设置读写 photoFit 与 rotatePortrait，并一起 PUT /api/config。
+    // The slideshow settings read and write photoFit and rotatePortrait, and PUT /api/config.
+    assert.match(js, /photo-fit/);
+    assert.match(js, /photo-rotate-portrait/);
+    assert.match(js, /photoFit/);
+    assert.match(js, /rotatePortrait/);
+    const loadPhotoBody = liftFunction(js, "loadPhotoSettings");
+    assert.match(loadPhotoBody, /push\.photoFit === "contain" \? "contain" : "cover"/);
+    assert.match(loadPhotoBody, /push\.rotatePortrait === true \? "on" : "off"/);
+    const savePhotoBody = liftFunction(js, "savePhotoSettings");
+    assert.match(savePhotoBody, /photoFit:/);
+    assert.match(savePhotoBody, /rotatePortrait:/);
+    assert.match(savePhotoBody, /method: "PUT"/);
+    assert.match(savePhotoBody, /\/api\/config/);
     assert.match(js, /URL\.revokeObjectURL/);
     // 不再有只列前 5 张的限制。
     // The five-row listing cap is gone.

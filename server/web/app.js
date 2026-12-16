@@ -798,6 +798,10 @@
       var seconds = typeof push.slideshowSeconds === "number" ? push.slideshowSeconds : 300;
       removeDynamicSecondsOptions();
       els.photoSlideshowSeconds.value = ensureSecondsOption(seconds);
+      // 照片适配：只认 contain，其余（缺省、未知值）归 cover。
+      // Photo fit: only contain counts; anything else (missing or unknown) maps to cover.
+      els.photoFit.value = push.photoFit === "contain" ? "contain" : "cover";
+      els.photoRotatePortrait.value = push.rotatePortrait === true ? "on" : "off";
     } catch (error) {
       if (error.message === "unauthorized") return;
     }
@@ -813,6 +817,8 @@
       var push = Object.assign({}, config.push, {
         order: els.photoOrder.value,
         slideshowSeconds: Number(els.photoSlideshowSeconds.value),
+        photoFit: els.photoFit.value === "contain" ? "contain" : "cover",
+        rotatePortrait: els.photoRotatePortrait.value === "on",
       });
       var response = await api("/api/config", {
         method: "PUT",
@@ -1147,6 +1153,8 @@
     els.photoSlideshow = document.getElementById("photo-slideshow");
     els.photoOrder = document.getElementById("photo-order");
     els.photoSlideshowSeconds = document.getElementById("photo-slideshow-seconds");
+    els.photoFit = document.getElementById("photo-fit");
+    els.photoRotatePortrait = document.getElementById("photo-rotate-portrait");
     els.photoSettingsSave = document.getElementById("photo-settings-save");
     els.photoSettingsResult = document.getElementById("photo-settings-result");
     els.photoList = document.getElementById("photo-list");
