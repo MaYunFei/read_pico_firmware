@@ -1,14 +1,14 @@
 <!DOCTYPE html>
 <!--
-  中文：网页壳。手机先行的单页：顶部四栏（时钟 / 照片 / 书库 / 设备），标题行右上角是设备状态胶囊，
-  header 下只有一行操作结果；上次推送并入设备卡片的 facts。时钟栏只有服务端预览图。所有数据都
-  从 /api 拿；页面本身是静态的，没有秘密。
+  中文：网页壳。手机先行的单页：顶部三栏（照片 / 书库 / 设备），默认展开设备栏；标题行右上角是设备状态胶囊，
+  header 下只有一行操作结果；上次推送并入设备卡片的 facts。设备栏里有服务端预览图，刷新按钮在预览卡片底部。
+  所有数据都从 /api 拿；页面本身是静态的，没有秘密。
 
-  English: The page shell. One mobile-first page: four top sections (Clock / Photo / Books /
-  Device), the device-state badge sits at the top right of the title row, and only a one-line action
-  result sits under the header; the last push joins the device card's facts. The Clock section holds
-  only the server-rendered preview. Every datum comes from /api; the page itself is static and
-  holds no secrets.
+  English: The page shell. One mobile-first page: three top sections (Photo / Books / Device),
+  with the Device section open by default; the device-state badge sits at the top right of the title
+  row, and only a one-line action result sits under the header; the last push joins the device card's
+  facts. The Device section holds the server-rendered preview, with the refresh button at the bottom
+  of the preview card. Every datum comes from /api; the page itself is static and holds no secrets.
 -->
 <html lang="zh-CN">
   <head>
@@ -26,28 +26,13 @@
           <p class="state state-badge" id="device-state" data-state="unknown">读取中</p>
         </div>
         <nav class="tabs" role="tablist" aria-label="功能">
-          <button type="button" class="tab" role="tab" data-pane="clock" aria-selected="true" aria-controls="pane-clock">时钟</button>
           <button type="button" class="tab" role="tab" data-pane="photo" aria-selected="false" aria-controls="pane-photo">照片</button>
           <button type="button" class="tab" role="tab" data-pane="books" aria-selected="false" aria-controls="pane-books">书库</button>
-          <button type="button" class="tab" role="tab" data-pane="device" aria-selected="false" aria-controls="pane-device">设备</button>
+          <button type="button" class="tab" role="tab" data-pane="device" aria-selected="true" aria-controls="pane-device">设备</button>
         </nav>
       </header>
 
       <p class="result" id="result" role="status" aria-live="polite"></p>
-
-      <div class="pane" data-pane="clock" role="tabpanel" data-active id="pane-clock">
-        <div class="source-note-row">
-          <span class="source-note" id="source-note"></span>
-        </div>
-
-        <section class="card card-preview" aria-labelledby="preview-heading">
-          <h2 id="preview-heading">预览</h2>
-          <div class="preview-frame">
-            <img id="preview" class="preview" data-orientation="landscape" alt="服务端渲染的时钟看板预览" />
-          </div>
-          <p class="preview-note" id="preview-note" hidden>预览暂时取不到</p>
-        </section>
-      </div>
 
       <div class="pane" data-pane="photo" role="tabpanel" id="pane-photo">
         <section class="card card-photo" aria-labelledby="photo-heading">
@@ -117,7 +102,7 @@
         </section>
       </div>
 
-      <div class="pane" data-pane="device" role="tabpanel" id="pane-device">
+      <div class="pane" data-pane="device" role="tabpanel" data-active id="pane-device">
         <section class="card card-status" aria-labelledby="status-heading">
           <h2 id="status-heading">设备</h2>
           <p class="hint" id="device-hint" hidden>设备是否在画布页？是否同一网络？</p>
@@ -140,6 +125,20 @@
           <p class="hint">切换后立即推到设备；时钟看板与照片轮播互斥。</p>
           <div class="buttons">
             <button type="button" id="push">立即推送</button>
+          </div>
+        </section>
+
+        <div class="source-note-row">
+          <span class="source-note" id="source-note"></span>
+        </div>
+
+        <section class="card card-preview" aria-labelledby="preview-heading">
+          <h2 id="preview-heading">预览</h2>
+          <div class="preview-frame">
+            <img id="preview" class="preview" data-orientation="landscape" alt="服务端渲染的时钟看板预览" />
+          </div>
+          <p class="preview-note" id="preview-note" hidden>预览暂时取不到</p>
+          <div class="buttons">
             <button type="button" id="refresh" class="secondary">刷新预览</button>
           </div>
         </section>

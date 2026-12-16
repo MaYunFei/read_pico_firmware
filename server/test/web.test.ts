@@ -4,13 +4,13 @@
  *
  * 中文：网页壳与预览图的路由测试。验七件事：静态资源免鉴权且不被 JSON 内容类型钩子污染、
  * 预览图要过口令且回的是真 PNG、页码越界报 `page`、`/api/health` 不回归，以及网页壳接上了
- * 后端（四栏与时钟栏预览在 HTML 里、10 s 轮询在脚本里、口令不落持久存储、已无看板编辑器）。
+ * 后端（三栏与设备栏预览在 HTML 里、10 s 轮询在脚本里、口令不落持久存储、已无看板编辑器）。
  * 全部走 `app.inject()`，不占端口、不连真机、不连网。
  *
  * English: Route tests for the page shell and the preview. Seven things are checked: static assets
  * skip the password check and escape the JSON content-type hook, the preview passes the password
  * check and answers with a real PNG, an out-of-range page reports `page`, `/api/health` does not
- * regress, and the page shell is wired to the backend (four panes and the clock pane's preview in
+ * regress, and the page shell is wired to the backend (three panes and the Device pane's preview in
  * the HTML, the 10 s poll in the script, the password out of persistent storage, no dashboard editor
  * left). Everything goes through `app.inject()`: no port, no device, no network.
  */
@@ -441,22 +441,32 @@ test("GET /style.css 带照片卡的样式，且栏切换靠 pane 的 active 态
   });
 });
 
-/* ---- 顶部四栏 / The four top sections ---- */
+/* ---- 顶部三栏 / The three top sections ---- */
 
-test("GET / 分成四栏：四个 pane 与一个立即推送按钮", async () => {
+test("GET / 分成三栏：三个 pane、默认设备栏与一个立即推送按钮", async () => {
   await withApp(async (app) => {
     const response = await app.inject({ method: "GET", url: "/", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(response.statusCode, 200);
-    // 四栏各一个 pane，第一个（时钟）默认展开。
-    // One pane per section, the first one (clock) open by default.
-    assert.match(response.body, /data-pane="clock"/);
+    // 三栏各一个 pane，设备栏默认展开；时钟栏已去掉。
+    // One pane per section with the Device pane open by default; the Clock pane is gone.
     assert.match(response.body, /data-pane="photo"/);
     assert.match(response.body, /data-pane="books"/);
     assert.match(response.body, /data-pane="device"/);
-    assert.match(response.body, /data-pane="clock"[^>]*data-active/);
+    assert.doesNotMatch(response.body, /data-pane="clock"/);
+    assert.doesNotMatch(response.body, /id="pane-clock"/);
+    assert.match(response.body, /data-pane="device"[^>]*data-active/);
+    assert.match(response.body, /data-pane="device"[^>]*aria-selected="true"/);
     assert.doesNotMatch(response.body, /data-pane="dashboard"/);
     assert.match(response.body, /id="push"/);
+
+    const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
+
+    assert.equal(js.statusCode, 200);
+    // 脚本里的栏表只剩三栏，默认回设备栏。
+    // The script's pane list has three sections only, with the Device pane as the fallback.
+    assert.match(js.body, /var PANES = \["photo", "books", "device"\];/);
+    assert.match(js.body, /var DEFAULT_PANE = "device";/);
   });
 });
 
@@ -554,8 +564,8 @@ test("GET /style.css 里 [hidden] 压过布局类；GET /app.js 带 tab 方向�
     const js = await app.inject({ method: "GET", url: "/app.js", remoteAddress: REMOTE_ADDRESS });
 
     assert.equal(js.statusCode, 200);
-    // 方向键在四栏之间移动，roving tabindex 让 Tab 键只停在选中的那一栏。
-    // The arrow keys move across the four sections, and the roving tabindex leaves only the
+    // 方向键在三栏之间移动，roving tabindex 让 Tab 键只停在选中的那一栏。
+    // The arrow keys move across the three sections, and the roving tabindex leaves only the
     // selected section in the Tab order.
     assert.match(js.body, /ArrowRight/);
     assert.match(js.body, /tabIndex/);
@@ -625,11 +635,29 @@ test("GET / 设备卡片里的内容源开关：两态 chip、提示行与带方
     assert.match(devicePane, /id="push-source"[\s\S]*class="source-switch"[\s\S]*id="refresh"/);
     assert.match(
       devicePane,
-      /<div class="buttons">\s*<button type="button" id="push">立即推送<\/button>\s*<button type="button" id="refresh" class="secondary">刷新预览<\/button>\s*<\/div>/,
+      /<div class="buttons">\s*<button type="button" id="push">立即推送<\/button>\s*<\/div>/,
+    );
+    // 设备卡片按钮行不再含预览刷新，刷新按钮移进预览卡底部。
+    // The device card's button row no longer holds the preview refresh; it moved to the preview card.
+    const statusCard = devicePane.slice(0, devicePane.indexOf("</section>"));
+    assert.match(statusCard, /id="push"/);
+    assert.doesNotMatch(statusCard, /id="refresh"/);
+    // 内容源说明与预览卡都在设备栏里，且排在设备卡片之后、设备屏幕卡之前。
+    // The source note and preview card both live in the Device pane, after the device card and before
+    // the device-screen card.
+    assert.match(devicePane, /id="source-note"/);
+    assert.match(devicePane, /id="preview"/);
+    assert.match(devicePane, /id="preview-note"/);
+    const previewCard = devicePane.slice(devicePane.indexOf("card-preview"));
+    const previewCardHtml = previewCard.slice(0, previewCard.indexOf("</section>"));
+    assert.match(previewCardHtml, /id="refresh"/);
+    assert.ok(devicePane.indexOf("card-status") < devicePane.indexOf("source-note-row"));
+    assert.ok(devicePane.indexOf("source-note-row") < devicePane.indexOf("card-preview"));
+    assert.ok(
+      devicePane.indexOf("card-preview") < devicePane.indexOf('aria-labelledby="screen-heading"'),
     );
     assert.doesNotMatch(html, /data-source="clock"/);
     assert.doesNotMatch(html, /data-source="dashboard"/);
-    assert.match(html, /id="source-note"/);
     // 预览自带初始方向（时钟是横版），脚本随后按源改写。
     // The preview starts out with an orientation (landscape for the clock) the script then rewrites per
     // source.

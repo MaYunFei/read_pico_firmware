@@ -1083,13 +1083,13 @@
     loadBooks();
   }
 
-  /* ---- 顶部四栏 / The four top sections ---- */
+  /* ---- 顶部三栏 / The three top sections ---- */
 
-  var PANES = ["clock", "photo", "books", "device"];
-  var DEFAULT_PANE = "clock";
+  var PANES = ["photo", "books", "device"];
+  var DEFAULT_PANE = "device";
 
-  // 地址栏 # 里的栏名，认不出就回时钟：刷新后与分享出去的链接都停在同一栏。
-  // The section name in the URL hash, falling back to the clock: a reload or a shared link
+  // 地址栏 # 里的栏名，认不出就回设备：刷新后与分享出去的链接都停在同一栏。
+  // The section name in the URL hash, falling back to the device section: a reload or a shared link
   // lands on the same section.
   function paneFromHash() {
     var name = location.hash.replace(/^#/, "");
