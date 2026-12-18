@@ -127,7 +127,7 @@ static void test_full_snapshot(void)
         if (ops[i].type != CLOCK_OP_RULE) continue;
         if (ops[i].y == 104 && ops[i].x == 40 && ops[i].w == 1136 && ops[i].h == 2) top_rule = true;
         if (ops[i].y == 315 && ops[i].x == 40 && ops[i].w == 545) weather_rule = true;
-        if (ops[i].y == 315 && ops[i].x == 622 && ops[i].w == 554) tasks_rule = true;
+        if (ops[i].y == 315 && ops[i].x == 586 && ops[i].w == 590) tasks_rule = true;
         if (ops[i].x == 585 && ops[i].y == 106 && ops[i].w == 1 && ops[i].h == 538) column_rule = true;
     }
     assert(top_rule && weather_rule && tasks_rule && column_rule);
@@ -249,6 +249,99 @@ static void test_task_rows_and_counts(void)
     assert(find_text(ops, count, "任务7") < 0);
 }
 
+static void test_task_reminder_styles(void)
+{
+    clock_payload_t payload;
+    fill_base_payload(&payload);
+    payload.tasks.total = 6;
+    payload.tasks.count = 6;
+    const char* texts[6] = { "吃药", "交报告", "买牛奶", "取快递", "预约体检", "整理书桌" };
+    const char* dues[6] = { "19:05", "18:45", "今天", "", "", "" };
+    const clock_task_state_t states[6] = { CLOCK_TASK_STATE_SOON, CLOCK_TASK_STATE_OVERDUE,
+                                          CLOCK_TASK_STATE_NORMAL, CLOCK_TASK_STATE_NORMAL,
+                                          CLOCK_TASK_STATE_NORMAL, CLOCK_TASK_STATE_NORMAL };
+    for (int i = 0; i < 6; i++) {
+        snprintf(payload.tasks.items[i].text, sizeof(payload.tasks.items[i].text), "%s", texts[i]);
+        snprintf(payload.tasks.items[i].due, sizeof(payload.tasks.items[i].due), "%s", dues[i]);
+        payload.tasks.items[i].state = states[i];
+    }
+    clock_board_input_t in = { 2026, 12, 25, 5, 18, 57, &payload };
+    clock_draw_op_t ops[CLOCK_BOARD_LAYOUT_MAX_OPS];
+    char pool[CLOCK_BOARD_LAYOUT_POOL];
+    clock_board_geom_t geom;
+    size_t count = 0;
+    int rc = clock_board_layout(&in, &k_metrics, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
+                                pool, sizeof(pool), &geom);
+    assert(rc == 0);
+    assert(find_text(ops, count, "05+1") >= 0);
+    assert(find_text(ops, count, "整理书桌") < 0);
+    assert(count_ops(ops, count, CLOCK_OP_BOX) == 5);
+    bool has_overdue_box = false;
+    for (size_t i = 0; i < count; i++) {
+        if (ops[i].type != CLOCK_OP_BOX) continue;
+        assert(ops[i].y + ops[i].h <= 644);
+        if (ops[i].h == 26) has_overdue_box = true;
+    }
+    assert(has_overdue_box);
+
+    int soon_i = find_text(ops, count, "吃药");
+    assert(soon_i >= 0);
+    assert(ops[soon_i].em_px == 40 && ops[soon_i].bold == true && ops[soon_i].level == 0 &&
+           ops[soon_i].x == 658);
+    int soon_due_i = find_text(ops, count, "19:05");
+    assert(soon_due_i >= 0);
+    assert(ops[soon_due_i].em_px == 32 && ops[soon_due_i].bold == true &&
+           ops[soon_due_i].level == 0);
+
+    int overdue_i = find_text(ops, count, "交报告");
+    assert(overdue_i >= 0);
+    assert(ops[overdue_i].em_px == 42 && ops[overdue_i].bold == true);
+    int overdue_due_i = find_text(ops, count, "18:45");
+    assert(overdue_due_i >= 0);
+    assert(ops[overdue_due_i].em_px == 34 && ops[overdue_due_i].bold == true &&
+           ops[overdue_due_i].level == 15);
+
+    int normal_i = find_text(ops, count, "买牛奶");
+    assert(normal_i >= 0);
+    assert(ops[normal_i].em_px == 30 && ops[normal_i].bold == false);
+    int normal_due_i = find_text(ops, count, "今天");
+    assert(normal_due_i >= 0);
+    assert(ops[normal_due_i].em_px == 24 && ops[normal_due_i].bold == false);
+
+    int pill_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (ops[i].type == CLOCK_OP_RECT && ops[i].level == 0 && ops[i].h == 42 &&
+            ops[i].radius == 10) {
+            pill_count++;
+            assert(ops[i].x + ops[i].w == 1176);
+            assert(ops[i].w > 100);
+        }
+    }
+    assert(pill_count == 1);
+
+    // 已到期但无时刻：放大粗体，不出牌、不出白字。/ Overdue without due: enlarged bold, no pill or white text.
+    fill_base_payload(&payload);
+    payload.tasks.total = 1;
+    payload.tasks.count = 1;
+    snprintf(payload.tasks.items[0].text, sizeof(payload.tasks.items[0].text), "%s", "已过期");
+    payload.tasks.items[0].due[0] = '\0';
+    payload.tasks.items[0].state = CLOCK_TASK_STATE_OVERDUE;
+    memset(ops, 0, sizeof(ops));
+    memset(pool, 0, sizeof(pool));
+    count = 0;
+    rc = clock_board_layout(&in, &k_metrics, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
+                            pool, sizeof(pool), &geom);
+    assert(rc == 0);
+    int nodue_i = find_text(ops, count, "已过期");
+    assert(nodue_i >= 0);
+    assert(ops[nodue_i].em_px == 42 && ops[nodue_i].bold == true);
+    for (size_t i = 0; i < count; i++) {
+        assert(!(ops[i].type == CLOCK_OP_RECT && ops[i].level == 0 && ops[i].h == 42 &&
+                 ops[i].radius == 10));
+        if (ops[i].type == CLOCK_OP_TEXT) assert(ops[i].level != 15);
+    }
+}
+
 static void test_minimal_snapshot(void)
 {
     clock_payload_t payload;
@@ -268,7 +361,7 @@ static void test_minimal_snapshot(void)
         if (ops[i].type == CLOCK_OP_RULE) {
             if (ops[i].y == 104 && ops[i].h == 2) top_rule = true;
             if (ops[i].y == 315 && ops[i].x == 40) weather_rule = true;
-            if (ops[i].y == 315 && ops[i].x == 622) tasks_rule = true;
+            if (ops[i].y == 315 && ops[i].x == 586) tasks_rule = true;
             if (ops[i].x == 585 && ops[i].y == 106) column_rule = true;
         }
         if (ops[i].type == CLOCK_OP_TEXT) assert(ops[i].font != CLOCK_FONT_SERIF);
@@ -314,6 +407,7 @@ int main(void)
     test_full_snapshot();
     test_quote_three_lines_and_author();
     test_task_rows_and_counts();
+    test_task_reminder_styles();
     test_minimal_snapshot();
     test_small_ops_and_pool_canary();
     // 测试全部通过。/ All cases passed.

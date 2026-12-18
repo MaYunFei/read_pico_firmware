@@ -11,6 +11,9 @@
  *
  * 冻结：几何与字号遵循 B-48/M30，固件与服务器 WASM 共用本模块。
  * Frozen: Geometry and type sizes follow B-48/M30; firmware and server WASM share this module.
+ *
+ * 冻结：今日待办行高与字号遵循 M34/ADR 0016 的两档提醒排版。
+ * Frozen: Today-task row heights and type sizes follow the two-tier reminder layout of M34/ADR 0016.
  */
 #pragma once
 
