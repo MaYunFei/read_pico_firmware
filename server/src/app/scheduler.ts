@@ -406,6 +406,7 @@ export function buildClockSnapshot(parts: ClockSnapshotParts): {
         text: task.text,
         due: task.due,
         done: task.done,
+        ...(task.state === undefined ? {} : { state: task.state }),
       })),
     },
   };

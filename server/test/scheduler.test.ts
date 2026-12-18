@@ -25,12 +25,12 @@ import { createCanvas } from "@napi-rs/canvas";
 import type { AppConfig } from "../src/app/config.js";
 import { defaultConfig } from "../src/app/config.js";
 import type { PushGate, PushHealth, RunDeps, RunOutcome } from "../src/app/scheduler.js";
-import { applyOutcome, createScheduler, isDegraded, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
+import { applyOutcome, buildClockSnapshot, createScheduler, isDegraded, isDue, newPushGate, runOnce } from "../src/app/scheduler.js";
 import type { TaskSnapshot } from "../src/app/tasks.js";
 import { STALE_MS } from "../src/app/tasks.js";
 import { taskPlan } from "../src/app/taskplan.js";
 import type { DeviceTarget, PushFrame, PushOptions, PushResult, StateRead } from "../src/device/client.js";
-import type { ClockWeather } from "../src/render/clock.js";
+import type { ClockTaskPlan, ClockWeather } from "../src/render/clock.js";
 import { almanacFor, almanacSegments } from "../src/render/lunar.js";
 import { quoteOfDay } from "../src/render/quotes.js";
 import { DEFAULT_CITY, type WeatherCity } from "../src/weather.js";
@@ -1453,7 +1453,12 @@ test("任务快照：有快照时快照条目进 tasks", async () => {
   assert.equal(tasks.total, plan.shown.length + plan.remaining);
   assert.deepEqual(
     tasks.items,
-    plan.shown.slice(0, 12).map((task) => ({ text: task.text, due: task.due, done: task.done })),
+    plan.shown.slice(0, 12).map((task) => ({
+      text: task.text,
+      due: task.due,
+      done: task.done,
+      ...(task.state === undefined ? {} : { state: task.state }),
+    })),
   );
 });
 
@@ -1519,4 +1524,50 @@ test("任务快照：超过 12 条时 items 截到 12 条，total 仍记全部",
   const tasks = bodyOf(calls[0]!).tasks as { total: number; items: unknown[] };
   assert.equal(tasks.total, 14);
   assert.equal(tasks.items.length, 12);
+});
+
+test("任务快照：soon/overdue 带 state 进 tasks，普通行不带 state 键", () => {
+  const base = { weather: null, quote: null, almanac: [], now: CLOCK_NOW, font: null };
+  const soonPlan: ClockTaskPlan = {
+    heading: "今日 · 3 项",
+    shown: [
+      { text: "吃药", done: false, due: "19:00", state: "soon" },
+      { text: "交报告", done: false, due: "09:00", state: "overdue" },
+      { text: "买牛奶", done: false, due: "今天" },
+    ],
+    remaining: 0,
+  };
+  const soon = buildClockSnapshot({ ...base, plan: soonPlan });
+  assert.deepEqual(
+    (soon.payload.tasks as { items: unknown[] }).items,
+    [
+      { text: "吃药", due: "19:00", done: false, state: "soon" },
+      { text: "交报告", due: "09:00", done: false, state: "overdue" },
+      { text: "买牛奶", due: "今天", done: false },
+    ],
+  );
+  const normal = (soon.payload.tasks as { items: Array<Record<string, unknown>> }).items[2]!;
+  assert.equal("state" in normal, false);
+});
+
+test("任务快照：state 从 soon 变 overdue 时 contentJson 不同", () => {
+  const base = { weather: null, quote: null, almanac: [], now: CLOCK_NOW, font: null };
+  const soonPlan: ClockTaskPlan = {
+    heading: "今日 · 3 项",
+    shown: [
+      { text: "吃药", done: false, due: "19:00", state: "soon" },
+      { text: "交报告", done: false, due: "09:00", state: "overdue" },
+      { text: "买牛奶", done: false, due: "今天" },
+    ],
+    remaining: 0,
+  };
+  const soon = buildClockSnapshot({ ...base, plan: soonPlan });
+  const overduePlan: ClockTaskPlan = {
+    ...soonPlan,
+    shown: soonPlan.shown.map((task) =>
+      task.text === "吃药" ? { ...task, state: "overdue" as const } : task,
+    ),
+  };
+  const overdue = buildClockSnapshot({ ...base, plan: overduePlan });
+  assert.notEqual(overdue.contentJson, soon.contentJson);
 });
