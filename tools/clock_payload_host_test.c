@@ -78,11 +78,11 @@ static const char kFullSnapshot[] =
     "\"quote\":{\"text\":\"行到水穷处，坐看云起时\",\"author\":\"王维\"},"
     "\"tasks\":{\"total\":7,\"items\":["
     "{\"text\":\"买牛奶\",\"due\":\"09:30\",\"done\":true},"
-    "{\"text\":\"写周报\",\"due\":\"11:00\"},"
+    "{\"text\":\"写周报\",\"due\":\"11:00\",\"state\":\"soon\"},"
     "{\"text\":\"回邮件\"},"
     "{\"text\":\"跑步\",\"done\":false},"
-    "{\"text\":\"煮饭\",\"due\":\"18:00\"},"
-    "{\"text\":\"读书\",\"due\":\"21:00\",\"done\":true}"
+    "{\"text\":\"煮饭\",\"due\":\"18:00\",\"state\":\"overdue\"},"
+    "{\"text\":\"读书\",\"due\":\"21:00\",\"done\":true,\"state\":null}"
     "]}}";
 
 static void test_full_snapshot(void)
@@ -113,9 +113,13 @@ static void test_full_snapshot(void)
     assert(strcmp(payload.tasks.items[0].text, "买牛奶") == 0);
     assert(strcmp(payload.tasks.items[0].due, "09:30") == 0);
     assert(payload.tasks.items[0].done);
+    // 未写 state 时为普通状态。/ Without a state field the task stays ordinary.
+    assert(payload.tasks.items[0].state == CLOCK_TASK_STATE_NORMAL);
     assert(strcmp(payload.tasks.items[1].text, "写周报") == 0);
     assert(strcmp(payload.tasks.items[1].due, "11:00") == 0);
     assert(!payload.tasks.items[1].done);
+    // state 为 soon 时解析为即将到期。/ A "soon" state parses as due soon.
+    assert(payload.tasks.items[1].state == CLOCK_TASK_STATE_SOON);
     assert(strcmp(payload.tasks.items[2].text, "回邮件") == 0);
     assert(payload.tasks.items[2].due[0] == '\0');
     assert(!payload.tasks.items[2].done);
@@ -124,9 +128,13 @@ static void test_full_snapshot(void)
     assert(strcmp(payload.tasks.items[4].text, "煮饭") == 0);
     assert(strcmp(payload.tasks.items[4].due, "18:00") == 0);
     assert(!payload.tasks.items[4].done);
+    // state 为 overdue 时解析为已到期。/ An "overdue" state parses as overdue.
+    assert(payload.tasks.items[4].state == CLOCK_TASK_STATE_OVERDUE);
     assert(strcmp(payload.tasks.items[5].text, "读书") == 0);
     assert(strcmp(payload.tasks.items[5].due, "21:00") == 0);
     assert(payload.tasks.items[5].done);
+    // state 为 null 时解析为普通状态。/ A null state parses as ordinary.
+    assert(payload.tasks.items[5].state == CLOCK_TASK_STATE_NORMAL);
     assert(payload.tasks.items[6].text[0] == '\0');
 }
 
@@ -244,6 +252,21 @@ static void test_error_branches(void)
 
     static const char task_bad_done[] = "{\"v\":1,\"tasks\":{\"total\":1,\"items\":[{\"text\":\"a\",\"done\":1}]}}";
     assert(clock_payload_parse(task_bad_done, sizeof(task_bad_done) - 1u, &payload) == CLOCK_PAYLOAD_ERR_FIELD);
+
+    // 任务提醒状态未知字符串、错误类型与空串都拒绝。
+    // Unknown strings, wrong types and the empty string are all rejected for the task reminder state.
+    static const char task_bad_state_word[] =
+        "{\"v\":1,\"tasks\":{\"total\":1,\"items\":[{\"text\":\"a\",\"state\":\"normal\"}]}}";
+    assert(clock_payload_parse(task_bad_state_word, sizeof(task_bad_state_word) - 1u, &payload) ==
+           CLOCK_PAYLOAD_ERR_FIELD);
+    static const char task_bad_state_type[] =
+        "{\"v\":1,\"tasks\":{\"total\":1,\"items\":[{\"text\":\"a\",\"state\":1}]}}";
+    assert(clock_payload_parse(task_bad_state_type, sizeof(task_bad_state_type) - 1u, &payload) ==
+           CLOCK_PAYLOAD_ERR_FIELD);
+    static const char task_bad_state_empty[] =
+        "{\"v\":1,\"tasks\":{\"total\":1,\"items\":[{\"text\":\"a\",\"state\":\"\"}]}}";
+    assert(clock_payload_parse(task_bad_state_empty, sizeof(task_bad_state_empty) - 1u, &payload) ==
+           CLOCK_PAYLOAD_ERR_FIELD);
 
     // total 小于条数。/ total below the item count.
     static char json[512];

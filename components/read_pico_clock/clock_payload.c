@@ -171,6 +171,28 @@ static clock_payload_err_t parse_quote(const cJSON* root, clock_payload_t* out)
     return CLOCK_PAYLOAD_OK;
 }
 
+// 解析可选任务提醒状态：缺失或 null 为普通，只接受 "soon" 与 "overdue"。
+// Parse the optional task reminder state: missing or null is ordinary; only "soon" and "overdue" are accepted.
+static clock_payload_err_t parse_task_state(const cJSON* item, clock_task_state_t* out)
+{
+    *out = CLOCK_TASK_STATE_NORMAL;
+    if (item == NULL || cJSON_IsNull(item)) {
+        return CLOCK_PAYLOAD_OK;
+    }
+    if (!cJSON_IsString(item) || item->valuestring == NULL) {
+        return CLOCK_PAYLOAD_ERR_FIELD;
+    }
+    if (strcmp(item->valuestring, "soon") == 0) {
+        *out = CLOCK_TASK_STATE_SOON;
+        return CLOCK_PAYLOAD_OK;
+    }
+    if (strcmp(item->valuestring, "overdue") == 0) {
+        *out = CLOCK_TASK_STATE_OVERDUE;
+        return CLOCK_PAYLOAD_OK;
+    }
+    return CLOCK_PAYLOAD_ERR_FIELD;
+}
+
 // 解析必填任务块：total 与 items 都在，条数不超上限，total 不小于本次条数。
 // Parse the required task block: total and items both present, items within the limit, total not below the item count.
 static clock_payload_err_t parse_tasks(const cJSON* root, clock_payload_t* out)
@@ -227,6 +249,10 @@ static clock_payload_err_t parse_tasks(const cJSON* root, clock_payload_t* out)
                 return CLOCK_PAYLOAD_ERR_FIELD;
             }
             dst->done = cJSON_IsTrue(done);
+        }
+        err = parse_task_state(cJSON_GetObjectItemCaseSensitive(item, "state"), &dst->state);
+        if (err != CLOCK_PAYLOAD_OK) {
+            return err;
         }
     }
 

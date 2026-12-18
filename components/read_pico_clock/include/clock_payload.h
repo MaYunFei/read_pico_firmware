@@ -63,11 +63,19 @@ typedef struct {
     char author[CLOCK_PAYLOAD_MAX_AUTHOR];      ///< 作者，可为空串 / Author, may be empty
 } clock_payload_quote_t;
 
+/// 任务提醒状态 / Task reminder state.
+typedef enum {
+    CLOCK_TASK_STATE_NORMAL = 0, ///< 普通行 / Ordinary row
+    CLOCK_TASK_STATE_SOON = 1,   ///< 即将到期 / Due soon
+    CLOCK_TASK_STATE_OVERDUE = 2 ///< 已到期 / Overdue
+} clock_task_state_t;
+
 /// 单条任务 / One task item.
 typedef struct {
     char text[CLOCK_PAYLOAD_MAX_TASK_TEXT];     ///< 任务正文 / Task text
     char due[CLOCK_PAYLOAD_MAX_DUE];            ///< 到期文本，可为空串 / Due text, may be empty
     bool done;                                  ///< 是否已完成 / Whether it is done
+    clock_task_state_t state;                   ///< 提醒状态 / Reminder state
 } clock_payload_task_t;
 
 /// 任务块 / Task block.
