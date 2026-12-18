@@ -115,7 +115,12 @@ export function taskPlan(
     timed.push({
       dueMs,
       order,
-      task: { text: item.text, done: false, due: hmFormat.format(new Date(dueMs)) },
+      task: {
+        text: item.text,
+        done: false,
+        due: hmFormat.format(new Date(dueMs)),
+        state: now < dueMs ? "soon" : "overdue",
+      },
     });
   });
 

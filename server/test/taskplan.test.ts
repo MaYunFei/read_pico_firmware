@@ -47,12 +47,17 @@ test("带时刻：提前 10 分钟才出现，当天 23:59 仍在，次日消失
   // 18:50 恰好是提前量那一刻，算出现，文案是该时区的 HH:mm。
   // 18:50 is exactly the lead time, so it shows with the zone's own HH:mm.
   const edge = taskPlan(rows, at(12, 14, 18, 50), TZ);
-  assert.deepEqual(edge.shown, [{ text: "吃藥", done: false, due: "19:00" }]);
+  assert.deepEqual(edge.shown, [{ text: "吃藥", done: false, due: "19:00", state: "soon" }]);
   assert.equal(edge.heading, "今日 · 1 项");
   assert.equal(edge.remaining, 0);
 
+  // 18:59 到期前一分钟仍为 soon；19:00 整到点即 overdue。
+  // At 18:59 it is still before the deadline (soon); at 19:00 sharp it turns overdue.
+  assert.deepEqual(taskPlan(rows, at(12, 14, 18, 59), TZ).shown, [{ text: "吃藥", done: false, due: "19:00", state: "soon" }]);
+  assert.deepEqual(taskPlan(rows, at(12, 14, 19, 0), TZ).shown, [{ text: "吃藥", done: false, due: "19:00", state: "overdue" }]);
+
   // 当天逾期继续显示，一直到 23:59。/ Late on the due day it stays, right up to 23:59.
-  assert.deepEqual(taskPlan(rows, at(12, 14, 23, 59), TZ).shown, [{ text: "吃藥", done: false, due: "19:00" }]);
+  assert.deepEqual(taskPlan(rows, at(12, 14, 23, 59), TZ).shown, [{ text: "吃藥", done: false, due: "19:00", state: "overdue" }]);
 
   // 跨天逾期自动消失。/ Expired on an earlier day, gone.
   assert.deepEqual(taskPlan(rows, at(12, 15, 0, 0), TZ), { heading: "今日", shown: [], remaining: 0 });
@@ -65,6 +70,7 @@ test("全天：当天 0 点出现，前一天 23:59 不出现，文案是「今�
 
   const midnight = taskPlan(rows, at(12, 14, 0, 0), TZ);
   assert.deepEqual(midnight.shown, [{ text: "交房租", done: false, due: "今天" }]);
+  assert.equal("state" in midnight.shown[0]!, false);
   assert.equal(midnight.heading, "今日 · 1 项");
 
   // 当天结束前一直在；次日 0 点就不在了。全天项是「哪天」，不是「那一刻」。
@@ -78,6 +84,7 @@ test("无日期：任何时刻都在，到期文案为空", () => {
 
   for (const now of [at(12, 14, 0, 0), at(12, 14, 12, 0), at(12, 15, 23, 59)]) {
     assert.deepEqual(taskPlan(rows, now, TZ).shown, [{ text: "想想办法", done: false, due: "" }]);
+    assert.equal("state" in taskPlan(rows, now, TZ).shown[0]!, false);
   }
 });
 
@@ -118,6 +125,15 @@ test("排序：时刻升序 → 全天 → 无日期，五条全显示", () => {
     plan.shown.map((row) => row.due),
     ["08:00", "20:00", "今天", "", ""],
   );
+  // 21:00 时两条带时刻的都已到期 → overdue；全天、无日期不带 state。
+  // At 21:00 both timed rows are past due → overdue; all-day and undated rows carry no state.
+  assert.deepEqual(
+    plan.shown.map((row) => row.state),
+    ["overdue", "overdue", undefined, undefined, undefined],
+  );
+  assert.equal("state" in plan.shown[2]!, false);
+  assert.equal("state" in plan.shown[3]!, false);
+  assert.equal("state" in plan.shown[4]!, false);
   assert.equal(plan.shown.length, 5);
   assert.equal(plan.remaining, 0);
   assert.equal(plan.heading, "今日 · 5 项");
@@ -164,7 +180,7 @@ test("planFromSnapshot：未超时无后缀，超时带后缀，边界那一刻�
   const stale: TaskSnapshot = { ...fresh, collectedAt: now - STALE_MS - 1 };
   assert.deepEqual(planFromSnapshot(stale, now, TZ), {
     heading: "今日 · 1 项（数据过期）",
-    shown: [{ text: "吃藥", done: false, due: "19:00" }],
+    shown: [{ text: "吃藥", done: false, due: "19:00", state: "overdue" }],
     remaining: 0,
   });
 

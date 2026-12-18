@@ -33,12 +33,18 @@ export interface ClockWeather {
   place: string;
 }
 
+/// 今日任务的提醒状态：到期前窗口内「即将到期」，到期及之后「已逾期」。
+/// Reminder state for a today's task: "soon" inside the pre-deadline window, "overdue" from the deadline on.
+export type ClockTaskState = "soon" | "overdue";
+
 /// 某一条今日任务。/ One of today's tasks.
 export interface ClockTask {
   text: string;
   done: boolean;
   /// 到期文案，已格式化（如「今天」「12-15」）；空串则不画。/ Already formatted; empty hides it.
   due: string;
+  /// 提醒状态；普通行省略。/ Reminder state; omitted for ordinary rows.
+  state?: ClockTaskState;
 }
 
 /// 今日任务计划：标题、要画的行、其余计数；行数由排版按高度再砍。

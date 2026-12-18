@@ -16,7 +16,8 @@
 4. 日期/周几由设备 RTC 计算；农历/节日/天气/名言/任务由服务器快照提供。
 5. 天气图标由现有矢量定义生成 4bpp 位图（84×84，7 个）嵌入固件。
 ## 具体做法
-- 协议 `POST /clock` JSON：`v/utc/lunar/festival/weather/quote/tasks`；`tasks.items` 最多 12，`total` 单独给。
+- 协议 `POST /clock` JSON：`v/utc/lunar/festival/weather/quote/tasks`；`tasks.items` 最多 12，`total` 单独给；
+  每项的提醒状态 `state`（可选，`soon`/`overdue`）见 ADR 0016。
 - `components/read_pico_clock`：`clock_payload.c` 解析+限长；HTTP 挂载 `/clock`，回调交给页面；
   快照写 canvas 分区（新记录类型 + CRC），重启恢复重画。
 - `main/canvas/clock_board_layout.c`：纯 C，回调式量宽/行高/字形框；用 host test 验证几何与断言。
