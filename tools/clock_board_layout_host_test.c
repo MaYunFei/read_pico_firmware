@@ -47,6 +47,18 @@ static void fake_measure(void* ctx, clock_font_role_t role, int em_px, const cha
 
 static const clock_metrics_t k_metrics = { NULL, fake_measure };
 
+// 设备似真度量：宽度沿用假度量，行高按真机 NotoSansSC-VF 比例，em24 得 23+5=28。
+// Device-like metrics: fake width rules, real line height ratio; em24 gives 23+5=28.
+static void device_measure(void* ctx, clock_font_role_t role, int em_px, const char* text,
+                           int* width, int* above, int* below)
+{
+    (void)ctx;
+    (void)role;
+    fake_measure(NULL, role, em_px, text, width, NULL, NULL);
+    if (above != NULL) *above = (em_px * 23 + 11) / 24;
+    if (below != NULL) *below = (em_px * 5 + 11) / 24;
+}
+
 static void fill_base_payload(clock_payload_t* p)
 {
     memset(p, 0, sizeof(*p));
@@ -402,6 +414,30 @@ static void test_small_ops_and_pool_canary(void)
     }
 }
 
+static void test_device_font_metrics_keep_six_rows(void)
+{
+    clock_payload_t payload;
+    fill_base_payload(&payload);
+    clock_board_input_t in = { 2026, 12, 25, 5, 18, 57, &payload };
+    clock_metrics_t metrics = { NULL, device_measure };
+    clock_draw_op_t ops[CLOCK_BOARD_LAYOUT_MAX_OPS];
+    char pool[CLOCK_BOARD_LAYOUT_POOL];
+    clock_board_geom_t geom;
+    size_t count = 0;
+    int rc = clock_board_layout(&in, &metrics, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
+                                pool, sizeof(pool), &geom);
+    assert(rc == 0);
+    assert(find_text(ops, count, "06") >= 0);
+    assert(find_text(ops, count, "任务6") >= 0);
+    int boxes = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (ops[i].type != CLOCK_OP_BOX) continue;
+        boxes++;
+        assert(ops[i].y + ops[i].h <= 644);
+    }
+    assert(boxes == 6);
+}
+
 int main(void)
 {
     test_full_snapshot();
@@ -410,6 +446,7 @@ int main(void)
     test_task_reminder_styles();
     test_minimal_snapshot();
     test_small_ops_and_pool_canary();
+    test_device_font_metrics_keep_six_rows();
     // 测试全部通过。/ All cases passed.
     printf("clock board layout host tests: all cases passed\n");
     return 0;

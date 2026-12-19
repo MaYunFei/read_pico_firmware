@@ -58,7 +58,9 @@
 #define TASK_DUE_WIDTH 118
 #define TASK_TEXT_GAP 16
 #define TASK_LEFT (RIGHT_LEFT + TASK_BOX + TASK_TEXT_GAP)
-#define HEADING_GAP 12
+#define HEADING_GAP 8
+// 真机标题行高实测 28px：12 会让 row_top=369、第 6 条普通行底边 645 超 BOARD_BOTTOM=644 被丢弃；8 让 row_top=365、6 行底边 641。
+// Real heading line height is 28px: 12 gives row_top=369 and row 6 bottom 645 > BOARD_BOTTOM=644; 8 gives 365 and 641.
 
 #define TOP_TEXT_GAP 12
 #define TOP_CAPSULE_HEIGHT 44
