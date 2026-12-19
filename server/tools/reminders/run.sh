@@ -3,10 +3,10 @@
 # SPDX-FileCopyrightText: 2026 mindreset
 # SPDX-License-Identifier: Apache-2.0
 #
-# 中文：launchd 每 5 分钟调一次：跑 collector.jxa 拿到任务快照，POST 到服务器的 /api/tasks。
+# 中文：launchd 每 5 分钟调一次：跑 collector.swift 拿到任务快照，POST 到服务器的 /api/tasks。
 # 本文件只调度与转发，不解析提醒事项、不改 collectedAt、不打印口令；--dry-run 只打印不发送。
 #
-# English: Called by launchd every five minutes: runs collector.jxa for a task snapshot and POSTs
+# English: Called by launchd every five minutes: runs collector.swift for a task snapshot and POSTs
 # it to the server's /api/tasks. This file only dispatches and forwards: it does not parse
 # Reminders, does not rewrite collectedAt, and never prints the password. --dry-run prints only.
 #
@@ -17,7 +17,7 @@
 set -u
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-COLLECTOR="$SELF_DIR/collector.jxa"
+COLLECTOR="$SELF_DIR/collector.swift"
 SERVER="${READPICO_SERVER:-http://127.0.0.1:8080}"
 PASSWORD_FILE="${READPICO_PASSWORD_FILE:-$HOME/.config/readpico/server-password}"
 
@@ -52,7 +52,7 @@ payload="$(mktemp "${TMPDIR:-/tmp}/readpico-reminders.XXXXXX")" || {
 }
 trap 'rm -f "$payload"' EXIT
 
-osascript -l JavaScript "$COLLECTOR" >"$payload"
+/usr/bin/swift "$COLLECTOR" >"$payload"
 collector_status=$?
 if [ "$collector_status" -ne 0 ]; then
   # collector 已经把原因写进 stdout 的 error 字段，这里不添油加醋，只把退出码传下去。
