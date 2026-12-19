@@ -59,6 +59,19 @@ static void device_measure(void* ctx, clock_font_role_t role, int em_px, const c
     if (below != NULL) *below = (em_px * 5 + 11) / 24;
 }
 
+// 墨迹度量：区分通用行盒与实际文本墨迹。/ Ink metrics: separate the generic line box from actual ink.
+static void ink_measure(void* ctx, clock_font_role_t role, int em_px, const char* text,
+                        int* width, int* above, int* below)
+{
+    (void)ctx; (void)role;
+    fake_measure(NULL, role, em_px, text, width, NULL, NULL);
+    int a = 24, b = 3;
+    if (text != NULL && strcmp(text, "Hg中") == 0) { a = 20; b = 10; }
+    else if (text != NULL && text[0] >= '0' && text[0] <= '9') { a = 20; b = 4; }
+    if (above != NULL) *above = a;
+    if (below != NULL) *below = b;
+}
+
 static void fill_base_payload(clock_payload_t* p)
 {
     memset(p, 0, sizeof(*p));
@@ -285,20 +298,18 @@ static void test_task_reminder_styles(void)
     int rc = clock_board_layout(&in, &k_metrics, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
                                 pool, sizeof(pool), &geom);
     assert(rc == 0);
-    assert(find_text(ops, count, "05+1") >= 0);
-    assert(find_text(ops, count, "整理书桌") < 0);
-    assert(count_ops(ops, count, CLOCK_OP_BOX) == 5);
-    bool has_overdue_box = false;
+    assert(find_text(ops, count, "06") >= 0);
+    assert(find_text(ops, count, "整理书桌") >= 0);
+    assert(count_ops(ops, count, CLOCK_OP_BOX) == 6);
     for (size_t i = 0; i < count; i++) {
         if (ops[i].type != CLOCK_OP_BOX) continue;
+        assert(ops[i].h == 20);
         assert(ops[i].y + ops[i].h <= 644);
-        if (ops[i].h == 26) has_overdue_box = true;
     }
-    assert(has_overdue_box);
 
     int soon_i = find_text(ops, count, "吃药");
     assert(soon_i >= 0);
-    assert(ops[soon_i].em_px == 40 && ops[soon_i].bold == true && ops[soon_i].level == 0 &&
+    assert(ops[soon_i].em_px == 30 && ops[soon_i].bold == false && ops[soon_i].level == 0 &&
            ops[soon_i].x == 658);
     int soon_due_i = find_text(ops, count, "19:05");
     assert(soon_due_i >= 0);
@@ -307,7 +318,7 @@ static void test_task_reminder_styles(void)
 
     int overdue_i = find_text(ops, count, "交报告");
     assert(overdue_i >= 0);
-    assert(ops[overdue_i].em_px == 42 && ops[overdue_i].bold == true);
+    assert(ops[overdue_i].em_px == 30 && ops[overdue_i].bold == false);
     int overdue_due_i = find_text(ops, count, "18:45");
     assert(overdue_due_i >= 0);
     assert(ops[overdue_due_i].em_px == 34 && ops[overdue_due_i].bold == true &&
@@ -331,7 +342,7 @@ static void test_task_reminder_styles(void)
     }
     assert(pill_count == 1);
 
-    // 已到期但无时刻：放大粗体，不出牌、不出白字。/ Overdue without due: enlarged bold, no pill or white text.
+    // 已到期但无时刻：正文常规，不出牌、不出白字。/ Overdue without due: regular body, no pill or white text.
     fill_base_payload(&payload);
     payload.tasks.total = 1;
     payload.tasks.count = 1;
@@ -346,7 +357,7 @@ static void test_task_reminder_styles(void)
     assert(rc == 0);
     int nodue_i = find_text(ops, count, "已过期");
     assert(nodue_i >= 0);
-    assert(ops[nodue_i].em_px == 42 && ops[nodue_i].bold == true);
+    assert(ops[nodue_i].em_px == 30 && ops[nodue_i].bold == false);
     for (size_t i = 0; i < count; i++) {
         assert(!(ops[i].type == CLOCK_OP_RECT && ops[i].level == 0 && ops[i].h == 42 &&
                  ops[i].radius == 10));
@@ -438,12 +449,47 @@ static void test_device_font_metrics_keep_six_rows(void)
     assert(boxes == 6);
 }
 
+static void test_actual_ink_centering(void)
+{
+    clock_payload_t payload;
+    fill_base_payload(&payload);
+    payload.tasks.total = 2;
+    payload.tasks.count = 2;
+    snprintf(payload.tasks.items[0].text, sizeof(payload.tasks.items[0].text), "%s", "吃药");
+    snprintf(payload.tasks.items[0].due, sizeof(payload.tasks.items[0].due), "%s", "18:45");
+    payload.tasks.items[0].state = CLOCK_TASK_STATE_OVERDUE;
+    snprintf(payload.tasks.items[1].text, sizeof(payload.tasks.items[1].text), "%s", "买牛奶");
+    snprintf(payload.tasks.items[1].due, sizeof(payload.tasks.items[1].due), "%s", "今天");
+    payload.tasks.items[1].state = CLOCK_TASK_STATE_NORMAL;
+    clock_board_input_t in = { 2026, 12, 25, 5, 18, 57, &payload };
+    clock_metrics_t m = { NULL, ink_measure };
+    clock_draw_op_t ops[CLOCK_BOARD_LAYOUT_MAX_OPS];
+    char pool[CLOCK_BOARD_LAYOUT_POOL];
+    clock_board_geom_t geom;
+    size_t count = 0;
+    int rc = clock_board_layout(&in, &m, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
+                                pool, sizeof(pool), &geom);
+    assert(rc == 0);
+    // row_top = 329 + (20 + 10) + 8 = 367。/ row_top = 329 + (20 + 10) + 8 = 367.
+    int body_i = find_text(ops, count, "吃药");
+    assert(body_i >= 0);
+    assert(ops[body_i].y == 367 + (46 - (24 + 3)) / 2 + 24);
+    int due_i = find_text(ops, count, "18:45");
+    assert(due_i >= 0);
+    assert(ops[due_i].y == 367 + (46 - 42) / 2 + (42 - (20 + 4)) / 2 + 20);
+    // 墨迹高 27 为奇数，整数中线截断差 1px 内。/ Odd 27px ink height truncates the integer midpoint by at most 1px.
+    assert((ops[body_i].y - 24) + (24 + 3) / 2 >= 367 + 23 - 1 &&
+           (ops[body_i].y - 24) + (24 + 3) / 2 <= 367 + 23);
+    assert((ops[due_i].y - 20) + (20 + 4) / 2 == 367 + 23);
+}
+
 int main(void)
 {
     test_full_snapshot();
     test_quote_three_lines_and_author();
     test_task_rows_and_counts();
     test_task_reminder_styles();
+    test_actual_ink_centering();
     test_minimal_snapshot();
     test_small_ops_and_pool_canary();
     test_device_font_metrics_keep_six_rows();
