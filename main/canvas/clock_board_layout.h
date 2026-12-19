@@ -12,8 +12,8 @@
  * 冻结：几何与字号遵循 B-48/M30，固件与服务器 WASM 共用本模块。
  * Frozen: Geometry and type sizes follow B-48/M30; firmware and server WASM share this module.
  *
- * 冻结：今日待办提醒时刻样式与垂直居中遵循 M34/ADR 0016（修订 2）。
- * Frozen: Reminder due styling and vertical centering follow M34/ADR 0016 (revision 2).
+ * 冻结：提醒行大字号/行高与实际墨迹垂直居中遵循 M34/ADR 0016（修订 3）。
+ * Frozen: Reminder row sizes/heights and actual-ink vertical centering follow M34/ADR 0016 (revision 3).
  */
 #pragma once
 

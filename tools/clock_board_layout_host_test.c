@@ -298,18 +298,23 @@ static void test_task_reminder_styles(void)
     int rc = clock_board_layout(&in, &k_metrics, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
                                 pool, sizeof(pool), &geom);
     assert(rc == 0);
-    assert(find_text(ops, count, "06") >= 0);
-    assert(find_text(ops, count, "整理书桌") >= 0);
-    assert(count_ops(ops, count, CLOCK_OP_BOX) == 6);
+    assert(find_text(ops, count, "05+1") >= 0);
+    assert(find_text(ops, count, "整理书桌") < 0);
+    assert(count_ops(ops, count, CLOCK_OP_BOX) == 5);
+    int box20 = 0, box24 = 0, box26 = 0;
     for (size_t i = 0; i < count; i++) {
         if (ops[i].type != CLOCK_OP_BOX) continue;
-        assert(ops[i].h == 20);
         assert(ops[i].y + ops[i].h <= 644);
+        if (ops[i].h == 20) box20++;
+        else if (ops[i].h == 24) box24++;
+        else if (ops[i].h == 26) box26++;
+        else assert(0);
     }
+    assert(box20 == 3 && box24 == 1 && box26 == 1);
 
     int soon_i = find_text(ops, count, "吃药");
     assert(soon_i >= 0);
-    assert(ops[soon_i].em_px == 30 && ops[soon_i].bold == false && ops[soon_i].level == 0 &&
+    assert(ops[soon_i].em_px == 40 && ops[soon_i].bold == true && ops[soon_i].level == 0 &&
            ops[soon_i].x == 658);
     int soon_due_i = find_text(ops, count, "19:05");
     assert(soon_due_i >= 0);
@@ -318,7 +323,7 @@ static void test_task_reminder_styles(void)
 
     int overdue_i = find_text(ops, count, "交报告");
     assert(overdue_i >= 0);
-    assert(ops[overdue_i].em_px == 30 && ops[overdue_i].bold == false);
+    assert(ops[overdue_i].em_px == 42 && ops[overdue_i].bold == true);
     int overdue_due_i = find_text(ops, count, "18:45");
     assert(overdue_due_i >= 0);
     assert(ops[overdue_due_i].em_px == 34 && ops[overdue_due_i].bold == true &&
@@ -342,7 +347,7 @@ static void test_task_reminder_styles(void)
     }
     assert(pill_count == 1);
 
-    // 已到期但无时刻：正文常规，不出牌、不出白字。/ Overdue without due: regular body, no pill or white text.
+    // 已到期但无时刻：正文大字粗体，不出牌、不出白字。/ Overdue without due: large bold body, no pill or white text.
     fill_base_payload(&payload);
     payload.tasks.total = 1;
     payload.tasks.count = 1;
@@ -357,7 +362,7 @@ static void test_task_reminder_styles(void)
     assert(rc == 0);
     int nodue_i = find_text(ops, count, "已过期");
     assert(nodue_i >= 0);
-    assert(ops[nodue_i].em_px == 30 && ops[nodue_i].bold == false);
+    assert(ops[nodue_i].em_px == 42 && ops[nodue_i].bold == true);
     for (size_t i = 0; i < count; i++) {
         assert(!(ops[i].type == CLOCK_OP_RECT && ops[i].level == 0 && ops[i].h == 42 &&
                  ops[i].radius == 10));
@@ -470,17 +475,17 @@ static void test_actual_ink_centering(void)
     int rc = clock_board_layout(&in, &m, ops, CLOCK_BOARD_LAYOUT_MAX_OPS, &count,
                                 pool, sizeof(pool), &geom);
     assert(rc == 0);
-    // row_top = 329 + (20 + 10) + 8 = 367。/ row_top = 329 + (20 + 10) + 8 = 367.
+    // row_top = 329 + (20 + 10) + 8 = 367；首行为 OVERDUE（行高 60）。/ row_top = 329 + (20 + 10) + 8 = 367; first row is OVERDUE (height 60).
     int body_i = find_text(ops, count, "吃药");
     assert(body_i >= 0);
-    assert(ops[body_i].y == 367 + (46 - (24 + 3)) / 2 + 24);
+    assert(ops[body_i].y == 367 + (60 - (24 + 3)) / 2 + 24);
     int due_i = find_text(ops, count, "18:45");
     assert(due_i >= 0);
-    assert(ops[due_i].y == 367 + (46 - 42) / 2 + (42 - (20 + 4)) / 2 + 20);
-    // 墨迹高 27 为奇数，整数中线截断差 1px 内。/ Odd 27px ink height truncates the integer midpoint by at most 1px.
-    assert((ops[body_i].y - 24) + (24 + 3) / 2 >= 367 + 23 - 1 &&
-           (ops[body_i].y - 24) + (24 + 3) / 2 <= 367 + 23);
-    assert((ops[due_i].y - 20) + (20 + 4) / 2 == 367 + 23);
+    assert(ops[due_i].y == 367 + (60 - 42) / 2 + (42 - (20 + 4)) / 2 + 20);
+    // 墨迹中线在 367+30=397 的 ±1px 内。/ Ink midpoint is within 1px of 367+30=397.
+    assert((ops[body_i].y - 24) + (24 + 3) / 2 >= 367 + 30 - 1 &&
+           (ops[body_i].y - 24) + (24 + 3) / 2 <= 367 + 30);
+    assert((ops[due_i].y - 20) + (20 + 4) / 2 == 367 + 30);
 }
 
 int main(void)

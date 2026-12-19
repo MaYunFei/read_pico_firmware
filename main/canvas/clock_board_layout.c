@@ -11,8 +11,8 @@
  * 冻结：几何、字号与灰阶关卡数值遵循 B-48/M30，固件与服务器 WASM 共用本实现。
  * Frozen: Geometry, type sizes and gray levels follow B-48/M30; firmware and server WASM share this.
  *
- * 冻结：今日待办提醒时刻样式与垂直居中遵循 M34/ADR 0016（修订 2）。
- * Frozen: Reminder due styling and vertical centering follow M34/ADR 0016 (revision 2).
+ * 冻结：提醒行大字号/行高与实际墨迹垂直居中遵循 M34/ADR 0016（修订 3）。
+ * Frozen: Reminder row sizes/heights and actual-ink vertical centering follow M34/ADR 0016 (revision 3).
  */
 #include "clock_board_layout.h"
 
@@ -43,8 +43,13 @@
 #define TASKS_TOP (COMMON_RULE_Y + 14) // 329
 #define TASK_ROWS_MAX 6
 #define TASK_ROW_HEIGHT 46
+#define TASK_SOON_ROW_HEIGHT 54
+#define TASK_OVERDUE_ROW_HEIGHT 60
 #define TASK_BOX 20
+#define TASK_SOON_BOX 24
+#define TASK_OVERDUE_BOX 26
 #define TASK_BOX_RADIUS 4
+#define TASK_BOX_RADIUS_LARGE 5
 #define TASK_BOX_BORDER 2
 #define TASK_PILL_PAD_X 10
 #define TASK_PILL_HEIGHT 42
@@ -78,6 +83,8 @@
 #define TOP_CAPSULE_EM 24
 #define TASK_HEADING_EM 24
 #define TASK_BODY_EM 30
+#define TASK_SOON_BODY_EM 40
+#define TASK_OVERDUE_BODY_EM 42
 #define TASK_DUE_EM 24
 #define TASK_SOON_DUE_EM 32
 #define TASK_OVERDUE_DUE_EM 34
@@ -677,19 +684,22 @@ static bool prepare_quote(layout_ctx_t* ctx, quote_plan_t* p)
     return true;
 }
 
-// 每行提醒样式，只决定右侧时刻。/ Reminder style for one row; decides only the due text.
+// 每行提醒样式，决定行高、正文、框与右侧时刻。/ Reminder style for one row; decides row height, body, box and due text.
 typedef struct {
-    int due_em;
-    bool due_bold;
-    bool pill;
+    int row_height, body_em, due_em, box_size;
+    bool bold, due_bold, pill;
 } task_style_t;
 
-// 按提醒状态选时刻样式；未知状态按普通行处理。/ Style by reminder state; unknown states fall back to ordinary.
+// 按提醒状态选行样式；未知状态按普通行处理。/ Style by reminder state; unknown states fall back to ordinary.
 static task_style_t task_style_for(clock_task_state_t state)
 {
-    if (state == CLOCK_TASK_STATE_SOON) return (task_style_t){ TASK_SOON_DUE_EM, true, false };
-    if (state == CLOCK_TASK_STATE_OVERDUE) return (task_style_t){ TASK_OVERDUE_DUE_EM, true, true };
-    return (task_style_t){ TASK_DUE_EM, false, false };
+    if (state == CLOCK_TASK_STATE_SOON)
+        return (task_style_t){ TASK_SOON_ROW_HEIGHT, TASK_SOON_BODY_EM, TASK_SOON_DUE_EM,
+                               TASK_SOON_BOX, true, true, false };
+    if (state == CLOCK_TASK_STATE_OVERDUE)
+        return (task_style_t){ TASK_OVERDUE_ROW_HEIGHT, TASK_OVERDUE_BODY_EM, TASK_OVERDUE_DUE_EM,
+                               TASK_OVERDUE_BOX, true, true, true };
+    return (task_style_t){ TASK_ROW_HEIGHT, TASK_BODY_EM, TASK_DUE_EM, TASK_BOX, false, false, false };
 }
 
 typedef struct {
@@ -753,14 +763,14 @@ static bool prepare_tasks(layout_ctx_t* ctx, tasks_plan_t* p)
     for (int i = 0; i < item_count && shown < TASK_ROWS_MAX; i++) {
         const clock_payload_task_t* item = &payload->tasks.items[i];
         task_style_t style = task_style_for(item->state);
-        if (row_y + TASK_ROW_HEIGHT > BOARD_BOTTOM) break;
+        if (row_y + style.row_height > BOARD_BOTTOM) break;
         task_row_plan_t* row = &p->rows[shown];
         row->row_y = row_y;
-        row->row_height = TASK_ROW_HEIGHT;
-        row->box_size = TASK_BOX;
-        row->box_radius = TASK_BOX_RADIUS;
-        row->body_em = TASK_BODY_EM;
-        row->bold = false;
+        row->row_height = style.row_height;
+        row->box_size = style.box_size;
+        row->box_radius = style.box_size == TASK_BOX ? TASK_BOX_RADIUS : TASK_BOX_RADIUS_LARGE;
+        row->body_em = style.body_em;
+        row->bold = style.bold;
         row->due_em = style.due_em;
         row->due_bold = style.due_bold;
         size_t text_len = bounded_len(item->text, CLOCK_PAYLOAD_MAX_TASK_TEXT - 1);
@@ -769,13 +779,13 @@ static bool prepare_tasks(layout_ctx_t* ctx, tasks_plan_t* p)
         int text_width = RIGHT_EDGE - TASK_LEFT - (row->has_due ? TASK_DUE_WIDTH + TASK_DUE_GAP : 0);
         if (text_width < 0) text_width = 0;
         int fitted_w = 0;
-        row->text = fit_text(ctx, CLOCK_FONT_SANS, TASK_BODY_EM, item->text, text_len,
+        row->text = fit_text(ctx, CLOCK_FONT_SANS, style.body_em, item->text, text_len,
                              text_width, &fitted_w);
         if (ctx->failed) return false;
         row->text_x = TASK_LEFT;
         int body_above = 0, body_below = 0;
-        measure_run(ctx, CLOCK_FONT_SANS, TASK_BODY_EM, row->text, NULL, &body_above, &body_below);
-        row->text_baseline = row_y + (TASK_ROW_HEIGHT - (body_above + body_below)) / 2 + body_above;
+        measure_run(ctx, CLOCK_FONT_SANS, style.body_em, row->text, NULL, &body_above, &body_below);
+        row->text_baseline = row_y + (style.row_height - (body_above + body_below)) / 2 + body_above;
         row->has_pill = style.pill && row->has_due;
         row->due_level = row->has_pill ? LEVEL_WHITE : LEVEL_BLACK;
         if (row->has_due) {
@@ -789,17 +799,17 @@ static bool prepare_tasks(layout_ctx_t* ctx, tasks_plan_t* p)
                 row->pill_h = TASK_PILL_HEIGHT;
                 row->pill_w = due_w + 2 * TASK_PILL_PAD_X;
                 row->pill_x = RIGHT_EDGE - row->pill_w;
-                row->pill_y = row_y + (TASK_ROW_HEIGHT - TASK_PILL_HEIGHT) / 2;
+                row->pill_y = row_y + (style.row_height - TASK_PILL_HEIGHT) / 2;
                 row->due_x = row->pill_x + TASK_PILL_PAD_X;
                 row->due_baseline =
                     row->pill_y + (TASK_PILL_HEIGHT - (due_above + due_below)) / 2 + due_above;
             } else {
                 row->due_x = RIGHT_EDGE - due_w;
                 row->due_baseline =
-                    row_y + (TASK_ROW_HEIGHT - (due_above + due_below)) / 2 + due_above;
+                    row_y + (style.row_height - (due_above + due_below)) / 2 + due_above;
             }
         }
-        row_y += TASK_ROW_HEIGHT;
+        row_y += style.row_height;
         shown++;
     }
     p->shown = shown;
@@ -994,8 +1004,8 @@ static bool emit_texts(layout_ctx_t* ctx, const top_plan_t* top, const weather_p
                    CLOCK_FONT_SANS, false, LEVEL_BLACK, tasks->count)) return false;
     for (int i = 0; i < tasks->shown; i++) {
         const task_row_plan_t* row = &tasks->rows[i];
-        if (!push_text(ctx, row->text_x, row->text_baseline, TASK_BODY_EM,
-                       CLOCK_FONT_SANS, false, LEVEL_BLACK, row->text)) return false;
+        if (!push_text(ctx, row->text_x, row->text_baseline, row->body_em,
+                       CLOCK_FONT_SANS, row->bold, LEVEL_BLACK, row->text)) return false;
         if (row->has_due) {
             if (!push_text(ctx, row->due_x, row->due_baseline, row->due_em,
                            CLOCK_FONT_SANS, row->due_bold, (uint8_t)row->due_level, row->due)) return false;
