@@ -2,12 +2,15 @@
 
 把 Mac「提醒事项」里**一个**清单（按 id 定位）的未完成条目，连同本地时区的到期时间与「全天」标记，
 每 5 分钟 POST 到服务器 `POST /api/tasks`。没有到期日的条目也发（`due` 为 `null`）。
-看板右栏「今日任务」因此由真实清单驱动（规则见 `docs/spec.md` 的 M23 及其修订段）。
+看板右栏「今日任务」因此由真实清单驱动（规则见 `docs/spec.md` 的 M23 及其修订段）。未完成的**重复提醒**若昨天未勾且今天命中重复规则，`due` 输出为今天同一时刻（昨天那次放弃）；非重复与无到期日条目行为不变；详见 `docs/adr/0017-recurring-reminders-expand-today.md`。
 
 Pushes the unfinished items of **one** Reminders list (located by id) with their local-time due date
 and an all-day flag every five minutes to `POST /api/tasks`; a row without a due date is sent too
 (`due` null). The board's today's-tasks column is therefore driven by the real list (rules: the
-M23 section of `docs/spec.md` and its revision).
+M23 section of `docs/spec.md` and its revision). An unfinished **recurring** reminder left unticked
+yesterday whose rule matches today is output with `due` today at the same time (yesterday's
+occurrence is dropped); non-recurring and dateless rows are unchanged; see
+`docs/adr/0017-recurring-reminders-expand-today.md`.
 
 Pushes the unfinished, due-dated items of **one** Reminders list (located by id) to
 `POST /api/tasks` every five minutes, so the board's 「今日任务」 column is driven by the real list
@@ -15,8 +18,8 @@ Pushes the unfinished, due-dated items of **one** Reminders list (located by id)
 
 | 文件 / File | 作用 / Role |
 | --- | --- |
-| `collector.jxa` | JXA：读一个清单 → 一行 JSON（`collectedAt`、`items[].due` 都是**本地** ISO）。/ Reads one list, prints one JSON line with local-time timestamps. |
-| `run.sh` | 跑 collector，非 `--dry-run` 时把 JSON POST 给服务器。/ Runs the collector, POSTs unless `--dry-run`. |
+| `collector.swift` | EventKit：读一个清单 → 一行 JSON（`collectedAt`、`items[].due` 都是**本地** ISO），并把今天应发生的重复提醒展开到今天。/ Reads one list via EventKit and prints one JSON line with local-time timestamps, expanding recurring reminders due today. |
+| `run.sh` | 用 `/usr/bin/swift` 跑 `collector.swift`，非 `--dry-run` 时把 JSON POST 给服务器。/ Runs `collector.swift` via `/usr/bin/swift`; POSTs unless `--dry-run`. |
 | `local.readpico.reminders.plist` | launchd 任务：`StartInterval` 300 s，日志到 `~/Library/Logs/readpico-reminders.log`。/ The launchd job, 300 s interval, logs to that file. |
 
 ## 中文
@@ -87,10 +90,7 @@ chmod 600 ~/.config/readpico/server-password
 
 ### 5. 排查
 
-- **第一次运行没数据**：多半是 TCC 还没授权。先在终端手动跑一次
-  `bash server/tools/reminders/run.sh --dry-run`，让系统把授权框弹在前台；允许后
-  系统设置 → 隐私与安全性 → **自动化** 里应出现允许控制「提醒事项」的条目（部分系统另需
-  **提醒事项** 的完整访问权限）。拒绝过就先删掉那条再跑一次。
+- **第一次运行没数据**：多半是还没给「提醒事项」授权。首次需授予**提醒事项完整访问权限**（EventKit）；可先在终端手动跑 `bash server/tools/reminders/run.sh --dry-run` 触发前台授权，在系统设置 → 隐私与安全性 → **提醒事项** 里允许完整访问。拒绝过就先在那里撤销再跑一次。
 - **是否还在采**：`GET /api/tasks` 的 `collectedAt` 就是最近一次成功采集的时间。它停住不动 =
   采集端有问题；服务器侧 30 分钟后会在看板标题上标「数据过期」。
 - **退出码**：`2` 清单不存在（`{"error":"list_not_found"}`，先核对 id）；`3` 提醒事项读不到
@@ -119,7 +119,7 @@ rm ~/Library/Logs/readpico-reminders.log
   也要先登录。
 - **睡眠期间不跑**：`StartInterval` 在睡眠中不计时，唤醒后 launchd 补跑一次。
 - **授权可能失效**：系统大版本升级后，若无可避免权限被重置，采集器会报
-  `{"error":"reminders_unavailable"}`；到「系统设置 → 隐私与安全性 → 自动化」里重新允许即可。
+  `{"error":"reminders_unavailable"}`；到「系统设置 → 隐私与安全性 → 提醒事项」里重新授予完整访问权限即可。
 
 ## English
 
@@ -169,8 +169,10 @@ Only needed when the server sets `READPICO_PASSWORD`; the live deployment leaves
 
 ### 5. Troubleshooting
 
-Run `run.sh --dry-run` in a terminal once so the TCC prompt appears in the foreground; after allowing
-it, System Settings → Privacy & Security → **Automation** should list control of Reminders. To check
+On first run, grant **full access to Reminders** (EventKit): run
+`bash server/tools/reminders/run.sh --dry-run` in a terminal once to trigger the foreground
+authorization prompt, then allow full access under System Settings → Privacy & Security →
+**Reminders**. To check
 whether collection still works, look at `collectedAt` from `GET /api/tasks`; the server marks the
 board 「数据过期」 after 30 minutes without a fresh snapshot. Exit codes: `2` list not found, `3`
 Reminders unreadable (usually TCC), `7` curl cannot reach `READPICO_SERVER`. The collector's `error`
